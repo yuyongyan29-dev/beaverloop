@@ -99,6 +99,6 @@ python -m ruff check
 python -m unittest discover -s tests -v
 ```
 
-本仓库每天在 GitHub 检查代码债务、风险改动和最近合并的验证记录。参与贡献或维护时，请按[维护说明](maintenance/README.md)核对当前提交和已有经验。
+本仓库每天在 GitHub 检查代码债务、风险改动和最近合并的验证记录。在首次启动、且 Git 远端 origin 指向本仓库时，使用 `beaverloop start --github yuyongyan29-dev/beaverloop`，下一轮提案就会读到近期 PR 的结论和缺失的验证证据。如果本地试跑已在后台运行，先执行 `beaverloop stop`，等 `beaverloop status` 显示已停止，再用上述命令启动。每项清理的补丁、检查和合并依据见[维护说明](maintenance/README.md)。
 
 设计详见 [PRD](PRD.md)，采用 [MIT 许可证](LICENSE)。
