@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import statistics
 import sys
 import tempfile
@@ -45,10 +46,15 @@ def _measure(
         raise LoopError("Choose between one and five fresh processes.")
     timings = []
     observations = []
+    peaks = []
     passed = True
     for _ in range(samples):
         started = time.monotonic_ns()
-        result = run_probe(root, argv, stdin, timeout)
+        result = run_probe(root, ("/usr/bin/time", "-l", *argv), stdin, timeout)
+        samples_rss = re.findall(r"^\s*(\d+)\s+maximum resident set size\s*$", result.stderr, re.M)
+        if not samples_rss:
+            raise SandboxError("macOS did not return the native process peak resident memory.")
+        peaks.append(int(samples_rss[-1]))
         timings.append(round((time.monotonic_ns() - started) / 1_000_000, 2))
         observations.append(
             {
@@ -64,6 +70,8 @@ def _measure(
         "passed": passed,
         "probe_elapsed_ms": timings,
         "median_probe_elapsed_ms": statistics.median(timings),
+        "peak_resident_bytes": peaks,
+        "median_peak_resident_bytes": statistics.median(peaks),
         "observations": observations,
     }
 

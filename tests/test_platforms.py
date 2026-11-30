@@ -72,6 +72,8 @@ class PlatformTests(unittest.TestCase):
             proof = desktop_smoke(engine.directory, "toggle", samples=2)
             self.assertTrue(proof["passed"])
             self.assertEqual(len(proof["probe_elapsed_ms"]), 2)
+            self.assertEqual(len(proof["peak_resident_bytes"]), 2)
+            self.assertGreater(min(proof["peak_resident_bytes"]), 0)
             self.assertEqual(
                 [entry["stdout"] for entry in proof["observations"]], [SAMPLE_EXPECTED] * 2
             )
