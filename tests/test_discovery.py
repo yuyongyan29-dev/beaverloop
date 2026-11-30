@@ -1,0 +1,197 @@
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from self_improve.discovery import discover_config, project_map
+from self_improve.engine import editable, load_settings
+from self_improve.project import LoopError, git
+
+PYTHON_TEST = """\
+import unittest
+from calc import add
+
+class Addition(unittest.TestCase):
+    def test_add(self):
+        print('unrelated application output')
+        self.assertEqual(add(3, 2), 5)
+"""
+NODE_TEST = """\
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {add} = require('../lib/calc.cjs');
+test('addition', () => { console.log('unrelated output'); assert.equal(add(3, 2), 5); });
+"""
+
+
+class DiscoveryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.workspace = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.repo = self.workspace / "project"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q")
+
+    def write(self, name: str, content: str) -> None:
+        file = self.repo / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(content, encoding="utf-8")
+
+    def revision(self, files: dict[str, str]) -> str:
+        for name, content in files.items():
+            self.write(name, content)
+        git(self.repo, "add", "--all")
+        git(
+            self.repo,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        )
+        return git(self.repo, "rev-parse", "HEAD").strip()
+
+    def run_check(self, check):
+        # Synthetic fixtures only; normal engine invocations use the read-only sandbox.
+        return subprocess.run(
+            check["argv"], cwd=self.repo, capture_output=True, text=True, timeout=10, check=False
+        )
+
+    def test_committed_python_suite_protects_evidence_and_reports_real_assertion(self):
+        sha = self.revision(
+            {
+                "src/calc.py": "def add(a, b): return a - b\n",
+                "tests/test_calc.py": "import baseline_values\n" + PYTHON_TEST,
+                "src/baseline_values.py": "def verify(value): assert value == 5\n",
+                "src/unused.py": "pass\n",
+                "src/test_support.py": "pass\n",
+                "probe.py": "pass\n",
+                "pyproject.toml": '[project.scripts]\nsum = "calc:add"\n',
+            }
+        )
+        original = discover_config(self.repo, sha)
+        self.write("tests/test_calc.py", "raise RuntimeError('working tree only')\n")
+        self.write("test_injected.py", "import unittest\nfrom probe import do_thing\n")
+        self.assertEqual(discover_config(self.repo, "HEAD"), original)
+        self.assertEqual(original["allow"], ["src/calc.py"])
+        file = self.workspace / "config.json"
+        file.write_text(json.dumps(original))
+        settings = load_settings(file)
+        check = settings["checks"][0]
+        for forbidden in (
+            "src/unused.py",
+            "src/test_support.py",
+            "src/baseline_values.py",
+            "probe.py",
+            "tests/test_calc.py",
+        ):
+            self.assertFalse(editable(forbidden, settings, check))
+        info = project_map(self.repo, "HEAD")
+        self.assertEqual(
+            (info["revision"], info["entrypoints"], info["test_files"]),
+            (sha, ["src/calc.py"], ["src/test_support.py", "tests/test_calc.py"]),
+        )
+        self.write("tests/test_calc.py", PYTHON_TEST)
+        before = self.run_check(check)
+        self.assertEqual(
+            (before.returncode, before.stdout, before.stderr),
+            (1, "FAIL test_calc.Addition.test_add AssertionError: 1 != 5\n", ""),
+        )
+        repeated = self.run_check(check)
+        self.assertEqual((before.stdout, before.stderr), (repeated.stdout, repeated.stderr))
+        self.write("src/calc.py", "def add(a, b): return a + b\n")
+        after = self.run_check(check)
+        self.assertEqual((after.returncode, after.stdout, after.stderr), (0, "PASS\n", ""))
+
+    def test_python_inconclusive_is_distinct_from_actionable_failure(self):
+        self.revision({"calc.py": "def add(a,b): return 5\n", "test_calc.py": PYTHON_TEST})
+        check = discover_config(self.repo, "HEAD")["checks"][0]
+        self.assertEqual(check["inconclusive_exit"], 77)
+        for body in (
+            "import missing_test_dependency\n" + PYTHON_TEST,
+            PYTHON_TEST.replace(
+                "def test_add(self):", "@unittest.skip('offline')\n    def test_add(self):"
+            ),
+            "import unittest\nfrom calc import add\n",
+            PYTHON_TEST.replace(
+                "self.assertEqual(add(3, 2), 5)", "raise ConnectionError('offline')"
+            ),
+            PYTHON_TEST.replace(
+                "self.assertEqual(add(3, 2), 5)",
+                (
+                    "import socket\n        try:\n            socket.getaddrinfo('127.0.0.1', 80, flags=socket.AI_NUMERICHOST)\n"
+                    "        except OSError:\n            pass\n        self.fail('service missing')"
+                ),
+            ),
+        ):
+            with self.subTest(body=body):
+                self.write("test_calc.py", body)
+                result = self.run_check(check)
+                self.assertEqual(result.returncode, 77)
+                self.assertTrue(result.stdout.startswith("UNCONFIRMED "), result.stdout)
+
+    def test_child_process_is_classified_before_it_can_run(self):
+        test = PYTHON_TEST.replace(
+            "self.assertEqual(add(3, 2), 5)",
+            "import subprocess, sys\n        subprocess.run([sys.executable, '-c', "
+            "\"open('child-started','w').close()\"], check=True)",
+        )
+        self.revision({"calc.py": "def add(a,b): return a+b\n", "test_calc.py": test})
+        result = self.run_check(discover_config(self.repo, "HEAD")["checks"][0])
+        self.assertEqual(result.returncode, 77)
+        self.assertFalse((self.repo / "child-started").exists())
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_node_reporter_ignores_timings_and_noise_and_distinguishes_runtime_errors(self):
+        self.revision(
+            {
+                "lib/calc.cjs": "exports.add = (a,b) => a-b;\n",
+                "tests/calc.test.cjs": NODE_TEST,
+                "package.json": json.dumps({"bin": {"calc": "./lib/calc.cjs"}}),
+            }
+        )
+        check = discover_config(self.repo, "HEAD")["checks"][0]
+        self.assertEqual(check["edit_paths"], ["lib/calc.cjs"])
+        self.assertEqual(project_map(self.repo, "HEAD")["entrypoints"], ["lib/calc.cjs"])
+        initial = self.run_check(check)
+        self.assertEqual(initial.returncode, 1)
+        self.assertTrue(initial.stdout.startswith("FAIL addition "), initial)
+        self.assertEqual(initial.stdout, self.run_check(check).stdout)
+        self.write("lib/calc.cjs", "exports.add = (a,b) => a+b;\n")
+        actual = self.run_check(check)
+        self.assertEqual((actual.returncode, actual.stdout, actual.stderr), (0, "PASS\n", ""))
+        for source in (
+            NODE_TEST.replace("test('addition'", "test.skip('addition'"),
+            NODE_TEST.replace("node:assert/strict", "./absent.cjs"),
+            "const test = require('node:test');\n",
+        ):
+            self.write("tests/calc.test.cjs", source)
+            result = self.run_check(check)
+            self.assertEqual(result.returncode, 77, result)
+
+    def test_network_or_unresolved_js_dependencies_never_generate_repairs(self):
+        files = {
+            "lib/calc.cjs": "exports.add = () => fetch('https://example.invalid');",
+            "tests/calc.test.cjs": NODE_TEST,
+        }
+        self.revision(files)
+        with self.assertRaisesRegex(LoopError, "offline test"):
+            discover_config(self.repo, "HEAD")
+        files["lib/calc.cjs"] = "const request = require('network-client');\n"
+        self.revision(files)
+        with self.assertRaisesRegex(LoopError, "--config"):
+            discover_config(self.repo, "HEAD")
+
+    def test_discovery_refuses_oversized_scope_but_map_is_bounded(self):
+        files = {f"tests/test_{n:02}.py": PYTHON_TEST for n in range(41)}
+        files["calc.py"] = "def add(a,b): return a+b\n"
+        self.revision(files)
+        with self.assertRaisesRegex(LoopError, "--config"):
+            discover_config(self.repo, "HEAD")
+        info = project_map(self.repo, "HEAD")
+        self.assertEqual(info["test_file_count"], 41)
+        self.assertTrue(info["truncated"])
+        self.assertEqual(len(info["test_files"]), 40)

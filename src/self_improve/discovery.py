@@ -1,0 +1,412 @@
+"""Build a conservative, read-only inventory from a committed Git tree."""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import posixpath
+import re
+import tomllib
+from pathlib import Path, PurePosixPath
+from urllib.parse import quote
+
+from .project import LoopError, git
+from .web_entry import static_checks
+
+_JS = {".js", ".mjs", ".cjs"}
+_EXCLUDED = {"node_modules", "vendor", "dist", "build", "coverage", "__pycache__"}
+_PROTECTED = {
+    "test",
+    "tests",
+    "spec",
+    "specs",
+    "fixture",
+    "fixtures",
+    "snapshot",
+    "snapshots",
+    "mock",
+    "mocks",
+    "probe",
+    "probes",
+    "check",
+    "checks",
+    "testing",
+    "testkit",
+    "conftest",
+    "verification",
+    "verify",
+    "acceptance",
+    "benchmark",
+    "benchmarks",
+    "e2e",
+    "harness",
+    "helper",
+    "helpers",
+    "support",
+    "setup",
+    "scripts",
+    "tools",
+    "examples",
+    "golden",
+    "oracle",
+    "expected",
+    "expectations",
+}
+_MAX_CHECKS = 32
+_MAX_CONTEXT = 120_000
+_MAP_LIMIT = 40
+_MAX_SCAN_BYTES = 2_000_000
+
+# Kept in the frozen check argv. The project never supplies the runner or its success marker.
+_PYTHON_RUNNER = """\
+import contextlib
+import importlib
+import os
+import sys
+import unittest
+from pathlib import Path
+
+root = Path.cwd()
+target = root / sys.argv[1]
+package_root = target.parent
+while package_root != root and (package_root / "__init__.py").is_file():
+    package_root = package_root.parent
+module_name = ".".join(target.relative_to(package_root).with_suffix("").parts)
+external = []
+def audit(event, args):
+    if event in {"socket.connect", "socket.getaddrinfo", "socket.bind", "subprocess.Popen",
+                 "os.system", "os.exec", "os.posix_spawn"}:
+        external.append(event)
+        raise PermissionError("Automatic offline tests cannot access services or launch processes")
+
+sys.addaudithook(audit)
+sys.path[:0] = [str(package_root), str(root), str(root / "src")]
+
+def run():
+    result = unittest.TestResult()
+    with open(os.devnull, "w") as quiet, contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
+        module = importlib.import_module(module_name)
+        if Path(module.__file__).resolve() != target.resolve():
+            return 77, "UNCONFIRMED ambiguous test import"
+        suite = unittest.defaultTestLoader.loadTestsFromModule(module)
+        suite.run(result)
+    if external:
+        return 77, "UNCONFIRMED test uses a service or child process"
+    if result.errors:
+        case, trace = result.errors[0]
+        return 77, "UNCONFIRMED " + case.id() + " " + trace.strip().splitlines()[-1][:320]
+    if not result.testsRun or result.skipped or result.expectedFailures or result.unexpectedSuccesses:
+        return 77, "UNCONFIRMED empty, skipped, or expected-failure tests"
+    if result.failures:
+        case, trace = result.failures[0]
+        return 1, "FAIL " + case.id() + " " + trace.strip().splitlines()[-1][:320]
+    return 0, "PASS"
+
+try:
+    status, message = run()
+except (Exception, SystemExit) as exc:
+    status, message = 77, "UNCONFIRMED test setup: " + type(exc).__name__
+print(message.replace(str(root) + "/", ""))
+sys.exit(status)
+"""
+
+# A native node:test reporter receives events in the parent process. Timing, console
+# output and temporary filenames never take part in the pass/fail comparison.
+_NODE_REPORTER = """\
+import path from 'node:path';
+export default async function* report(events) {
+    let cases = 0;
+    let failed = '';
+    let unknown = '';
+    for await (const {type, data} of events) {
+        if (type !== 'test:pass' && type !== 'test:fail') continue;
+        const error = data.details?.error;
+        if (data.skip || data.todo) unknown = 'skipped or pending test';
+        if (error?.failureType === 'subtestsFailed') continue;
+        if (type === 'test:fail') {
+            if (error?.cause?.code === 'ERR_ASSERTION') {
+                failed ||= data.name + ' ' + String(error.cause.message).slice(0, 320);
+            } else {
+                unknown ||= error?.cause?.code || error?.failureType || 'test setup';
+            }
+        }
+        if (data.details?.type !== 'suite' && data.file && path.resolve(data.name) !== data.file) {
+            cases++;
+        }
+    }
+    if (unknown || !cases) {
+        process.exitCode = 77;
+        yield 'UNCONFIRMED ' + (unknown || 'no confirmed test cases') + '\\n';
+    } else if (failed) {
+        process.exitCode = 1;
+        yield 'FAIL ' + failed.replaceAll(process.cwd() + '/', '') + '\\n';
+    } else {
+        yield 'PASS\\n';
+    }
+}
+"""
+
+_JS_IMPORT = re.compile(r"""(?:\bfrom\s*|\bimport\s*|\brequire\s*\(\s*)["']([^"'\n]+)["']""")
+_JS_PURE = {
+    "test",
+    "assert",
+    "assert/strict",
+    "path",
+    "path/posix",
+    "path/win32",
+    "url",
+    "util",
+    "buffer",
+    "string_decoder",
+    "querystring",
+    "events",
+    "constants",
+}
+_JS_ENVIRONMENT = re.compile(
+    r"\b(?:fetch|WebSocket|EventSource|XMLHttpRequest|process|globalThis|Deno|Bun)\b"
+    r"""|\b(?:import|eval|Function)\s*\(|\brequire\s*\(\s*(?![\s'"])"""
+)
+
+
+def _tree(repo: Path, revision: str) -> tuple[str, dict[str, tuple[str, int]]]:
+    base = git(repo, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}").strip()
+    try:
+        rows = git(repo, "ls-tree", "--full-tree", "-rlz", base)
+    except UnicodeDecodeError as error:
+        raise LoopError("Automatic discovery requires UTF-8 Git paths.") from error
+    files: dict[str, tuple[str, int]] = {}
+    for row in rows.split("\0"):
+        if row:
+            header, name = row.split("\t", 1)
+            mode, _, _, size = header.split()
+            files[name] = (mode, int(size) if size != "-" else 0)
+    return base, files
+
+
+def _ordinary(mode: str) -> bool:
+    return mode in {"100644", "100755"}
+
+
+def _visible(name: str) -> bool:
+    return not any(p.startswith(".") or p in _EXCLUDED for p in PurePosixPath(name).parts)
+
+
+def _test_file(name: str) -> bool:
+    path = PurePosixPath(name)
+    if path.suffix == ".py":
+        return path.stem.startswith("test_") or path.stem.endswith("_test") or path.stem == "test"
+    return path.suffix in _JS and (
+        path.stem.endswith((".test", ".spec"))
+        or path.stem in {"test", "spec"}
+        or any(part in {"test", "tests", "__tests__"} for part in path.parts[:-1])
+    )
+
+
+def _source(name: str) -> bool:
+    # Literal allow-list entries are evaluated by fnmatch in the engine.
+    if not _visible(name) or not re.fullmatch(r"[\w./-]+", name) or _test_file(name):
+        return False
+    path = PurePosixPath(name)
+    words = set(re.split(r"[._/\-]+", name.casefold()))
+    return not words.intersection(_PROTECTED) and path.suffix in {".py", *_JS}
+
+
+def _entrypoints(names: set[str]) -> set[str]:
+    stems = {"main", "__main__", "app", "cli", "server", "index"}
+    return {n for n in names if _source(n) and PurePosixPath(n).stem in stems}
+
+
+def _module_paths(module: str) -> list[str]:
+    path = module.replace(".", "/")
+    return [
+        f"{prefix}{path}{suffix}" for prefix in ("", "src/") for suffix in (".py", "/__init__.py")
+    ]
+
+
+def project_map(repo: Path, revision: str) -> dict[str, object]:
+    base, files = _tree(repo, revision)
+    names = {n for n, (mode, _) in files.items() if _ordinary(mode) and _visible(n)}
+    entries = _entrypoints(names)
+    entries.update(
+        n
+        for n in names
+        if PurePosixPath(n).name in {"index.html", "index.htm"} and len(PurePosixPath(n).parts) <= 2
+    )
+    if "package.json" in names and files["package.json"][1] <= _MAX_CONTEXT:
+        try:
+            data = json.loads(git(repo, "cat-file", "blob", f"{base}:package.json"))
+            if isinstance(data, dict):
+                bins = data.get("bin", {})
+                paths = list(bins.values()) if isinstance(bins, dict) else [bins]
+                paths.append(data.get("main"))
+                entries.update(
+                    p.removeprefix("./")
+                    for p in paths
+                    if isinstance(p, str) and p.removeprefix("./") in names
+                )
+        except (ValueError, RecursionError):
+            pass
+    if "pyproject.toml" in names and files["pyproject.toml"][1] <= _MAX_CONTEXT:
+        try:
+            project = tomllib.loads(git(repo, "cat-file", "blob", f"{base}:pyproject.toml")).get(
+                "project"
+            )
+            scripts = project.get("scripts") if isinstance(project, dict) else None
+            if isinstance(scripts, dict):
+                for target in scripts.values():
+                    if isinstance(target, str):
+                        entries.update(names.intersection(_module_paths(target.partition(":")[0])))
+        except ValueError:
+            pass
+    tests = sorted(n for n in names if _test_file(n))
+    return {
+        "revision": base,
+        "entrypoints": sorted(entries)[:_MAP_LIMIT],
+        "test_files": tests[:_MAP_LIMIT],
+        "entrypoint_count": len(entries),
+        "test_file_count": len(tests),
+        "truncated": max(len(entries), len(tests)) > _MAP_LIMIT,
+    }
+
+
+def _python_modules(source: str) -> tuple[set[str], bool, bool]:
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return set(), False, False
+    imports: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imports.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            imports.add(node.module)
+            imports.update(f"{node.module}.{alias.name}" for alias in node.names)
+    roots = {name.partition(".")[0] for name in imports}
+    environment = {"os.getenv", "os.environ", "os.environb"}.intersection(imports) or re.search(
+        r"\bos\.(?:environb?|getenv)\b", source
+    )
+    test_code = roots.intersection({"unittest", "pytest", "nose", "hypothesis"}) or any(
+        isinstance(node, ast.Assert) for node in ast.walk(tree)
+    )
+    return imports, "unittest" in roots and not environment, not test_code and not environment
+
+
+def _js_paths(name: str, module: str) -> list[str]:
+    stem = posixpath.normpath(posixpath.join(posixpath.dirname(name), module))
+    return [stem, *(stem + ext for ext in sorted(_JS)), *(f"{stem}/index{e}" for e in sorted(_JS))]
+
+
+def discover_config(repo: Path, revision: str) -> dict[str, object]:
+    base, files = _tree(repo, revision)
+    if any(not _ordinary(mode) for mode, _ in files.values()):
+        raise LoopError(
+            "Automatic discovery requires an ordinary-file snapshot without links or submodules."
+        )
+    tests = sorted(n for n in files if _visible(n) and _test_file(n))
+    if len(tests) > _MAX_CHECKS:
+        raise LoopError(
+            f"Found {len(tests)} test files; supply --config to select at most {_MAX_CHECKS} automatic checks."
+        )
+    cache: dict[str, str] = {}
+    total = 0
+
+    def read(name: str) -> str:
+        nonlocal total
+        if name not in cache:
+            size = files[name][1]
+            total += size
+            if size > _MAX_CONTEXT or total > _MAX_SCAN_BYTES:
+                raise LoopError(
+                    "Discovery source exceeds the reading budget. Supply a narrower --config."
+                )
+            try:
+                cache[name] = git(repo, "cat-file", "blob", f"{base}:{name}")
+            except UnicodeDecodeError as error:
+                raise LoopError(
+                    f"Automatic discovery requires UTF-8 source in {name}. Supply --config."
+                ) from error
+        return cache[name]
+
+    checks: list[dict[str, object]] = []
+    allowed: set[str] = set()
+    for name in tests:
+        test_source = read(name)
+        if name.endswith(".py"):
+            imports, is_unittest, _ = _python_modules(test_source)
+            if not is_unittest:
+                continue
+            sources = {
+                path
+                for module in imports
+                for path in _module_paths(module)
+                if path in files and _source(path) and _python_modules(read(path))[2]
+            }
+            runner = ["python3", "-I", "-S", "-B", "-c", _PYTHON_RUNNER, name]
+            framework = "unittest"
+        else:
+            modules = _JS_IMPORT.findall(test_source)
+            if "node:test" not in modules or _JS_ENVIRONMENT.search(test_source):
+                continue
+            sources = set()
+            offline = True
+            for module in modules:
+                if module.removeprefix("node:") in _JS_PURE:
+                    continue
+                matches = (
+                    [p for p in _js_paths(name, module) if p in files]
+                    if module.startswith(".")
+                    else []
+                )
+                if len(matches) != 1 or not _source(matches[0]):
+                    offline = False
+                    break
+                local = read(matches[0])
+                if _JS_ENVIRONMENT.search(local) or any(
+                    item.removeprefix("node:") not in _JS_PURE - {"test", "assert", "assert/strict"}
+                    for item in _JS_IMPORT.findall(local)
+                ):
+                    offline = False
+                    break
+                sources.add(matches[0])
+            if not offline:
+                continue
+            reporter = "--test-reporter=data:text/javascript," + quote(_NODE_REPORTER, safe="")
+            runner = ["node", "--test", reporter, "./" + name]
+            framework = "node-test"
+        if not sources:
+            continue
+        if sum(files[p][1] for p in sources) > _MAX_CONTEXT:
+            raise LoopError(
+                f"Sources exercised by {name} exceed the proposal budget. Narrow --config."
+            )
+        digest = hashlib.sha256(name.encode()).hexdigest()[:12]
+        label = re.sub(r"[^a-zA-Z0-9_-]+", "-", PurePosixPath(name).stem)[:44]
+        checks.append(
+            {
+                "id": f"auto-{framework}-{label}-{digest}",
+                "argv": runner,
+                "stdout": "PASS\n",
+                "edit_paths": sorted(sources),
+                "inconclusive_exit": 77,
+            }
+        )
+        allowed.update(sources)
+    for page in static_checks(repo, base, set(files)):
+        if len(checks) >= _MAX_CHECKS:
+            break
+        checks.append(page)
+        paths = page["edit_paths"]
+        if isinstance(paths, list):
+            allowed.update(paths)
+    if not checks:
+        raise LoopError(
+            "No supported offline test with directly imported implementation source was found. "
+            "Automatic discovery supports Python unittest, self-contained node:test suites, and static HTML entries with forms or links. "
+            "Supply --config for other runners, layouts or service dependencies."
+        )
+    return {
+        "goal": "Fix reproducible failures in the project's existing offline tests.",
+        "allow": sorted(allowed),
+        "checks": checks,
+    }
