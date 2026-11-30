@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
@@ -119,6 +118,8 @@ class State(TypedDict):
     revision_notice: NotRequired[dict[str, str]]
     rejected_checks: NotRequired[list[str]]
     auto_discovery: NotRequired[bool]
+    focus: NotRequired[str]
+    structure_note: NotRequired[str]
     follow_head: NotRequired[bool]
     verifying: NotRequired[PendingVerification]
 
@@ -256,7 +257,13 @@ class Engine:
         self.state_path = self.directory / "state.json"
         self.inbox = self.directory / "signals"
 
-    def initialize(self, repo: Path, config: Path | None, revision: str) -> None:
+    def initialize(
+        self, repo: Path, config: Path | None, revision: str, *, focus: str = "repairs"
+    ) -> None:
+        if focus not in {"repairs", "structure"} or (config and focus == "structure"):
+            raise LoopError(
+                "Use structure focus with automatic checks, or a custom checks configuration."
+            )
         root = Path(git(repo.resolve(), "rev-parse", "--show-toplevel").strip()).resolve()
         if self.directory == root or root in self.directory.parents:
             raise LoopError("Put the trial directory outside the original project.")
@@ -291,8 +298,27 @@ class Engine:
             self.inbox.rmdir()
             self.directory.rmdir()
             raise
+        structure_note = ""
+        if focus == "structure" and not inspection_only:
+            from .structure import select_structure
+
+            try:
+                with snapshot(self.worktree, set(names)) as baseline:
+                    contract, structure_note = select_structure(baseline, settings["checks"])
+                if contract:
+                    settings = validate_settings(
+                        {
+                            **settings,
+                            "goal": "Preserve observable behavior and reduce verified Python decision complexity by extracting focused private helpers.",
+                            "checks": [*settings["checks"], contract],
+                        }
+                    )
+            except (LoopError, OSError, ValueError, SandboxError) as error:
+                structure_note = f"Could not confirm a behavior-tested structural change: {error}"
         state: State = {
             "version": 1,
+            "focus": focus,
+            "structure_note": structure_note,
             "repo": str(root),
             "base": base,
             "tracked": names,
@@ -334,6 +360,8 @@ class Engine:
 
     @contextmanager
     def controller(self, role: str = "controller") -> Iterator[None]:
+        import fcntl
+
         self.load()
         with (self.directory / f"{role}.lock").open("a+") as handle:
             try:
@@ -351,6 +379,8 @@ class Engine:
 
     @contextmanager
     def signal_route(self) -> Iterator[None]:
+        import fcntl
+
         with (self.directory / "signal-route.lock").open("a+") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             yield
@@ -394,6 +424,8 @@ class Engine:
             "base": state["base"],
             "activity": state["activity"],
             "background_running": self.running(),
+            "focus": state.get("focus", "repairs"),
+            "structure_note": state.get("structure_note", ""),
             "budget_day_utc": state["budget_day"],
             "agent_calls_today": state["calls_today"] if state["budget_day"] == now()[:10] else 0,
             "host": state["settings"].get("host", "codex"),
@@ -938,6 +970,9 @@ def applies_to(check: Check, kind: str | None) -> bool:
 def check_source(name: str, settings: Settings) -> bool:
     for check in settings["checks"]:
         verifier_files = list(check["argv"])
+        platform = check.get("platform", {})
+        if platform.get("kind") == "python-structure":
+            verifier_files.append(platform["test"])
         preview = check.get("preview", [])
         if preview[:1] != ["cat"]:
             verifier_files.extend(preview)

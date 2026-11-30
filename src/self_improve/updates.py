@@ -216,7 +216,7 @@ def _refresh(engine: Engine, old: State, target: Path, sha: str) -> Engine:
     child = _Successor(target, engine, old)
     source = Path(old["repo"])
     if old.get("auto_discovery") or old.get("inspection_only"):
-        child.initialize(source, None, sha)
+        child.initialize(source, None, sha, focus=old.get("focus", "repairs"))
     else:
         with tempfile.TemporaryDirectory() as temporary:
             config = Path(temporary) / "frozen-config.json"

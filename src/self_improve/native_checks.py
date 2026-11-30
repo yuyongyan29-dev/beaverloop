@@ -15,6 +15,10 @@ def platform_contract(raw: object) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise LoopError("Expected a platform check definition.")
     kind = raw.get("kind")
+    if kind == "python-structure":
+        from .structure import validate_structure
+
+        return validate_structure(raw)
     fields = {
         "extension-popup": {"directory", "expect"},
         "wechat-template": {"file", "id", "expect", "data"},
@@ -36,6 +40,10 @@ def platform_contract(raw: object) -> dict[str, Any]:
 
 def check_platform(root: Path, spec: dict[str, Any], timeout: int) -> ProbeResult:
     try:
+        if spec["kind"] == "python-structure":
+            from .structure import verify_structure
+
+            return verify_structure(root, spec, timeout)
         if spec["kind"] == "extension-popup":
             from .extension import _copy_popup, _read_popup, testing_browser
 
