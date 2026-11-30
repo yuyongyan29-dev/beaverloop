@@ -32,7 +32,10 @@ class MaintenanceFeedTests(unittest.TestCase):
                     "pr": 4,
                     "head": "b" * 40,
                     "outcome": "merged",
-                    "checks": {"status": "unconfirmed"},
+                    "checks": {
+                        "status": "unconfirmed",
+                        "missing": ["inspection (ubuntu-latest): Run isolated Linux trials as the runner user"],
+                    },
                     "title": "external text",
                 }
             ],
@@ -48,6 +51,9 @@ class MaintenanceFeedTests(unittest.TestCase):
             download.assert_called_once()
         decisions = feed.prior_decisions(self.directory)
         self.assertEqual(decisions[0]["decision"], "hold")
+        self.assertEqual(
+            decisions[0]["missing_checks"], ["ubuntu-latest", "Run isolated Linux trials as the runner user"]
+        )
         self.assertNotIn("external text", json.dumps(decisions))
         self.assertEqual(decisions[0]["source"], f"https://github.com/{feed.REPOSITORY}/pull/4")
 

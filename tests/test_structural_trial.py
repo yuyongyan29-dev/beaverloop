@@ -15,7 +15,7 @@ from self_improve.project import git, snapshot
 from self_improve.structure import verify_structure
 
 
-@unittest.skipUnless(sys.platform == "darwin", "requires the real local read-only sandbox")
+@unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
 class StructuralTrialTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

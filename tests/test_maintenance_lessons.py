@@ -44,6 +44,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 f"{REPO}/pull/4",
                 f"{REPO}/pull/6",
                 f"{REPO}/actions/runs/46409119810",
+                f"{REPO}/actions/runs/46455787764/job/141978285454",
                 f"{REPO}/actions/runs/46418216613",
             },
         )
@@ -64,6 +65,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
             (["src/self_improve/web_entry.py"], "scheduled", "hold-hidden-fragment-destination"),
             ([], "permissions", "review-external-instructions"),
             (["tests/test_devices.py"], "scheduled", "hold-incomplete-platform-check"),
+            (["tests/test_sandbox.py"], "scheduled", "hold-incomplete-platform-check"),
             ([], "github.ci", "hold-incomplete-platform-check"),
             ([], "revision", "hold-stale-generation"),
             (["src/self_improve/updates.py"], "scheduled", "hold-stale-generation"),
@@ -88,7 +90,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 self.assertEqual([item["decision"] for item in result], ["review"])
                 self.assertEqual(result[0]["id"], "review-large-scope")
 
-    @unittest.skipUnless(sys.platform == "darwin", "requires the macOS verification sandbox")
+    @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
     def test_real_proposal_uses_packaged_lessons_despite_project_and_issue_content(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         repo = root / "project"

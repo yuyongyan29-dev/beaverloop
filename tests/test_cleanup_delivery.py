@@ -200,6 +200,29 @@ class CleanupDeliveryTests(unittest.TestCase):
         ):
             delivery.reproduce(self.repo, self.temp / "new", self.meta, self.patch)
 
+    def test_linux_cleanup_propagates_a_failed_trial_suite_without_publisher_credentials(self):
+        tests = self.repo / "tests"
+        tests.mkdir()
+        for name in ("inspection", "architecture", "maintenance_lessons", "cleanup_delivery"):
+            (tests / f"test_{name}.py").touch()
+        seen = []
+
+        def execute(command, **kwargs):
+            seen.append(command)
+            self.assertNotIn("GH_TOKEN", kwargs["env"])
+            if command[-1] == "maintenance/linux_trials.py":
+                raise subprocess.CalledProcessError(23, command)
+
+        with (
+            patch.object(sys, "platform", "linux"),
+            patch.dict(os.environ, GH_TOKEN="fixture"),
+            patch.object(delivery.subprocess, "run", side_effect=execute),
+            self.assertRaises(subprocess.CalledProcessError) as failure,
+        ):
+            delivery.validate(self.repo, self.temp)
+        self.assertEqual(failure.exception.returncode, 23)
+        self.assertEqual(seen[-1], [sys.executable, "-I", "maintenance/linux_trials.py"])
+
     def test_no_patch_and_failed_checks_never_publish(self):
         with (
             patch.object(delivery, "verify_artifact"),

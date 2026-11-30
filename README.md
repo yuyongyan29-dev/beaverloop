@@ -78,6 +78,8 @@ uv tool run --offline beaverloop status --summary
 
 The last two commands use the uv-installed release even if another executable appears first in your shell. Add `--upgrade` to the install command when updating. With an existing Python virtual environment, you can install the same URL with `python -m pip install` and use that interpreter to run `python -I -m self_improve`. The examples below use `beaverloop` as shorthand for your selected launcher.
 
+For a Linux trial, run `uv tool install .` from a separate checkout of BeaverLoop's source, then run the last two commands above from the project you want to improve. Use your ordinary account and the distribution's Bubblewrap at `/usr/bin/bwrap`. The controller checks whether it can start the isolated environment before running a trial. If that check fails, its error explains the missing condition, and `beaverloop inspect` remains available. Linux project checks see a read-only source snapshot, distribution tools and a private temporary directory.
+
 If both assistants are installed, append `--host pi` on first start to choose Pi. The controller puts candidate changes in a separate worktree and stores state outside the original project. Run `beaverloop stop` to stop after the current attempt, then `beaverloop start` to resume with the same state.
 
 For Python complexity work, start a fresh trial with `beaverloop start --focus structure`. It looks for a complex function reached by a passing standard-library test, then checks original behavior, the function signature, nearby definitions, and the complexity of any new helpers. To try structure mode alongside an existing trial, use a separate state directory and initialize it with `init . --focus structure`.

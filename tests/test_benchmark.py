@@ -36,7 +36,7 @@ class BenchmarkTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             score(report, {"arm": [{"slot": 8, "reason": "unknown slot"}]})
 
-    @unittest.skipUnless(sys.platform == "darwin", "verification requires macOS sandbox")
+    @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
     def test_shared_first_round_guard_ablation_and_prompt_cadence(self):
         first = "first = 1\nsecond = 0\n"
         regression = "first = 0\nsecond = 1\n"

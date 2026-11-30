@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "maintenance"))
-from history import checks_at_decision, record
+from history import LINUX_TRIAL, checks_at_decision, linux_trials_at_base, record
 
 REPO = "owner/repo"
 SHA = "a" * 40
@@ -74,8 +74,14 @@ class MergeEvidenceTests(unittest.TestCase):
         self.attempts = {(1, 1): self.first}
         self.job_sets = {(1, 1): self.jobs}
         self.associations = [{"number": 7}]
+        self.base_tree = [{"path": ".github/workflows/checks.yml", "type": "blob"}]
+        linux_trials_at_base.cache_clear()
+        self.addCleanup(linux_trials_at_base.cache_clear)
 
     def response(self, path):
+        if "/git/trees/" in path:
+            self.assertTrue(path.endswith(self.pr["base"]["sha"] + "?recursive=1"))
+            return {"truncated": False, "tree": self.base_tree}
         if "/workflows/" in path:
             return {"total_count": len(self.runs), "workflow_runs": self.runs}
         if "/commits/" in path:
@@ -97,6 +103,46 @@ class MergeEvidenceTests(unittest.TestCase):
                         self.assertIn(f"{item['name']}: {step['name']}", self.check()["missing"])
                     with patch.dict(step, name=step["name"] + " --different"):
                         self.assertEqual(self.check()["status"], "unconfirmed")
+
+    def test_linux_trial_receipt_follows_the_release_and_rejects_a_skipped_step(self):
+        linux = self.jobs["jobs"][1]["steps"]
+        self.assertEqual(self.check()["status"], "verified")  # Before Linux trials shipped.
+        linux.append({**RECEIPT, "name": LINUX_TRIAL, "conclusion": "skipped"})
+        self.assertIn(LINUX_TRIAL, self.check()["missing"][0])
+        linux.pop()
+        with patch.dict(self.pr, state="open", merged_at=None):
+            self.assertIn(LINUX_TRIAL, self.check()["missing"][0])
+        self.base_tree.append({"path": "maintenance/linux_trials.py", "type": "blob"})
+        linux_trials_at_base.cache_clear()
+        self.assertIn(LINUX_TRIAL, self.check()["missing"][0])
+        linux.append({**RECEIPT, "name": LINUX_TRIAL})
+        self.assertEqual(self.check()["status"], "verified")
+
+    def test_required_steps_with_duplicate_display_names_are_ambiguous(self):
+        linux = self.jobs["jobs"][1]["steps"]
+        linux.append({**RECEIPT, "name": LINUX_TRIAL})
+        self.assertEqual(self.check()["status"], "verified")
+        for conclusion in ("skipped", "success"):
+            with self.subTest(conclusion=conclusion):
+                linux.append({**RECEIPT, "name": LINUX_TRIAL, "conclusion": conclusion})
+                self.assertIn("inspection (ubuntu-latest): " + LINUX_TRIAL, self.check()["missing"])
+                linux.pop()
+
+    def test_completed_failed_run_identifies_failed_or_skipped_required_steps(self):
+        self.pr.update(merged_at=None, state="open")
+        linux = self.jobs["jobs"][1]
+        linux["steps"].append({**RECEIPT, "name": LINUX_TRIAL, "conclusion": "skipped"})
+        self.first["conclusion"] = "failure"
+        self.jobs["jobs"][0]["conclusion"] = "failure"
+        for conclusion in ("success", "failure"):
+            with self.subTest(conclusion=conclusion), patch.dict(linux, conclusion=conclusion):
+                result = self.check()
+                self.assertEqual(result["status"], "unconfirmed")
+                self.assertIn("inspection (ubuntu-latest): " + LINUX_TRIAL, result["missing"])
+                self.assertIn("macos: job did not succeed", result["missing"])
+        linux["steps"][-1]["conclusion"] = "failure"
+        result = self.check()
+        self.assertIn("inspection (ubuntu-latest): " + LINUX_TRIAL, result["missing"])
 
     def test_job_and_step_receipts_must_be_timed_within_the_attempt_and_decision(self):
         mac = self.jobs["jobs"][0]

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from self_improve.cli import main, start, watch
+from self_improve.sandbox import SandboxError
 
 
 class WatchTests(unittest.TestCase):
@@ -53,3 +54,47 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(main(child_args), 0)
         self.assertEqual(self.steps, [])
         self.assertTrue(self.stop.exists())
+
+
+class LinuxReadinessTests(unittest.TestCase):
+    def test_unavailable_isolation_leaves_no_state_and_never_asks_for_a_proposal(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        state = root / "trial"
+        with (
+            patch("sys.platform", "linux"),
+            patch("self_improve.sandbox._BWRAP", root / "missing"),
+            patch("self_improve.cli.host_proposer") as propose,
+        ):
+            for command in (["init", str(root)], ["start"], ["watch"], ["run"]):
+                with self.subTest(command=command), contextlib.redirect_stderr(io.StringIO()) as out:
+                    self.assertEqual(main(["--state", str(state), *command]), 1)
+                    self.assertIn("beaverloop inspect", out.getvalue())
+                    self.assertIn("bwrap", out.getvalue())
+                    self.assertFalse(state.exists())
+            propose.assert_not_called()
+
+    def test_installed_but_unusable_backend_is_reported_before_initialization(self):
+        with (
+            patch("sys.platform", "linux"),
+            patch("self_improve.sandbox.run_probe", side_effect=SandboxError("namespaces denied")),
+            patch("self_improve.cli.Engine") as engine,
+            contextlib.redirect_stderr(io.StringIO()) as out,
+        ):
+            self.assertEqual(main(["init", "."]), 1)
+            self.assertIn("namespaces denied", out.getvalue())
+            engine.assert_not_called()
+
+    def test_diagnosis_and_stopping_do_not_require_a_working_backend(self):
+        with (
+            patch("sys.platform", "linux"),
+            patch("self_improve.sandbox.run_probe", side_effect=AssertionError),
+            patch("self_improve.cli.inspect_project", return_value={}),
+            patch("self_improve.cli.Engine") as engine,
+            patch("self_improve.cli.active_trial", return_value=engine.return_value),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(main(["inspect", ".", "--json"]), 0)
+            engine.return_value.status.return_value = {}
+            self.assertEqual(main(["--state", "/trial", "status"]), 0)
+            self.assertEqual(main(["--state", "/trial", "stop"]), 0)
+            engine.return_value.directory.__truediv__.return_value.touch.assert_called_once()

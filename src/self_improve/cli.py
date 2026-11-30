@@ -16,7 +16,7 @@ from .engine import BusyError, Engine
 from .inspection import default_state, inspect_project, inspection_text
 from .project import LoopError
 from .release import release_reviewed
-from .sandbox import SandboxError
+from .sandbox import SandboxError, require_trial_platform
 from .updates import active_trial, observe_revision, refresh_trial
 
 
@@ -251,10 +251,7 @@ def main(argv: list[str] | None = None) -> int:
                 else inspection_text(report)
             )
             return 0
-        if sys.platform != "darwin":
-            raise LoopError(
-                "Local improvement trials require macOS. Use 'beaverloop inspect' for read-only diagnosis."
-            )
+        require_trial_platform(args.command)
         directory = args.state or default_state(args.repo if args.command == "init" else Path.cwd())
         engine = Engine(directory)
         if args.state is None and args.command == "start" and not engine.directory.exists():

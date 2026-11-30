@@ -59,10 +59,10 @@
       "id": "hold-incomplete-platform-check",
       "decision": "hold",
       "kinds": ["github.ci", "ios", "ios-simulator", "ci_failure"],
-      "paths": ["src/self_improve/devices.py", "src/self_improve/ios_preview.m", "tests/test_devices.py", "examples/devices/*", ".github/workflows/checks.yml"],
+      "paths": ["src/self_improve/devices.py", "src/self_improve/ios_preview.m", "tests/test_devices.py", "src/self_improve/sandbox.py", "tests/test_sandbox.py", "examples/devices/*", ".github/workflows/checks.yml"],
       "when": "所需平台检查超时、跳过、未启动或只完成准备工作。主分支运行 46409119810 曾在读取 iOS 模拟器应用数据容器时超时。",
-      "evidence": ["保留未完成的步骤和对应提交，报告本次已有结果。", "在相同提交、目标平台和正常入口重新运行，读回受测应用的实际输出后再记录通过。"],
-      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46409119810", "https://github.com/yuyongyan29-dev/beaverloop/pull/3"]
+      "evidence": ["保留未完成的步骤和对应提交，报告本次已有结果。", "在相同提交、目标平台和正常入口重新运行，读回受测应用的实际输出后再记录通过。核对 Linux 的具名试跑步骤确实用普通账户执行。另用同一解释器运行正常对照，确认业务检查已经启动。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46409119810", "https://github.com/yuyongyan29-dev/beaverloop/pull/3", "https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46455787764/job/141978285454"]
     },
     {
       "id": "hold-stale-generation",

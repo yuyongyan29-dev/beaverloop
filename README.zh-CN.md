@@ -78,6 +78,8 @@ uv tool run --offline beaverloop status --summary
 
 后两行沿用 uv 安装的版本，即使终端优先找到另一份安装也能使用。已有安装时，升级可在第一行加 `--upgrade`。也可以在 Python 虚拟环境用 `python -m pip install` 安装同一地址，然后用该环境的 `python -I -m self_improve`。下文用 `beaverloop` 简写你所选的启动方式。
 
+Linux 用户可以单独检出 BeaverLoop 源码，在该源码目录运行 `uv tool install .`，再到要改进的项目目录执行上面最后两条命令。使用普通账户和发行版安装到 `/usr/bin/bwrap` 的 Bubblewrap。试跑前会实际检查能否启动隔离环境，失败会提示原因，仍可用 `beaverloop inspect` 做只读诊断。Linux 上的项目检查只能看到只读源码快照、发行版工具和独立临时目录。
+
 首次启动会为当前项目创建独立工作树，并在项目外保存进度。再次从项目或其子目录启动会找到同一个试跑。摘要显示正在做什么、哪些检查无法确认、还有哪些轮次等你审阅。使用 `beaverloop stop` 暂停后台，`beaverloop start` 恢复。默认试跑在本机运行，生成的修改保留在独立工作树里。
 
 如果重点是拆解难维护的 Python 函数，可在**第一次启动**时运行 `beaverloop start --focus structure`。工具从已提交源码寻找分支较多的函数，先用现有标准库单测核对具体执行到的源码行，再选择一项改进。验收会复核原测试、函数签名、周边定义和新增辅助函数的分支数。缺少可验证的用例时会给出原因。分支决策数统计条件、循环、短路表达式和异常分支，8 个决策起列入候选；只记录实际跑到目标函数的测试。已有试跑时可用 `beaverloop --state ~/trial-structure init . --focus structure` 新建独立试验，再用相同的状态目录启动。

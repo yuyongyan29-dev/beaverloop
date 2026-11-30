@@ -186,6 +186,8 @@ def validate(repo, temp):
         commands.append(
             [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", pattern]
         )
+    if sys.platform == "linux":
+        commands.append([sys.executable, "-I", "maintenance/linux_trials.py"])
     for command in commands:
         subprocess.run(command, cwd=repo, env=env, stdout=sys.stderr, check=True, timeout=1500)
     git(repo, "diff", "--exit-code")

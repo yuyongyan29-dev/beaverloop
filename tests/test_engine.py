@@ -1,19 +1,24 @@
+import contextlib
+import io
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from self_improve.agent import Proposal, apply_edits
+from self_improve.cli import main
 from self_improve.engine import Engine, contract_digest
 from self_improve.project import LoopError, git, safe_path
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "report"
 
 
-@unittest.skipUnless(sys.platform == "darwin", "requires the macOS probe sandbox")
+@unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
 class TrialTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
@@ -94,6 +99,40 @@ class TrialTests(unittest.TestCase):
         self.engine.signal("retry-again", "report.retry", "repeat after the fix")
         self.drain()
         self.assertEqual(self.requests, ["normal", "retry"])
+        self.assert_original_untouched()
+
+    def test_cli_rechecks_reviewed_rounds_on_export_after_a_background_restart(self) -> None:
+        def cli(*args: str) -> str:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(["--state", str(self.engine.directory), *args]), 0)
+            return out.getvalue()
+
+        with patch("self_improve.cli.host_proposer", return_value=self.proposer):
+            cli("run")
+            cli("signal", "retry", "report.retry", "duplicate file")
+            cli("run")
+        self.assertEqual(self.requests, ["normal", "retry"])
+        subprocess.run(
+            [sys.executable, "-m", "self_improve", "--state", str(self.engine.directory), "start"],
+            check=True, capture_output=True, text=True,
+        )
+        try:
+            self.assertTrue(json.loads(cli("status"))["background_running"])
+        finally:
+            cli("stop")
+            deadline = time.monotonic() + 8
+            while self.engine.running() and time.monotonic() < deadline:
+                time.sleep(0.1)
+        status = json.loads(cli("status"))
+        self.assertFalse(status["background_running"])
+        self.assertEqual(status["agent_calls_today"], 2)
+        self.assertEqual(status["rounds"][1]["verified_checks"], ["normal", "retry"])
+        cli("accept", "1")
+        cli("accept", "2")
+        exported = self.engine.directory.parent / "reviewed"
+        cli("export", str(exported))
+        self.assertEqual(git(exported, "rev-list", "--count", f"{self.base.strip()}..HEAD").strip(), "2")
+        self.assertEqual(git(exported, "remote"), "")
         self.assert_original_untouched()
 
     def test_verifier_write_is_rejected_and_the_candidate_cools_down(self) -> None:

@@ -60,6 +60,8 @@ jobs:
           persist-credentials: false
       - name: Install verification tools
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap
           python3 -m venv "$RUNNER_TEMP/verifier"
           "$RUNNER_TEMP/verifier/bin/pip" install --only-binary=:all: --require-hashes -r maintenance/requirements-cleanup.txt
           "$RUNNER_TEMP/verifier/bin/pip" install . mypy

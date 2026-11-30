@@ -63,7 +63,7 @@ class IterationContracts(unittest.TestCase):
         self.assertEqual(updated["calls_today"], original["calls_today"])
         self.assertEqual(updated["contract_sha256"], original["contract_sha256"])
 
-    @unittest.skipUnless(sys.platform == "darwin", "requires macOS sandbox")
+    @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
     def test_review_preview_and_related_entry(self):
         main = {
             "id": "summary",

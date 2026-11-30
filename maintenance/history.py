@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from collections import Counter
 from datetime import datetime
 from functools import cache
 
@@ -13,13 +14,15 @@ INSPECTION = (
     "Run python -m unittest discover -s tests -p test_inspection.py -v",
     "Run python -m unittest discover -s tests -p test_architecture.py -v",
 )
+LINUX = "inspection (ubuntu-latest)"
+LINUX_TRIAL = "Run isolated Linux trials as the runner user"
 JOBS = {
     "macos": (
         "Run python -m mypy src",
         "Run python -m ruff check",
         "Run python -m unittest discover -s tests -v",
     ),
-    "inspection (ubuntu-latest)": INSPECTION,
+    LINUX: INSPECTION,
     "inspection (windows-latest)": INSPECTION,
 }
 
@@ -139,8 +142,8 @@ def newest_unambiguous(attempts):
     return ranked[0]
 
 
-def passed_within(row, start, end):
-    if row.get("status") != "completed" or row.get("conclusion") != "success":
+def completed_within(row, start, end):
+    if row.get("status") != "completed":
         return False
     try:
         began = instant(row.get("started_at"))
@@ -152,41 +155,73 @@ def passed_within(row, start, end):
 
 def successful_steps(job, required):
     start, end = instant(job["started_at"]), instant(job["completed_at"])
+    counts = Counter(step["name"] for step in job["steps"])
+    unique = {name for name in required if counts[name] == 1}
     return {
         step["name"]
         for step in job["steps"]
-        if step["name"] in required and passed_within(step, start, end)
+        if step["name"] in unique and step.get("conclusion") == "success" and completed_within(step, start, end)
     }
 
 
-def missing_steps(name, jobs, start, end):
+@cache
+def linux_trials_at_base(repo, sha):
+    """Linux trial receipts became mandatory with the versioned test runner on the base branch."""
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise MissingEvidence("The historical base commit is unknown.")
+    tree = api(f"repos/{repo}/git/trees/{sha}?recursive=1")
+    if tree["truncated"]:
+        raise MissingEvidence("The historical base tree for the Linux trial policy is incomplete.")
+    return any(
+        entry["path"] == "maintenance/linux_trials.py" and entry["type"] == "blob"
+        for entry in tree["tree"]
+    )
+
+
+def _required_steps(name, job, linux_required):
+    required = JOBS[name]
+    if name == LINUX and (linux_required or any(s["name"] == LINUX_TRIAL for s in job["steps"])):
+        return (*required, LINUX_TRIAL)
+    return required
+
+
+def missing_steps(name, jobs, start, end, linux_required):
     matches = [job for job in jobs if job["name"] == name]
     if len(matches) != 1:
         return [f"{name}: unique job receipt"]
     job = matches[0]
-    if not job.get("runner_id") or not passed_within(job, start, end):
+    if not job.get("runner_id") or not completed_within(job, start, end):
         return [f"{name}: completed job on a runner"]
-    successes = successful_steps(job, JOBS[name])
-    return [f"{name}: {step}" for step in JOBS[name] if step not in successes]
+    required = _required_steps(name, job, linux_required)
+    successes = successful_steps(job, required)
+    return [f"{name}: {step}" for step in required if step not in successes]
 
 
-def missing_jobs(endpoint, start, end):
+def missing_jobs(endpoint, start, end, linux_required):
     data = api(f"{endpoint}/jobs?per_page=100")
     jobs = data["jobs"]
-    if data["total_count"] != len(jobs) or not all(j["conclusion"] == "success" for j in jobs):
-        return ["A complete set of successful jobs from the selected attempt."]
-    return [item for name in JOBS for item in missing_steps(name, jobs, start, end)]
+    if data["total_count"] != len(jobs):
+        return ["A complete set of jobs from the selected attempt."]
+    missing = [item for name in JOBS for item in missing_steps(name, jobs, start, end, linux_required)]
+    failed = {job["name"] for job in jobs if job["conclusion"] != "success"}
+    missing.extend(f"{name}: job did not succeed" for name in sorted(failed.intersection(JOBS)))
+    if failed.difference(JOBS):
+        missing.append("Another job from this attempt did not succeed.")
+    return missing
 
 
-def attempt_receipt(repo, selection, cutoff):
+def attempt_receipt(repo, selection, cutoff, base):
     start, run_id, n, endpoint, attempt = selection
     url = f"https://github.com/{repo}/actions/runs/{run_id}/attempts/{n}"
-    if attempt["status"] != "completed" or attempt["conclusion"] != "success":
+    if attempt["status"] != "completed":
         return unconfirmed(["The latest applicable attempt did not complete successfully."], url)
     end = instant(attempt["updated_at"])
     if end < start or (cutoff is not None and end > cutoff):
         return unconfirmed(["The attempt had no successful conclusion by the decision time."], url)
-    missing = missing_jobs(endpoint, start, end)
+    linux_required = cutoff is None or linux_trials_at_base(repo, base)
+    missing = missing_jobs(endpoint, start, end, linux_required)
+    if attempt["conclusion"] != "success":
+        missing.append("The latest applicable attempt did not complete successfully.")
     if missing:
         return unconfirmed(missing, url)
     return {"status": "verified", "run": url, "jobs": sorted(JOBS), "missing": []}
@@ -209,7 +244,7 @@ def checks_at_decision(repo, pr):
         if pr.get("state") == "closed" and not when:
             raise MissingEvidence("The decision timestamp for this closed PR is absent.")
         cutoff = instant(when) if when else None
-        return attempt_receipt(repo, latest_attempt(repo, pr, cutoff), cutoff)
+        return attempt_receipt(repo, latest_attempt(repo, pr, cutoff), cutoff, pr["base"]["sha"])
     except MissingEvidence as error:
         return unconfirmed([str(error)])
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
