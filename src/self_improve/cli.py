@@ -261,18 +261,14 @@ def main(argv: list[str] | None = None) -> int:
             engine.initialize(
                 Path.cwd(), None, "HEAD", focus=args.focus or "repairs", host=args.host
             )
-        stop = engine.directory / "stop.requested"
-        if args.command in {
-            "status",
-            "configure",
-            "start",
-            "stop",
-            "run",
-            "resume",
-            "watch",
-        } and engine.load().get("successor"):
+        # Project commands use the same generation as status. An explicit state still
+        # pins archived round operations; controller commands always follow the watcher.
+        controller_commands = {"status", "configure", "start", "stop", "run", "resume", "watch"}
+        if args.command in controller_commands or (
+            args.state is None and args.command not in {"init", "signal"}
+        ):
             engine = active_trial(engine)
-            stop = engine.directory / "stop.requested"
+        stop = engine.directory / "stop.requested"
         if args.command == "configure":
             engine.configure(args.goal, args.daily_calls, args.max_pending)
             print(engine.load()["activity"])
@@ -284,8 +280,9 @@ def main(argv: list[str] | None = None) -> int:
             status = engine.status()
             if args.summary:
                 state = engine.load()
-                pending = [str(r["number"]) for r in state["rounds"] if r["status"] == "pending"]
+                pending = [row for row in state["rounds"] if row["status"] == "pending"]
                 print(
+                    f"Background controller: {'running' if status['background_running'] else 'stopped'}.\n"
                     f"{status['activity']}\nWorktree: {status['worktree']}\nPending signals: {status['pending_signals']}. "
                     f"Unconfirmed checks: {len(state.get('inconclusive', {}))}. "
                     f"Model calls today: {status['agent_calls_today']}/{status['budget_limit']}."
@@ -294,7 +291,10 @@ def main(argv: list[str] | None = None) -> int:
                     print(status["inspection_only"])
                 if status["structure_note"]:
                     print(status["structure_note"])
-                print("Rounds to review: " + (", ".join(pending) or "none"))
+                print(f"Rounds to review: {len(pending)}")
+                for row in pending:
+                    summary = " ".join(row["summary"].split())
+                    print(f"  {row['number']}. {summary}")
             else:
                 print(json.dumps(status, indent=2, ensure_ascii=False))
         elif args.command == "signal":
