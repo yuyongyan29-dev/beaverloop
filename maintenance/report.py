@@ -29,15 +29,7 @@ def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args], text=True, timeout=90).strip()
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--output", required=True, type=Path)
-    args = parser.parse_args()
-    out = args.output
-    out.mkdir(parents=True, exist_ok=True)
-    repo = os.environ["GITHUB_REPOSITORY"]
-    event = os.environ["GITHUB_EVENT_NAME"]
-    payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+def select_revisions(repo, event, payload):
     head = sha(git("rev-parse", "HEAD"))
     base = None
     prs = []
@@ -62,6 +54,10 @@ def main():
         prs = api(
             f"repos/{repo}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=20"
         )
+    return head, base, prs
+
+
+def scan_source(out, head, base):
     cmd = [
         sys.executable,
         "-I",
@@ -79,21 +75,10 @@ def main():
     scan = json.loads((out / "scan.json").read_text())
     if scan["head"] != head or scan["base"] != base:
         raise ValueError("The scanner reported a different revision.")
-    paths = sorted({finding["path"] for finding in scan["findings"]})
-    counts = Counter(finding["severity"] for finding in scan["findings"])
-    history = [record(repo, pr) for pr in prs]
-    result = {
-        "version": 1,
-        "event": event,
-        "run_id": os.environ["GITHUB_RUN_ID"],
-        "head": head,
-        "base": base,
-        "complete": scan["complete"],
-        "counts": counts,
-        "history": history,
-        "lessons": lessons_for(paths, "pull_request" if base else "scheduled"),
-    }
-    (out / "review.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
+    return scan_exit, scan
+
+
+def write_summary(head, event, scan, history):
     summary = [
         f"## BeaverLoop 维护检查\n\n提交 `{head}`。触发方式 `{event}`。",
         f"已记录 {len(scan['findings'])} 项静态信号，核对 {len(history)} 个合并请求。",
@@ -105,6 +90,40 @@ def main():
     summary.append("具体文件、覆盖范围、检查链接和适用经验见本次运行产物。")
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as file:
         file.write("\n\n".join(summary) + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    out = args.output
+    out.mkdir(parents=True, exist_ok=True)
+    repo = os.environ["GITHUB_REPOSITORY"]
+    event = os.environ["GITHUB_EVENT_NAME"]
+    payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    head, base, prs = select_revisions(repo, event, payload)
+    scan_exit, scan = scan_source(out, head, base)
+    paths = sorted({finding["path"] for finding in scan["findings"]})
+    counts = Counter(finding["severity"] for finding in scan["findings"])
+    history = [record(repo, pr) for pr in prs]
+    result = {
+        "version": 1,
+        "event": event,
+        "run_id": os.environ["GITHUB_RUN_ID"],
+        "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+        "head": head,
+        "base": base,
+        "complete": scan["complete"],
+        "counts": counts,
+        "history": history,
+        "lessons": lessons_for(paths, "pull_request" if base else "scheduled"),
+    }
+    (out / "review.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
+    learning = [item["lesson_candidate"] for item in history if "lesson_candidate" in item]
+    (out / "lesson-candidates.json").write_text(json.dumps(learning, ensure_ascii=False, indent=2))
+    write_summary(head, event, scan, history)
+    if scan_exit == 1 and counts["block"] == 0:
+        return 0
     return scan_exit
 
 

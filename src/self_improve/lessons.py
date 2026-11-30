@@ -18,6 +18,20 @@ class Lesson(TypedDict):
     sources: list[str]
 
 
+def _within_scope(paths: list[str], kind: str, purpose: str) -> bool:
+    return (
+        len(paths) <= 256
+        and max(len(kind), len(purpose)) <= 96
+        and all(len(p) <= 512 for p in paths)
+    )
+
+
+def _applies(lesson: Lesson, paths: list[str], triggers: set[str]) -> bool:
+    return bool(triggers.intersection(lesson["kinds"])) or any(
+        fnmatchcase(path, pattern) for path in paths for pattern in lesson["paths"]
+    )
+
+
 def lessons_for(paths: list[str], kind: str, *, purpose: str = "") -> list[Lesson]:
     """Select conditional precedents from the installed package using metadata only."""
     document = json.loads(
@@ -26,12 +40,7 @@ def lessons_for(paths: list[str], kind: str, *, purpose: str = "") -> list[Lesso
     if document["version"] != 1:
         raise ValueError("Unsupported maintenance lessons version.")
     lessons = cast(list[Lesson], document["lessons"])
-    if len(paths) > 256 or max(len(kind), len(purpose)) > 96 or any(len(p) > 512 for p in paths):
+    if not _within_scope(paths, kind, purpose):
         return [lesson for lesson in lessons if lesson["id"] == "review-large-scope"]
     triggers = {kind, purpose, "*"}
-    return [
-        lesson
-        for lesson in lessons
-        if triggers.intersection(lesson["kinds"])
-        or any(fnmatchcase(path, pattern) for path in paths for pattern in lesson["paths"])
-    ]
+    return [lesson for lesson in lessons if _applies(lesson, paths, triggers)]

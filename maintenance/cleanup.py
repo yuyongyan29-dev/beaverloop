@@ -10,11 +10,24 @@ import tempfile
 from pathlib import Path
 
 # Only transformations explicitly marked safe by the pinned Ruff release.
-RULES = "F541,RET505,RET506,RET507,RET508,C400,C401,C403,C405,C408"
+RULES = "F541,RET505,RET506,RET507,RET508,C400,C401,C403,C405,C408,PLC0207,PTH201"
 
 
 def run(*args, cwd, check=True):
     return subprocess.run(args, cwd=cwd, check=check, capture_output=True, timeout=90)
+
+
+def fixable_files(root, cmd):
+    result = run(*cmd, "--output-format", "json", "src", cwd=root, check=False)
+    if result.returncode not in (0, 1):
+        raise RuntimeError("Ruff could not inspect the source.")
+    return sorted(
+        {
+            Path(d["filename"])
+            for d in json.loads(result.stdout)
+            if (d.get("fix") or {}).get("applicability") == "safe"
+        }
+    )
 
 
 def candidate(repo, head, out):
@@ -24,26 +37,16 @@ def candidate(repo, head, out):
     patch = b""
     touched = None
     with tempfile.TemporaryDirectory() as folder:
-        root = Path(folder) / "candidate"
+        root = Path(folder).resolve() / "candidate"
         run(
             "git", "clone", "--quiet", "--no-local", "--no-checkout", str(repo), str(root), cwd=repo
         )
         run("git", "checkout", "--quiet", "--detach", head, cwd=root)
         cmd = ["ruff", "check", "--isolated", "--no-cache", "--select", RULES]
-        result = run(*cmd, "--output-format", "json", "src", cwd=root, check=False)
-        if result.returncode not in (0, 1):
-            raise RuntimeError("Ruff could not inspect the source.")
-        files = sorted(
-            {
-                Path(d["filename"])
-                for d in json.loads(result.stdout)
-                if (d.get("fix") or {}).get("applicability") == "safe"
-            }
-        )
-        for file in files:
+        for file in fixable_files(root, cmd):
             if not file.resolve().is_relative_to(root / "src") or file.is_symlink():
                 raise ValueError("Unexpected cleanup path.")
-            name = str(file.relative_to(root))
+            name = str(file.resolve().relative_to(root))
             run(*cmd, "--fix-only", "--no-unsafe-fixes", "--", name, cwd=root)
             patch = run("git", "diff", "--no-ext-diff", "--", name, cwd=root).stdout
             if patch:

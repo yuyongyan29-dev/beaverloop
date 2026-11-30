@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from .engine import Engine, Round, State, editable, passed, token
+from .maintenance_feed import REPOSITORY, import_latest
 from .project import LoopError, content_at, git, materialize, snapshot, write_json
 
 _BRANCH = "beaverloop/trial"
@@ -415,4 +416,18 @@ def poll_github(engine: Engine, repo: str) -> None:
                 f"github-ci-{identifier}-{attempt}",
                 "github.ci",
                 f"Workflow {run['name']} failed on {base}, run {identifier}, attempt {attempt}. Reproduce with local checks.",
+            )
+
+    _import_project_maintenance(engine, repo)
+
+
+def _import_project_maintenance(engine: Engine, repo: str) -> None:
+    if repo.casefold() == REPOSITORY:
+        completed = _api(
+            f"repos/{repo}/actions/workflows/maintenance.yml/runs?branch=main&status=success&per_page=5"
+        )
+        maintenance = import_latest(engine.directory, completed["workflow_runs"])
+        if maintenance:
+            engine.signal(
+                maintenance, "maintenance", "Consult the verified repository maintenance history."
             )

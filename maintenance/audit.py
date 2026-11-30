@@ -48,6 +48,7 @@ TRUSTED_FILES = {
             "deployment",
             "discovery",
             "engine",
+            "maintenance_feed",
             "project",
             "release",
             "sandbox",
@@ -57,6 +58,7 @@ TRUSTED_FILES = {
     ),
 }
 TRUSTED_DIRS = (
+    "tests/",
     "skills/",
     ".github/workflows/",
     ".github/actions/",
@@ -221,10 +223,31 @@ def scoped_calls(module: ast.Module) -> Iterator[tuple[ast.Call, str, dict[str, 
 
 def call_name(target: ast.expr, aliases: dict[str, str]) -> str:
     if isinstance(target, ast.Name):
-        return aliases.get(target.id, "")
-    if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
-        return f"{aliases.get(target.value.id, target.value.id)}.{target.attr}"
+        return aliases.get(target.id, target.id)
+    if isinstance(target, ast.Attribute):
+        prefix = call_name(target.value, aliases)
+        return f"{prefix}.{target.attr}" if prefix else ""
     return ""
+
+
+def boundary_access(name: str, call: ast.Call) -> tuple[str, str] | None:
+    network = {"urllib.request.urlopen", "urllib.request.urlretrieve", "socket.create_connection"}
+    package, _, method = name.rpartition(".")
+    if name in network or (
+        package in {"requests", "httpx"}
+        and method in {"request", "get", "post", "put", "patch", "delete"}
+    ):
+        return "network-access", "review"
+    if name in {"os.getenv", "os.environ.get"} and sensitive_key(call.args):
+        return "credential-access", "review"
+    return None
+
+
+def sensitive_key(args: list[ast.expr]) -> bool:
+    if not args or not isinstance(args[0], ast.Constant) or not isinstance(args[0].value, str):
+        return False
+    names = ("TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "API_KEY")
+    return any(part in args[0].value.upper() for part in names)
 
 
 def call_policy(name: str, call: ast.Call) -> tuple[str, str] | None:
@@ -237,7 +260,7 @@ def call_policy(name: str, call: ast.Call) -> tuple[str, str] | None:
         for kw in call.keywords
     ):
         return "shell-execution", "block"
-    return None
+    return boundary_access(name, call)
 
 
 def security(path: str, module: ast.Module) -> list[Signal]:
@@ -363,9 +386,21 @@ def regressions(
             if prior:
                 item.detail += f" Previously {prior}, now {item.score}."
         if item.severity == "debt":
-            item.severity = "review"
+            item.severity = "block"
         findings.append(item)
     return findings
+
+
+def trusted_input(path: str, entry: Entry) -> bool:
+    return (
+        path in TRUSTED_FILES
+        or path.startswith(TRUSTED_DIRS)
+        or entry.mode in {b"100755", b"120000", b"160000"}
+        or path.endswith(
+            (".sh", ".bash", ".ps1", ".js", ".mjs", ".ts", ".m", ".pth", ".so", ".dylib", ".whl")
+        )
+        or Path(path).name in {"package.json", "package-lock.json", "uv.lock", "requirements.txt"}
+    )
 
 
 def trusted_changes(old: dict[str, Entry], new: dict[str, Entry]) -> list[Signal]:
@@ -374,32 +409,7 @@ def trusted_changes(old: dict[str, Entry], new: dict[str, Entry]) -> list[Signal
         if old.get(path) == new.get(path):
             continue
         entry = new.get(path) or old[path]
-        executable_input = (
-            entry.mode in {b"100755", b"120000", b"160000"}
-            or path.endswith(
-                (
-                    ".sh",
-                    ".bash",
-                    ".ps1",
-                    ".js",
-                    ".mjs",
-                    ".ts",
-                    ".m",
-                    ".pth",
-                    ".so",
-                    ".dylib",
-                    ".whl",
-                )
-            )
-            or Path(path).name
-            in {"package.json", "package-lock.json", "uv.lock", "requirements.txt"}
-        )
-        if (
-            path in TRUSTED_FILES
-            or path.startswith(TRUSTED_DIRS)
-            or executable_input
-            or (path.startswith("tests/") and path in old)
-        ):
+        if trusted_input(path, entry):
             change = "Added" if path not in old else "Deleted" if path not in new else "Changed"
             findings.append(
                 Signal("trusted-path", path, "", f"{change} a trusted project path.", "review")

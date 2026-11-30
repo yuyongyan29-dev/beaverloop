@@ -1,11 +1,31 @@
-"""Attribute GitHub Checks evidence to the reviewed PR head and its decision time."""
+"""Attribute the exact workflow steps and attempt available when a PR was decided."""
 
 from __future__ import annotations
 
 import json
+import re
 import subprocess
+from datetime import datetime
+from functools import cache
 
-JOBS = {"macos", "inspection (ubuntu-latest)", "inspection (windows-latest)"}
+INSPECTION = (
+    "Run beaverloop inspect . --json",
+    "Run python -m unittest discover -s tests -p test_inspection.py -v",
+    "Run python -m unittest discover -s tests -p test_architecture.py -v",
+)
+JOBS = {
+    "macos": (
+        "Run python -m mypy src",
+        "Run python -m ruff check",
+        "Run python -m unittest discover -s tests -v",
+    ),
+    "inspection (ubuntu-latest)": INSPECTION,
+    "inspection (windows-latest)": INSPECTION,
+}
+
+
+class MissingEvidence(ValueError):
+    pass
 
 
 def api(endpoint):
@@ -15,99 +35,216 @@ def api(endpoint):
     return json.loads(result.stdout)
 
 
-def checks_at_decision(repo, pr):
-    number = int(pr["number"])
+def instant(value):
+    if not isinstance(value, str):
+        raise MissingEvidence("A required timestamp is absent.")
+    stamp = datetime.fromisoformat(value)
+    if stamp.tzinfo is None:
+        raise MissingEvidence("A required timestamp has no time zone.")
+    return stamp
+
+
+def attached_runs(repo, pr):
+    """Empty workflow PR links require a unique GitHub association and a PR check receipt."""
+    if not pr["head"].get("repo"):
+        raise MissingEvidence("No explicit PR association survives for the deleted source.")
     head = pr["head"]["sha"]
-    cutoff = pr.get("merged_at") or pr.get("closed_at")
-    runs = api(
+    related = api(f"repos/{repo}/commits/{head}/pulls?per_page=100")
+    if len(related) != 1 or related[0]["number"] != pr["number"]:
+        raise MissingEvidence("The head has no unique PR association.")
+    result = subprocess.check_output(
+        ["gh", "pr", "view", str(pr["number"]), "--repo", repo, "--json", "statusCheckRollup"],
+        text=True,
+        timeout=45,
+    )
+    pattern = re.compile(rf"https://github\.com/{re.escape(repo)}/actions/runs/(\d+)/job/\d+")
+    receipts = (item.get("detailsUrl") or "" for item in json.loads(result)["statusCheckRollup"])
+    return {int(match[1]) for url in receipts if (match := pattern.fullmatch(url))}
+
+
+def same_source(run, pr):
+    source = pr["head"].get("repo") or {}
+    observed = run.get("head_repository") or {}
+    return run["head_branch"] == pr["head"]["ref"] and (
+        not source or source.get("full_name") == observed.get("full_name")
+    )
+
+
+def belongs(run, pr, linked):
+    if run["head_sha"] != pr["head"]["sha"] or run["event"] != "pull_request":
+        return False
+    if not same_source(run, pr):
+        return False
+    if links := run["pull_requests"]:
+        return any(item["number"] == pr["number"] for item in links)
+    if run["id"] not in linked():
+        raise MissingEvidence("The workflow has no confirmed association with this PR.")
+    return True
+
+
+def read_attempt(repo, run, number):
+    run_id = int(run["id"])
+    endpoint = f"repos/{repo}/actions/runs/{run_id}/attempts/{number}"
+    attempt = api(endpoint)
+    identity = ("id", "head_sha", "event")
+    if attempt["run_attempt"] != number or any(attempt[k] != run[k] for k in identity):
+        raise MissingEvidence("The returned attempt does not match the selected workflow.")
+    start = instant(attempt.get("run_started_at") or (run["created_at"] if number == 1 else None))
+    return start, run_id, number, endpoint, attempt
+
+
+def decision_attempt(repo, run, cutoff):
+    """Reruns share the original creation time. Read each attempt's own start and conclusion."""
+    number = int(run["run_attempt"])
+    if number < 1:
+        raise MissingEvidence("The workflow attempt number is absent.")
+    for n in range(number, max(0, number - 20), -1):
+        attempt = read_attempt(repo, run, n)
+        if cutoff is None or attempt[0] <= cutoff:
+            return attempt
+    if number > 20:
+        raise MissingEvidence("The available attempt history exceeds the inspection limit.")
+    return None
+
+
+def latest_attempt(repo, pr, cutoff):
+    head = pr["head"]["sha"]
+    data = api(
         f"repos/{repo}/actions/workflows/checks.yml/runs?head_sha={head}&event=pull_request&per_page=100"
     )
-    # Earlier versions required macOS only. Today's matrix is deliberately not inferred
-    # retroactively as historical proof when there is no matching complete run.
-    linked_jobs = None
-    for run in sorted(
-        runs["workflow_runs"], key=lambda item: (item["created_at"], item["id"]), reverse=True
-    ):
-        if (
-            run["head_sha"] != head
-            or run["event"] != "pull_request"
-            or (cutoff and run["updated_at"] > cutoff)
-            or (run["head_repository"] or {}).get("full_name") != pr["head"]["repo"]["full_name"]
-            or run["head_branch"] != pr["head"]["ref"]
-            or (
-                run["pull_requests"]
-                and not any(link["number"] == number for link in run["pull_requests"])
-            )
-        ):
+    if data["total_count"] != len(data["workflow_runs"]):
+        raise MissingEvidence("The workflow run list is incomplete.")
+
+    @cache
+    def linked():
+        return attached_runs(repo, pr)
+
+    attempts = []
+    for run in data["workflow_runs"]:
+        if cutoff and instant(run["created_at"]) > cutoff:
             continue
-        jobs = api(f"repos/{repo}/actions/runs/{int(run['id'])}/jobs?filter=latest&per_page=100")
-        if not run["pull_requests"]:
-            if linked_jobs is None:
-                check_data = subprocess.check_output(
-                    [
-                        "gh",
-                        "pr",
-                        "view",
-                        str(number),
-                        "--repo",
-                        repo,
-                        "--json",
-                        "statusCheckRollup",
-                    ],
-                    text=True,
-                    timeout=45,
-                )
-                linked_jobs = {
-                    item.get("detailsUrl") for item in json.loads(check_data)["statusCheckRollup"]
-                }
-            if not any(job.get("html_url") in linked_jobs for job in jobs["jobs"]):
-                continue
-        if run["conclusion"] != "success":
-            break
-        completed = set()
-        for job in jobs["jobs"]:
-            if (
-                job.get("runner_id")
-                and job["conclusion"] == "success"
-                and job.get("completed_at")
-                and (not cutoff or job["completed_at"] <= cutoff)
-                and any(
-                    step.get("conclusion") == "success"
-                    and step["name"].startswith(
-                        ("Run python -m unittest", "Run beaverloop inspect")
-                    )
-                    for step in job.get("steps", [])
-                )
-            ):
-                completed.add(job["name"])
-        if (
-            jobs["total_count"] == len(jobs["jobs"])
-            and JOBS <= completed
-            and all(job["conclusion"] == "success" for job in jobs["jobs"])
-        ):
-            return {"status": "verified", "run": run["html_url"], "jobs": sorted(completed)}
-        break
+        if belongs(run, pr, linked):
+            attempt = decision_attempt(repo, run, cutoff)
+            if attempt:
+                attempts.append(attempt)
+    return newest_unambiguous(attempts)
+
+
+def newest_unambiguous(attempts):
+    if not attempts:
+        raise MissingEvidence("No associated workflow attempt exists at the decision time.")
+    ranked = sorted(attempts, key=lambda item: item[0], reverse=True)
+    if len(ranked) > 1 and ranked[0][0] == ranked[1][0]:
+        raise MissingEvidence("The latest workflow attempts have indistinguishable start times.")
+    return ranked[0]
+
+
+def passed_within(row, start, end):
+    if row.get("status") != "completed" or row.get("conclusion") != "success":
+        return False
+    try:
+        began = instant(row.get("started_at"))
+        finished = instant(row.get("completed_at"))
+    except ValueError:
+        return False
+    return start <= began <= finished <= end
+
+
+def successful_steps(job, required):
+    start, end = instant(job["started_at"]), instant(job["completed_at"])
     return {
-        "status": "unconfirmed",
-        "reason": "No complete run of the current required matrix before the decision on this exact head.",
+        step["name"]
+        for step in job["steps"]
+        if step["name"] in required and passed_within(step, start, end)
     }
+
+
+def missing_steps(name, jobs, start, end):
+    matches = [job for job in jobs if job["name"] == name]
+    if len(matches) != 1:
+        return [f"{name}: unique job receipt"]
+    job = matches[0]
+    if not job.get("runner_id") or not passed_within(job, start, end):
+        return [f"{name}: completed job on a runner"]
+    successes = successful_steps(job, JOBS[name])
+    return [f"{name}: {step}" for step in JOBS[name] if step not in successes]
+
+
+def missing_jobs(endpoint, start, end):
+    data = api(f"{endpoint}/jobs?per_page=100")
+    jobs = data["jobs"]
+    if data["total_count"] != len(jobs) or not all(j["conclusion"] == "success" for j in jobs):
+        return ["A complete set of successful jobs from the selected attempt."]
+    return [item for name in JOBS for item in missing_steps(name, jobs, start, end)]
+
+
+def attempt_receipt(repo, selection, cutoff):
+    start, run_id, n, endpoint, attempt = selection
+    url = f"https://github.com/{repo}/actions/runs/{run_id}/attempts/{n}"
+    if attempt["status"] != "completed" or attempt["conclusion"] != "success":
+        return unconfirmed(["The latest applicable attempt did not complete successfully."], url)
+    end = instant(attempt["updated_at"])
+    if end < start or (cutoff is not None and end > cutoff):
+        return unconfirmed(["The attempt had no successful conclusion by the decision time."], url)
+    missing = missing_jobs(endpoint, start, end)
+    if missing:
+        return unconfirmed(missing, url)
+    return {"status": "verified", "run": url, "jobs": sorted(JOBS), "missing": []}
+
+
+def unconfirmed(missing, run=None):
+    result = {
+        "status": "unconfirmed",
+        "reason": "Missing evidence: " + ", ".join(missing),
+        "missing": missing,
+    }
+    if run:
+        result["run"] = run
+    return result
+
+
+def checks_at_decision(repo, pr):
+    try:
+        when = pr.get("merged_at") or pr.get("closed_at")
+        if pr.get("state") == "closed" and not when:
+            raise MissingEvidence("The decision timestamp for this closed PR is absent.")
+        cutoff = instant(when) if when else None
+        return attempt_receipt(repo, latest_attempt(repo, pr, cutoff), cutoff)
+    except MissingEvidence as error:
+        return unconfirmed([str(error)])
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        return unconfirmed(["Complete GitHub workflow, association and timestamp records."])
 
 
 def record(repo, pr):
-    result = {
-        "pr": int(pr["number"]),
-        "head": pr["head"]["sha"],
+    number = int(pr["number"])
+    source = f"https://github.com/{repo}/pull/{number}"
+    head = pr["head"]["sha"]
+    merged = bool(pr.get("merged_at"))
+    checks = checks_at_decision(repo, pr)
+    decision = "hold"
+    lesson = "hold-incomplete-platform-check"
+    condition = "missing-check-evidence-at-decision"
+    if checks["status"] == "verified":
+        decision = "merge" if merged else "review"
+        lesson = "merge-reviewed-head"
+        condition = "merged-with-verified-checks" if merged else "verified-checks-without-merge"
+    return {
+        "pr": number,
+        "head": head,
         "base": pr["base"]["sha"],
-        "outcome": "merged" if pr.get("merged_at") else pr["state"],
+        "outcome": "merged" if merged else pr["state"],
         "merged_at": pr.get("merged_at"),
-        "merge_commit": pr["merge_commit_sha"] if pr.get("merged_at") else None,
-        "source": pr["html_url"],
+        "merge_commit": pr["merge_commit_sha"] if merged else None,
+        "source": source,
+        "checks": checks,
+        "lesson_candidate": {
+            "lesson_id": lesson,
+            "decision": decision,
+            "condition": condition,
+            "missing_evidence": checks["missing"],
+            "pr": number,
+            "head": head,
+            "sources": [source, checks["run"]] if "run" in checks else [source],
+        },
     }
-    if not pr["head"].get("repo"):
-        result["checks"] = {
-            "status": "unconfirmed",
-            "reason": "Source repository no longer available.",
-        }
-    else:
-        result["checks"] = checks_at_decision(repo, pr)
-    return result

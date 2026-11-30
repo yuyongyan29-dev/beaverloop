@@ -16,6 +16,7 @@ from .agent import Proposal, Proposer
 from .cases import CASES, case_context
 from .discovery import discover_config, project_map
 from .lessons import lessons_for
+from .maintenance_feed import prior_decisions
 from .native_checks import check_platform, platform_contract
 from .preview import comparison, render
 from .project import (
@@ -731,8 +732,11 @@ class Engine:
                     "signal": event,
                     "failed_check": check,
                     "experience_cases": case_context(check.get("cases", [])),
+                    "repository_decisions": prior_decisions(self.directory),
                     "maintenance_lessons": lessons_for(
-                        list(sources), event["kind"], purpose=check.get("platform", {}).get("kind", "")
+                        list(sources),
+                        event["kind"],
+                        purpose=check.get("platform", {}).get("kind", ""),
                     ),
                     "observed": observed(before),
                     "protected_checks": sorted(protected),

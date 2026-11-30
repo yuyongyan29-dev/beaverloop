@@ -84,7 +84,7 @@ class MaintenanceAuditTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(
             [(f["path"], f["rule"], f["severity"]) for f in report["findings"]],
-            [("renamed.py", "complex-function", "review")],
+            [("renamed.py", "complex-function", "block")],
         )
         self.assertIn("Previously 8, now 9", report["findings"][0]["detail"])
 
@@ -115,7 +115,7 @@ class MaintenanceAuditTests(unittest.TestCase):
             [(r["rule"], r["path"], r["severity"]) for r in report["findings"]],
             [
                 ("dynamic-execution", "new.py", "review"),
-                ("import-cycle", "a.py", "review"),
+                ("import-cycle", "a.py", "block"),
                 ("shell-execution", "new.py", "block"),
                 ("trusted-path", ".github/workflows/job.yml", "review"),
                 ("trusted-path", "src/self_improve/architecture.py", "review"),
@@ -141,6 +141,23 @@ class MaintenanceAuditTests(unittest.TestCase):
         )
         self.assertNotIn("payload", self.output.read_text())
         self.assertNotIn("@owner", self.output.read_text())
+
+    def test_explicit_network_access_and_secret_lookup_require_review(self):
+        self.write("feature.py", "pass")
+        base = self.commit()
+        self.write(
+            "feature.py",
+            "import os, urllib.request\n"
+            "def read_config(): return os.environ.get('EXAMPLE_API_KEY')\n"
+            "def load_public(url): return urllib.request.urlopen(url)\n",
+        )
+        code, report = self.scan(self.commit(), base)
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            [(r["rule"], r["severity"]) for r in report["findings"]],
+            [("credential-access", "review"), ("network-access", "review")],
+        )
+        self.assertNotIn("EXAMPLE_API_KEY", self.output.read_text())
 
     def test_invalid_reference_and_noncommit_objects_are_technical_failures(self):
         self.write("file.py", "pass")

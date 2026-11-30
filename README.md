@@ -9,7 +9,7 @@ BeaverLoop 帮你从现有项目中找出值得改的问题。打开项目目录
 已有 Git、Python 3.11 或更新版本和 uv 时，运行下面两行即可查看一个项目。安装包来自 GitHub 正式版本。只读诊断可在 macOS、Linux 和 Windows 上使用，无需模型账户。它读取已提交的代码，显示入口、候选检查、Python 模块的循环导入与复杂函数。
 
 ```sh
-uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.0/beaverloop-0.3.0-py3-none-any.whl
+uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.1/beaverloop-0.3.1-py3-none-any.whl
 beaverloop inspect /path/to/project
 ```
 

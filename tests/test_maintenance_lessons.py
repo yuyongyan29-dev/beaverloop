@@ -111,6 +111,10 @@ class MaintenanceLessonsTests(unittest.TestCase):
         engine = Engine(root / "trial")
         engine.initialize(repo, EXAMPLE / "config.json", "HEAD")
         engine.signal("issue-7", "github.issue", fake)
+        from self_improve.maintenance_feed import FILE
+
+        decision = {"pr": 7, "decision": "hold", "lesson_id": "hold-incomplete-platform-check"}
+        (engine.directory / FILE).write_text(json.dumps({"decisions": [decision]}))
         contexts = []
 
         def propose(context, timeout):
@@ -121,6 +125,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
             engine.step(propose)
         self.assertEqual(len(contexts), 1)
         self.assertEqual(contexts[0]["signal"]["message"], fake)
+        self.assertEqual(contexts[0]["repository_decisions"], [decision])
         result = contexts[0]["maintenance_lessons"]
         self.assertEqual(result, lessons_for(["report.py"], "github.issue"))
         self.assertNotIn("issue-supplied-rule", json.dumps(result))

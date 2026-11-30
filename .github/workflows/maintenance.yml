@@ -1,11 +1,8 @@
 name: Maintenance
 on:
   schedule:
-    - cron: '17 12 * * *'
+    - cron: '37 12 * * *'
   workflow_dispatch:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, closed]
 
 permissions:
   contents: read
@@ -16,13 +13,14 @@ permissions:
 
 jobs:
   review:
+    if: github.ref == 'refs/heads/main'
     name: Maintenance review
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Review committed source and merge evidence
@@ -30,13 +28,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I maintenance/report.py --output "$RUNNER_TEMP/maintenance"
       - name: Install the pinned cleanup tool on the default branch
-        if: ${{ github.event_name != 'pull_request_target' }}
         run: |
           python3 -m venv "$RUNNER_TEMP/tools"
           "$RUNNER_TEMP/tools/bin/pip" install --only-binary=:all: --require-hashes -r maintenance/requirements-cleanup.txt
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
       - name: Prepare one independently reviewable cleanup in a fresh clone
-        if: ${{ github.event_name != 'pull_request_target' }}
         run: python3 -I maintenance/cleanup.py --output "$RUNNER_TEMP/maintenance"
       - name: Preserve maintenance evidence
         if: ${{ always() }}
@@ -46,3 +42,31 @@ jobs:
           path: ${{ runner.temp }}/maintenance
           if-no-files-found: error
           retention-days: 90
+
+  cleanup:
+    name: Deliver verified cleanup
+    needs: review
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install verification tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/verifier"
+          "$RUNNER_TEMP/verifier/bin/pip" install --only-binary=:all: --require-hashes -r maintenance/requirements-cleanup.txt
+          "$RUNNER_TEMP/verifier/bin/pip" install mypy
+      - name: Rebuild the cleanup and open its pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export PATH="$RUNNER_TEMP/verifier/bin:$PATH"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "maintenance-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --dir "$RUNNER_TEMP/report"
+          python -I maintenance/deliver_cleanup.py --repo-dir . --report-dir "$RUNNER_TEMP/report" --publish | tee -a "$GITHUB_STEP_SUMMARY"
