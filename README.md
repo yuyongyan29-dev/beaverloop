@@ -17,13 +17,25 @@ beaverloop inspect /path/to/project
 
 ### 在编程助手里使用
 
-先按上方步骤安装 BeaverLoop。使用 Pi、Claude Code 或 Cursor 时，可以把[通用技能](skills/beaverloop/SKILL.md)装到当前项目。安装工具需要 Node.js 22.20.0 或更新版本和 npm。在项目根目录运行下方命令，最后的助手名按需填 `pi`、`claude-code` 或 `cursor`。
+先按上方步骤安装 BeaverLoop。[通用技能](skills/beaverloop/SKILL.md)的安装工具需要 Node.js 22.20.0 或更新版本和 npm。以下命令以 Pi 为例，使用 Claude Code 或 Cursor 时，把 `--agent pi` 改为 `--agent claude-code` 或 `--agent cursor`。
+
+**个人安装**
+
+个人在多个仓库使用同一个助手时，只需安装一次。技能保存在当前用户的目录里，项目文件保持原样。
+
+```sh
+npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent pi --global --yes
+```
+
+**项目安装**
+
+在项目根目录运行以下命令，团队可以将技能和 `skills-lock.json` 一起纳入版本管理。
 
 ```sh
 npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent pi --yes
 ```
 
-在同一项目里新开助手会话，说「用 BeaverLoop 检查这个项目，告诉我发现了哪些测试，哪些已经跑过」。首次只读诊断会列出候选检查。想让它实际运行检查并持续改进时，再说「在独立工作树里开始持续改进」。后台试跑所需环境见下节。
+安装结果列出 `beaverloop` 后，到要检查的项目里新开所选助手的会话，说「用 BeaverLoop 检查这个项目，告诉我发现了哪些测试，哪些已经跑过」。首次只读诊断会列出候选检查。想让它实际运行检查并持续改进时，再说「在独立工作树里开始持续改进」。后台试跑由 Codex CLI 或 Pi 执行，所需环境见下节。
 
 其他能运行本地命令的助手也可以直接执行 `beaverloop inspect . --json`。
 
