@@ -421,7 +421,7 @@ def run(args):
                     save()
                     continue
                 frozen, slot, prefix = anchor
-                log.update(prefix)
+                log.update(copy.deepcopy(prefix))
                 report["first_round_fork"] = {
                     "tree": tree(frozen),
                     "slot": slot,

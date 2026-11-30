@@ -45,11 +45,13 @@
           "human_corrections": null
         },
         "after_first_round": {
-          "effective_improvements": 0,
-          "improved_checks": [],
+          "effective_improvements": 1,
+          "improved_checks": [
+            "retry"
+          ],
           "regression_transitions": 0,
           "repeated_failed_attempts": 0,
-          "calls": 0,
+          "calls": 1,
           "human_corrections": null
         }
       },
@@ -66,11 +68,13 @@
           "human_corrections": null
         },
         "after_first_round": {
-          "effective_improvements": 0,
-          "improved_checks": [],
+          "effective_improvements": 1,
+          "improved_checks": [
+            "retry"
+          ],
           "regression_transitions": 0,
           "repeated_failed_attempts": 0,
-          "calls": 0,
+          "calls": 1,
           "human_corrections": null
         }
       },
@@ -149,11 +153,13 @@
           "human_corrections": null
         },
         "after_first_round": {
-          "effective_improvements": 0,
-          "improved_checks": [],
+          "effective_improvements": 1,
+          "improved_checks": [
+            "urgent-first"
+          ],
           "regression_transitions": 0,
           "repeated_failed_attempts": 0,
-          "calls": 0,
+          "calls": 1,
           "human_corrections": null
         }
       },
@@ -170,11 +176,13 @@
           "human_corrections": null
         },
         "after_first_round": {
-          "effective_improvements": 0,
-          "improved_checks": [],
+          "effective_improvements": 1,
+          "improved_checks": [
+            "urgent-first"
+          ],
           "regression_transitions": 0,
           "repeated_failed_attempts": 0,
-          "calls": 0,
+          "calls": 1,
           "human_corrections": null
         }
       },
@@ -253,11 +261,13 @@
           "human_corrections": null
         },
         "after_first_round": {
-          "effective_improvements": 0,
-          "improved_checks": [],
+          "effective_improvements": 1,
+          "improved_checks": [
+            "tab-cost"
+          ],
           "regression_transitions": 0,
           "repeated_failed_attempts": 0,
-          "calls": 0,
+          "calls": 1,
           "human_corrections": null
         }
       },
@@ -274,11 +284,13 @@
           "human_corrections": null
         },
         "after_first_round": {
-          "effective_improvements": 0,
-          "improved_checks": [],
+          "effective_improvements": 1,
+          "improved_checks": [
+            "tab-cost"
+          ],
           "regression_transitions": 0,
           "repeated_failed_attempts": 0,
-          "calls": 0,
+          "calls": 1,
           "human_corrections": null
         }
       },
