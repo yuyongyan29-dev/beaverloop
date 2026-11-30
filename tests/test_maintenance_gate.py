@@ -34,7 +34,10 @@ class GateTests(unittest.TestCase):
             "mergeable_state": "clean",
         }
         self.rules = {
-            "required_status_checks": {"strict": True, "contexts": ["unit"]},
+            "required_status_checks": {
+                "strict": True,
+                "checks": [{"context": job, "app_id": 15368} for job in gate.JOBS],
+            },
             "enforce_admins": {"enabled": True},
             "allow_force_pushes": {"enabled": False},
             "allow_deletions": {"enabled": False},

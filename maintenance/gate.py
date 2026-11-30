@@ -15,7 +15,7 @@ from urllib.parse import quote
 HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
-from history import api, checks_at_decision
+from history import JOBS, api, checks_at_decision
 
 REPO = "yuyongyan29-dev/beaverloop"
 ROOT = f"repos/{REPO}"
@@ -171,11 +171,11 @@ def approval(pr, head):
     author = pr["user"]["login"].casefold()
     approved = False
     for login, vote in latest_votes(pr["number"]).items():
-        if login == author or vote["state"] == "DISMISSED":
+        if login == author or vote["state"] == "DISMISSED" or not maintainer(login, vote):
             continue
         if vote["state"] == "CHANGES_REQUESTED":
             raise Hold("The latest effective review still requests changes.")
-        if vote["commit_id"] == head and maintainer(login, vote):
+        if vote["commit_id"] == head:
             approved = True
     return approved
 
@@ -258,10 +258,14 @@ def review_protection(protection):
         raise Hold("The server permits bypassing the required review.")
 
 
+def required_ci(checks):
+    required = {c["context"] for c in checks.get("checks", []) if c.get("app_id") == 15368}
+    return checks.get("strict") is True and set(JOBS) <= required
+
+
 def check_status_protection(rules):
-    checks = rules.get("required_status_checks") or {}
-    if checks.get("strict") is not True or not (checks.get("checks") or checks.get("contexts")):
-        raise Hold("Strict required status checks on main are necessary for automatic merge.")
+    if not required_ci(rules.get("required_status_checks") or {}):
+        raise Hold("Main must require the current GitHub Actions jobs on an up-to-date branch.")
     flags = tuple(
         (rules.get(key) or {}).get("enabled")
         for key in (

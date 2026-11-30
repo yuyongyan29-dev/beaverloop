@@ -13,6 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+AUDIT = ROOT / "maintenance/audit.py"
 sys.path.insert(0, str(ROOT / "maintenance"))
 from history import api, record
 
@@ -62,7 +63,7 @@ def scan_source(out, head, base):
     cmd = [
         sys.executable,
         "-I",
-        str(ROOT / "maintenance/audit.py"),
+        str(AUDIT),
         "--repo",
         str(ROOT),
         "--head",
