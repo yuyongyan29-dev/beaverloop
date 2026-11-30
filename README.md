@@ -15,6 +15,25 @@ beaverloop inspect /path/to/project
 
 也可以在现有 Python 虚拟环境里用 `python -m pip install` 安装同一地址。如果已安装 BeaverLoop，在 uv 安装命令中加入 `--upgrade`。进入项目后可直接运行 `beaverloop inspect`。其他工具可通过 `inspect --json` 读取同一份结果，包括分析范围及未解析文件。
 
+### 在编程助手里使用
+
+先按上方步骤安装 BeaverLoop。使用 Pi、Claude Code 或 Cursor 时，可以把[通用技能](skills/beaverloop/SKILL.md)装到当前项目。安装工具需要 Node.js 22.20.0 或更新版本和 npm。在项目根目录运行下方命令，最后的助手名按需填 `pi`、`claude-code` 或 `cursor`。
+
+```sh
+npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent pi --yes
+```
+
+在同一项目里新开助手会话，说「用 BeaverLoop 检查这个项目，告诉我发现了哪些测试，哪些已经跑过」。首次只读诊断会列出候选检查。想让它实际运行检查并持续改进时，再说「在独立工作树里开始持续改进」。后台试跑所需环境见下节。
+
+其他能运行本地命令的助手也可以直接执行 `beaverloop inspect . --json`。
+
+使用 Codex 时也可以安装对话插件。要让会话钩子生效，请在 Codex 的 Hooks 设置中审阅并启用。
+
+```sh
+codex plugin marketplace add yuyongyan29-dev/beaverloop
+codex plugin add beaverloop@beaverloop
+```
+
 ## 让项目持续改进
 
 在 macOS 上，用已登录的 Codex CLI 或 Pi，进入自己的 Git 项目目录。只安装了 Pi 时会自动选用它；两个助手都安装时，可在首次启动时指定 `beaverloop start --host pi`。
@@ -27,13 +46,6 @@ beaverloop status --summary
 首次启动会为当前项目创建独立工作树，并在项目外保存进度。再次从项目或其子目录启动会找到同一个试跑。摘要显示正在做什么、哪些检查无法确认、还有哪些轮次等你审阅。使用 `beaverloop stop` 暂停后台，`beaverloop start` 恢复。默认试跑在本机运行，生成的修改保留在独立工作树里。
 
 如果重点是拆解难维护的 Python 函数，可在**第一次启动**时运行 `beaverloop start --focus structure`。工具从已提交源码寻找分支较多的函数，先用现有标准库单测核对具体执行到的源码行，再选择一项改进。验收会复核原测试、函数签名、周边定义和新增辅助函数的分支数。缺少可验证的用例时会给出原因。分支决策数统计条件、循环、短路表达式和异常分支，8 个决策起列入候选；只记录实际跑到目标函数的测试。已有试跑时可用 `beaverloop --state ~/trial-structure init . --focus structure` 新建独立试验，再用相同的状态目录启动。
-
-**在助手里使用。** 可以直接对能运行本地命令的编程助手说：「用 BeaverLoop 看一下这个项目，告诉我它实际能验证什么，然后在独立工作树里持续改进。」[通用技能说明](skills/beaverloop/SKILL.md)描述了这些命令。Codex 还提供对话插件，会话钩子需要在 Codex 的 Hooks 设置中审阅后启用。
-
-```sh
-codex plugin marketplace add yuyongyan29-dev/beaverloop
-codex plugin add beaverloop@beaverloop
-```
 
 ## 指定自己的验收方式
 
