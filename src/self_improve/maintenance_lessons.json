@@ -58,11 +58,11 @@
     {
       "id": "hold-stale-generation",
       "decision": "hold",
-      "kinds": ["revision", "worktree", "handoff", "replay"],
-      "paths": ["src/self_improve/updates.py", "src/self_improve/cli.py", "tests/test_updates.py"],
+      "kinds": ["revision", "worktree", "handoff", "replay", "feedback"],
+      "paths": ["src/self_improve/updates.py", "src/self_improve/cli.py", "tests/test_updates.py", "tests/test_iterations.py"],
       "when": "分支基准已更新，待审核轮次、工作树或沿用的验证结果可能属于旧版本。",
-      "evidence": ["核对当前提交、对应工作树与原始轮次，保留旧工作树中的人工编辑。", "在当前版本重放适用的行为检查。检查内容发生变化时重新取证，审核和导出使用当前轮次。"],
-      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/3", "https://github.com/yuyongyan29-dev/beaverloop/pull/4"]
+      "evidence": ["核对当前提交、对应工作树与原始轮次，保留旧工作树中的人工编辑。", "在当前版本重放适用的行为检查。检查内容发生变化时重新取证，审核和导出使用当前轮次。", "退回一个体验区域后，连续切换两个源码版本并触发同区域的另一项检查。确认该区域没有再次调用模型，其他区域仍可产生提案。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/3", "https://github.com/yuyongyan29-dev/beaverloop/pull/4", "https://github.com/yuyongyan29-dev/beaverloop/pull/15"]
     },
     {
       "id": "merge-observed-refactor",

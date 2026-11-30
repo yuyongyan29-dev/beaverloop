@@ -120,6 +120,7 @@ class State(TypedDict):
     predecessor: NotRequired[str]
     revision_notice: NotRequired[dict[str, str]]
     rejected_checks: NotRequired[list[str]]
+    rejected_areas: NotRequired[list[str]]
     auto_discovery: NotRequired[bool]
     focus: NotRequired[str]
     structure_note: NotRequired[str]
@@ -590,10 +591,9 @@ class Engine:
             return False
         self.ensure_baseline(state)
         event = queue[0]
-        rejected = {row["check"] for row in state["rounds"] if row["status"] == "rejected"}
-        rejected.update(state.get("rejected_checks", []))
-        waiting_areas = {
-            row.get("area") for row in state["rounds"] if row["status"] in {"pending", "rejected"}
+        rejected, rejected_areas = self.rejected_targets(state)
+        waiting_areas = rejected_areas | {
+            row["area"] for row in state["rounds"] if row["status"] == "pending" and "area" in row
         }
         candidates = [
             item
@@ -665,6 +665,23 @@ class Engine:
         if "platform" in check:
             return check_platform(root, check["platform"], settings["check_timeout"])
         return run_probe(root, tuple(check["argv"]), check["stdin"], settings["check_timeout"])
+
+    @staticmethod
+    def rejected_targets(state: State) -> tuple[set[str], set[str]]:
+        checks = set(state.get("rejected_checks", []))
+        areas = set(state.get("rejected_areas", []))
+        if "rejected_areas" not in state:
+            areas.update(
+                check["area"]
+                for check in state["settings"]["checks"]
+                if check["id"] in checks and "area" in check
+            )
+        for row in state["rounds"]:
+            if row["status"] == "rejected":
+                checks.add(row["check"])
+                if "area" in row:
+                    areas.add(row["area"])
+        return checks, areas
 
     @staticmethod
     def guards(state: State) -> set[str]:

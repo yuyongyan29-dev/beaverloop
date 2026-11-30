@@ -42,6 +42,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 f"{REPO}/pull/3",
                 f"{REPO}/pull/4",
                 f"{REPO}/pull/6",
+                f"{REPO}/pull/15",
                 f"{REPO}/actions/runs/46409119810",
                 f"{REPO}/actions/runs/46418216613",
             },
@@ -54,6 +55,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
 
         self.assertEqual(ids(["app.py"], "scheduled"), {"merge-preserved-behavior"})
         cases = [
+            (["app.html"], "feedback", "hold-stale-generation"),
             ([".github/workflows/checks.yml"], "scheduled", "review-automation-authority"),
             (
                 ["src/self_improve/maintenance_lessons.json"],

@@ -73,10 +73,9 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     if old.get("pause_reason"):
         new["pause_reason"] = old["pause_reason"]
         new["guard_collisions"] = list(old.get("guard_collisions", []))
-    new["rejected_checks"] = sorted(
-        set(old.get("rejected_checks", []))
-        | {row["check"] for row in old["rounds"] if row["status"] == "rejected"}
-    )
+    rejected_checks, rejected_areas = engine.rejected_targets(old)
+    new["rejected_checks"] = sorted(rejected_checks)
+    new["rejected_areas"] = sorted(rejected_areas)
     for event in engine.events(old):
         # Related-check events belong to numbered rounds in the old trial.
         if (engine.inbox / (event["id"] + ".json")).is_file() and event["id"] != "startup":
