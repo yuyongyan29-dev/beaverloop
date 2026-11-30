@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
-from .agent import Proposal, Proposer
+from .agent import SUPPORTED_HOSTS, Proposal, Proposer
 from .cases import CASES, case_context
 from .discovery import discover_config, project_map
 from .lessons import lessons_for
@@ -238,8 +238,8 @@ def validate_settings(raw: object) -> Settings:
         return value
 
     host = raw.get("host", "codex")
-    if host not in ("codex", "pi"):
-        raise LoopError("Choose codex or pi as the proposal host.")
+    if host not in SUPPORTED_HOSTS:
+        raise LoopError(f"Choose a supported proposal host ({', '.join(SUPPORTED_HOSTS)}).")
     return {
         "host": host,
         "goal": raw["goal"],
@@ -298,11 +298,14 @@ class Engine:
                     "check_timeout": 30,
                 }
         if host is not None:
-            if host not in {"codex", "pi"}:
-                raise LoopError("Choose codex or pi as the proposal host.")
+            if host not in SUPPORTED_HOSTS:
+                raise LoopError(f"Choose a supported proposal host ({', '.join(SUPPORTED_HOSTS)}).")
             settings["host"] = host
-        elif not config and not shutil.which("codex") and shutil.which("pi"):
-            settings["host"] = "pi"
+        elif not config:
+            for candidate in SUPPORTED_HOSTS:
+                if shutil.which(candidate):
+                    settings["host"] = candidate
+                    break
         names = tracked(root, base)
         mapping = project_map(root, base)
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=False)

@@ -2,7 +2,7 @@
 
 <img src="assets/beaverloop.png" alt="BeaverLoop 的河狸吉祥物" width="144">
 
-BeaverLoop 帮你从现有项目中找出值得改的问题。打开项目目录，可以先看它识别了哪些入口、测试和复杂函数。开启持续改进后，Codex 或 Pi 在独立工作树提出修改，每轮都要重跑冻结的检查。你可以离开对话，回来逐轮查看、采纳或退回。
+BeaverLoop 帮你从现有项目中找出值得改的问题。打开项目目录，可以先看它识别了哪些入口、测试和复杂函数。开启持续改进后，Codex 或 Pi 为独立工作树提出修改，每轮都要重跑冻结的检查。你可以离开对话，回来逐轮查看、采纳或退回。
 
 ## 第一次使用
 
@@ -50,7 +50,7 @@ codex plugin add beaverloop@beaverloop
 
 ## 让项目持续改进
 
-在 macOS 上，用已登录的 Codex CLI 或 Pi，进入自己的 Git 项目目录。只安装了 Pi 时会自动选用它；两个助手都安装时，可在首次启动时指定 `beaverloop start --host pi`。
+在 macOS 上登录 Codex CLI 或 Pi 后，进入自己的 Git 项目目录运行下面的命令。要试用 OMP，可在本仓库源码目录运行 `uv tool install .`，再回到要改进的项目运行 `beaverloop start --host omp`。
 
 ```sh
 beaverloop start
@@ -85,20 +85,20 @@ beaverloop --state ~/trial-my-app signal export-284 report.retry '同一次重�
 
 ## 复跑双路径样板
 
-在 macOS 上登录 Codex CLI 或 Pi 后，克隆本仓库，在仓库根目录运行下面这条命令。
+在 macOS 上登录 Codex CLI、Pi 或 OMP 后，克隆本仓库，在仓库根目录运行下面这条命令。
 
 ```sh
 uv run --no-project --with . python examples/report/run_demo.py
 ```
 
-默认用 Codex。用 Pi 时在命令末尾加 `--host pi`，需要指定模型时再加 `--model <已登录助手可用的模型名>`。样板会创建临时仓库和独立工作树。正常路径验证只生成一份内容正确的报表，且调用数保持不变。重试路径把实际产生的重复报表事件交给后台程序，验证同一请求只保留首份报表且不会重写它，再重跑首轮检查。运行结束会显示本地试跑地址。
+默认用 Codex。`--host pi` 或 `--host omp` 可选择其他已登录的助手，需要指定模型时再加 `--model <已登录助手可用的模型名>`。样板会创建临时仓库和独立工作树。正常路径验证只生成一份内容正确的报表，且调用数保持不变。重试路径把实际产生的重复报表事件交给后台程序，验证同一请求只保留首份报表且不会重写它，再重跑首轮检查。运行结束会显示本地试跑地址。
 
 ## 跨轮迭代与审核
 
 - `status` 展示各轮的文件、改前证据、通过的检查和验证结果。待审默认最多三轮。同一失败两次进入冷却，连续试改在重叠文件上破坏原有检查会暂停。审阅原因后可以用 `resume` 解除暂停。已返回的提案在核验中被中断时，恢复会接着核验。用 `configure --daily-calls 3 --max-pending 2` 可以调整额度和待审上限，已发生的调用仍计入当日用量。
-- 检查可用 `cases` 引用从可复跑用例整理的验收方法，包含 `retry`、`explicit-empty`、`latency`、`form-navigation`、`empty-state`。从当前源码安装时，还可以引用 `status-motion` 检查状态提醒的动效。只有当前检查引用的案例才进入助手上下文。检查可用 `related` 指定同类入口的检查编号，某轮修复后会自动排查。给体验检查同时设置 `area` 和 `preview`，后者为在只读快照中生成离线 HTML 的命令。通过后用 `preview 1` 查看改前和候选方案，审核前暂停同一区域的新提案。预览支持原生 HTML 交互，禁止运行项目脚本。
+- 检查可用 `cases` 引用从可复跑用例整理的验收方法，包含 `retry`、`explicit-empty`、`latency`、`form-navigation`、`empty-state`。从当前源码安装时，还可以引用 `status-motion` 检查状态提醒的动效，或引用 `keyboard-motion` 检查键盘播放。只有当前检查引用的案例才进入助手上下文。检查可用 `related` 指定同类入口的检查编号，某轮修复后会自动排查。给体验检查同时设置 `area` 和 `preview`，后者为在只读快照中生成离线 HTML 的命令。通过后用 `preview 1` 查看改前和候选方案，审核前暂停同一区域的新提案。预览支持原生 HTML 交互，禁止运行项目脚本。
 - 后台监测以当前提交启动的试跑。原项目有后续提交时，新版本在另一工作树继续，继承可复验的回归、反馈和当日用量。待审轮次和手改会先保留，状态中列出处理原因。显式指定历史提交可固定起点。从项目目录查看、审阅和导出时，指向当前版本的轮次。要回看历史轮次，可以用 `--state <旧试跑目录>` 指定其预览、审阅或导出。
-- `host` 支持 `codex`（默认）和 `pi`，`model` 填已登录宿主可用的模型名。两种宿主都只返回文本编辑，控制器独立运行检查。配置中的 `max_calls_per_day` 按 UTC 日限制调用次数，`agent_timeout` 限制一次提案耗时。请使用测试数据，并缩小可发给模型的源码范围。
+- `host` 支持 `codex`（默认）和 `pi`，从源码安装时也支持 `omp`。`model` 填已登录宿主可用的模型名。三种助手都只返回文本编辑，控制器独立运行检查。配置中的 `max_calls_per_day` 按 UTC 日限制调用次数，`agent_timeout` 限制一次提案耗时。请使用测试数据，并缩小可发给模型的源码范围。
 - 已审轮次可用 `export <新目录>` 在独立副本生成逐轮提交。授权交付某个本人 GitHub 复刻时，`publish-pr <所有者/仓库> <新目录>` 在该复刻中创建合并请求。`issue <所有者/仓库> <编号>` 只读导入问题单。`release <所有者/仓库> <请求编号> <标签> --head <完整提交号>` 要求通过检查、匹配已审源码与交付凭据，并回读 GitHub 版本。自动正常合并要求单提交及服务器严格的最新分支保护；已正常合并的多提交请求可以核对后发布 GitHub 版本。
 - 启动时额外指定 `start --github 所有者/仓库`，后台每五分钟只读查询该源码仓库最近更新的 30 个带 `beaverloop` 标签的开放问题和当前提交最近的 30 条失败检查。同一问题内容和同一检查尝试各入队一次。
 - 已有发布网关的项目可以按应用单独授权部署。发布后从实际应用核对版本与就绪情况，遇到明确失败且发布仍归本次操作所有时，可回退并复核旧版本。接入条件见[应用发布与回退](examples/deployment/README.md)。
@@ -107,6 +107,7 @@ uv run --no-project --with . python examples/report/run_demo.py
 
 | 项目 | 验收内容 |
 | --- | --- |
+| [Animate.css 动画演示](examples/animate_css/README.md) | 用鼠标、回车和空格播放同一动画，检查在手机与桌面宽度下的可见焦点和减少动态效果偏好 |
 | [BeaverLoop 自身](examples/self_host/config.py) | 在旧版本上复现换事件时遗漏历史回归、运行错误排在巡检后，逐轮改进控制器 |
 | [humanize 历史修复对照](examples/humanize/README.md) | 同一数字格式化函数的两次真实修复，公开三次完整回放及可独立复验的改动 |
 | [Mistune 开源复刻](examples/mistune/config.py) | 修复显式空参数被管道内容替换，优化普通 Markdown 的制表符处理；按固定输入重复采样 |

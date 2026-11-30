@@ -10,7 +10,7 @@ from contextlib import ExitStack
 from importlib.metadata import version
 from pathlib import Path
 
-from .agent import host_proposer
+from .agent import SUPPORTED_HOSTS, host_proposer
 from .delivery import check_signal_repo, export_reviewed, poll_github, publish_reviewed, queue_issue
 from .engine import BusyError, Engine
 from .inspection import default_state, inspect_project, inspection_text
@@ -44,7 +44,7 @@ def parser() -> argparse.ArgumentParser:
     )
     initialize.add_argument("--revision", default="HEAD")
     initialize.add_argument(
-        "--host", choices=["codex", "pi"], help="Choose the installed proposal host."
+        "--host", choices=SUPPORTED_HOSTS, help="Choose the installed proposal host."
     )
     initialize.add_argument("--focus", choices=["repairs", "structure"], default="repairs")
     for command, help_text in {
@@ -58,7 +58,7 @@ def parser() -> argparse.ArgumentParser:
         command_parser = commands.add_parser(command, help=help_text)
         if command == "start":
             command_parser.add_argument(
-                "--host", choices=["codex", "pi"], help="Choose the host for a new project trial."
+                "--host", choices=SUPPORTED_HOSTS, help="Choose the host for a new project trial."
             )
             command_parser.add_argument(
                 "--focus",
