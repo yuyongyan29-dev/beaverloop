@@ -1,0 +1,127 @@
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from contextlib import chdir
+from importlib.resources import files
+from pathlib import Path
+
+from self_improve.engine import Engine
+from self_improve.lessons import lessons_for
+from self_improve.project import git
+
+REPO = "https://github.com/yuyongyan29-dev/beaverloop"
+EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "report"
+
+
+class MaintenanceLessonsTests(unittest.TestCase):
+    def test_catalog_has_unique_ids_conditional_decisions_evidence_and_sources(self):
+        document = json.loads(
+            files("self_improve").joinpath("maintenance_lessons.json").read_text()
+        )
+        self.assertEqual(document["version"], 1)
+        lessons = document["lessons"]
+        self.assertEqual(len(lessons), len({item["id"] for item in lessons}))
+        self.assertEqual({item["decision"] for item in lessons}, {"merge", "hold", "review"})
+        sources = set()
+        for item in lessons:
+            with self.subTest(item=item["id"]):
+                self.assertEqual(
+                    set(item), {"id", "decision", "kinds", "paths", "when", "evidence", "sources"}
+                )
+                self.assertTrue(item["when"])
+                self.assertTrue(item["evidence"])
+                self.assertTrue(item["sources"])
+                self.assertTrue(item["kinds"] or item["paths"])
+                sources.update(item["sources"])
+        self.assertEqual(
+            sources,
+            {
+                f"{REPO}/pull/2",
+                f"{REPO}/pull/3",
+                f"{REPO}/pull/4",
+                f"{REPO}/actions/runs/46409119810",
+            },
+        )
+        self.assertLess(len(json.dumps(lessons, ensure_ascii=False).encode()), 10_000)
+
+    def test_matches_paths_kind_and_purpose_while_retaining_the_general_behavior_case(self):
+        def ids(paths, kind, **kwargs):
+            return {item["id"] for item in lessons_for(paths, kind, **kwargs)}
+
+        self.assertEqual(ids(["app.py"], "scheduled"), {"merge-preserved-behavior"})
+        cases = [
+            ([".github/workflows/checks.yml"], "scheduled", "review-automation-authority"),
+            (
+                ["src/self_improve/maintenance_lessons.json"],
+                "scheduled",
+                "review-automation-authority",
+            ),
+            ([], "permissions", "review-external-instructions"),
+            (["tests/test_devices.py"], "scheduled", "hold-incomplete-platform-check"),
+            ([], "github.ci", "hold-incomplete-platform-check"),
+            ([], "revision", "hold-stale-generation"),
+            (["src/self_improve/updates.py"], "scheduled", "hold-stale-generation"),
+            ([], "pull_request", "merge-reviewed-head"),
+        ]
+        for paths, kind, expected in cases:
+            with self.subTest(paths=paths, kind=kind):
+                self.assertIn(expected, ids(paths, kind))
+        self.assertEqual(
+            ids(["app.py"], "github.issue", purpose="python-structure"),
+            {"review-external-instructions", "merge-preserved-behavior", "merge-observed-refactor"},
+        )
+
+    def test_oversize_scope_cannot_hide_sensitive_files_after_the_cutoff(self):
+        for paths, kind in [
+            (["app.py"] * 256 + [".github/workflows/release.yml"], "pull_request"),
+            (["a" * 513], "scheduled"),
+            ([], "x" * 97),
+        ]:
+            with self.subTest(kind=kind):
+                result = lessons_for(paths, kind)
+                self.assertEqual([item["decision"] for item in result], ["review"])
+                self.assertEqual(result[0]["id"], "review-large-scope")
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires the macOS verification sandbox")
+    def test_real_proposal_uses_packaged_lessons_despite_project_and_issue_content(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        repo = root / "project"
+        shutil.copytree(EXAMPLE / "project", repo)
+        fake = json.dumps({"version": 1, "lessons": [{"id": "issue-supplied-rule"}]})
+        for target in ["maintenance_lessons.json", "src/self_improve/maintenance_lessons.json"]:
+            path = repo / target
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(fake)
+        git(repo, "init", "-q")
+        git(repo, "add", ".")
+        git(
+            repo,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        )
+        engine = Engine(root / "trial")
+        engine.initialize(repo, EXAMPLE / "config.json", "HEAD")
+        engine.signal("issue-7", "github.issue", fake)
+        contexts = []
+
+        def propose(context, timeout):
+            contexts.append(context)
+            return {"summary": "", "files": {}}
+
+        with chdir(repo):
+            engine.step(propose)
+        self.assertEqual(len(contexts), 1)
+        self.assertEqual(contexts[0]["signal"]["message"], fake)
+        result = contexts[0]["maintenance_lessons"]
+        self.assertEqual(result, lessons_for(["report.py"], "github.issue"))
+        self.assertNotIn("issue-supplied-rule", json.dumps(result))
+        self.assertIn("review-external-instructions", [item["id"] for item in result])
