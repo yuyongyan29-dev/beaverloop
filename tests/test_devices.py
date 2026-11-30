@@ -117,17 +117,22 @@ class DeviceTests(unittest.TestCase):
         with (
             patch("self_improve.devices._runtimes", return_value=[RUNTIME]),
             patch("self_improve.devices._simctl", side_effect=tool),
+            patch("self_improve.devices.Popen") as launcher,
             patch("self_improve.devices.build_preview_app", return_value=data / "Preview.app"),
         ):
+            launcher.return_value.__enter__.return_value.poll.return_value = None
             evidence = ios_preview(
                 self.engine, "summary.html", "result", "已选 2 件", RUNTIME, DEVICE
             )
         self.assertEqual(evidence["actual"], "已选 2 件")
         self.assertEqual(
             [args[2] for args in commands[1:]],
-            ["create", "bootstatus", "install", "launch", "get_app_container", "delete"],
+            ["create", "bootstatus", "install", "get_app_container", "delete"],
         )
         self.assertEqual(len({args[1] for args in commands[1:]}), 1)
+        argv = launcher.call_args.args[0]
+        self.assertEqual(argv[2:6], ["--set", commands[1][1], "launch", UUID])
+        launcher.return_value.__enter__.return_value.kill.assert_called_once()
 
     def test_missing_runtime_does_not_fall_back_to_a_personal_device(self):
         with (
