@@ -38,6 +38,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
         self.assertEqual(
             sources,
             {
+                "https://html.spec.whatwg.org/multipage/interaction.html#the-hidden-attribute",
                 f"{REPO}/pull/2",
                 f"{REPO}/pull/3",
                 f"{REPO}/pull/4",
@@ -60,6 +61,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 "scheduled",
                 "review-automation-authority",
             ),
+            (["src/self_improve/web_entry.py"], "scheduled", "hold-hidden-fragment-destination"),
             ([], "permissions", "review-external-instructions"),
             (["tests/test_devices.py"], "scheduled", "hold-incomplete-platform-check"),
             ([], "github.ci", "hold-incomplete-platform-check"),

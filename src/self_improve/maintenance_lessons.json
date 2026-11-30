@@ -2,6 +2,15 @@
   "version": 1,
   "lessons": [
     {
+      "id": "hold-hidden-fragment-destination",
+      "decision": "hold",
+      "kinds": ["form-navigation"],
+      "paths": ["src/self_improve/web_entry.py", "tests/test_web_entry.py"],
+      "when": "静态页内链接通过了数量检查，用户点击后却看不到对应区块。",
+      "evidence": ["在原页面点击链接，回读目标的渲染状态，并检查目标和祖先的隐藏属性。", "复跑静态检查并保留浏览器可自动展开的目标作对照。样式冲突时保留未确认。"],
+      "sources": ["https://html.spec.whatwg.org/multipage/interaction.html#the-hidden-attribute"]
+    },
+    {
       "id": "hold-missing-delivery-receipt",
       "decision": "hold",
       "kinds": ["maintenance", "release", "workflow"],

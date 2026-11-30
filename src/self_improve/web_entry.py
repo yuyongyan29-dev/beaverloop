@@ -14,7 +14,7 @@ from .project import git
 def _inspect_page(source: str) -> tuple[dict[str, int], list[str]]:
     """Return frozen interaction counts and observable failures for a simple HTML document."""
     import re
-    from collections import Counter
+    from collections import Counter, defaultdict
     from html.parser import HTMLParser
     from xml.etree.ElementTree import Element, TreeBuilder
 
@@ -150,7 +150,65 @@ def _inspect_page(source: str) -> tuple[dict[str, int], list[str]]:
     for label in labels:
         if sum(1 for item in label.iter() if item.tag in {"input", "textarea", "button"}) > 1:
             raise ValueError("label contains multiple form controls")
-    legacy = Counter(node.get("name") for node in document.iter("a") if node.get("name"))
+    legacy: dict[str, list[Element]] = defaultdict(list)
+    for anchor in document.iter("a"):
+        legacy[anchor.get("name", "")].append(anchor)
+
+    # Page styles can override the HTML hidden attribute and inline declarations.
+    layout_rule = re.compile(
+        r"(?<![\w-])(?:display|all|content-visibility|visibility)\s*:", re.IGNORECASE
+    )
+    styled_layout = any(
+        layout_rule.search("".join(style.itertext())) for style in document.iter("style")
+    )
+
+    def inline_display(style: str) -> str:
+        # Strings and comments can contain text that looks like a declaration.
+        plain = re.sub(
+            r"""/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
+            lambda token: " " if token[0].startswith("/*") else "?",
+            style,
+            flags=re.DOTALL,
+        )
+        parts = plain.split(";")
+        declarations = [part.strip() for part in parts if layout_rule.match(part.lstrip())]
+        if not declarations:
+            return ""
+        # A semicolon inside a function is not a declaration boundary.
+        if any(part.count("(") != part.count(")") for part in parts):
+            raise ValueError("fragment destination needs computed styles")
+        match = re.fullmatch(
+            r"display\s*:\s*([a-z-]+)(?:\s*!\s*important)?", declarations[0], re.IGNORECASE
+        )
+        if len(declarations) != 1 or not match:
+            raise ValueError("fragment destination needs computed styles")
+        return match[1].lower()
+
+    def hidden_destination(node: Element) -> bool:
+        display = inline_display(node.get("style", ""))
+        if "hidden" not in node.attrib and display != "none":
+            return False
+        if styled_layout:
+            raise ValueError("fragment destination needs computed styles")
+        if display == "none":
+            return True
+        if display:
+            raise ValueError("fragment destination overrides its hidden layout")
+        if node.get("hidden", "").lower() == "until-found":
+            if node.tag not in {"section", "article", "div", "main", "aside", "p", "nav"}:
+                raise ValueError("fragment destination needs browser reveal")
+            return False
+        return True
+
+    def check_destination(caption: str, fragment: str) -> None:
+        targets = by_id.get(fragment[1:]) or legacy[fragment[1:]]
+        if len(targets) != 1:
+            failures.append(
+                f"link {caption!r} targets {fragment!r} with {len(targets)} destinations"
+            )
+        elif any(hidden_destination(item) for item in ancestors(targets[0])):
+            failures.append(f"link {caption!r} targets hidden destination {fragment!r}")
+
     for node in document.iter():
         if node.tag not in {"a", "input", "textarea"}:
             continue
@@ -170,12 +228,7 @@ def _inspect_page(source: str) -> tuple[dict[str, int], list[str]]:
             if not caption or len(caption) > 160 or "download" in node.attrib:
                 continue
             inventory["link " + caption] += 1
-            target = fragment[1:]
-            matches = len(by_id.get(target, [])) or legacy[target]
-            if matches != 1:
-                failures.append(
-                    f"link {caption!r} targets {fragment!r} with {matches} destinations"
-                )
+            check_destination(caption, fragment)
             continue
 
         kind = "textarea" if node.tag == "textarea" else node.get("type", "text").lower()
