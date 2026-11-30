@@ -296,6 +296,7 @@ def static_checks(repo: Path, revision: str, names: set[str]) -> list[dict[str, 
                 "edit_paths": [name],
                 "preview": ["cat", name],
                 "area": check_id,
+                "cases": ["form-navigation"],
             }
         )
         if len(checks) == 4:

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from .agent import Proposal, Proposer
+from .cases import CASES, case_context
 from .discovery import discover_config, project_map
 from .native_checks import check_platform, platform_contract
 from .preview import comparison, render
@@ -41,6 +42,7 @@ class Check(TypedDict):
     inconclusive_exit: NotRequired[int]
     platform: NotRequired[dict[str, Any]]
     related: NotRequired[list[str]]
+    cases: NotRequired[list[str]]
     preview: NotRequired[list[str]]
     area: NotRequired[str]
 
@@ -200,6 +202,15 @@ def validate_settings(raw: object) -> Settings:
             ):
                 raise LoopError(f"Check {name} needs a preview command and named review area.")
             check["preview"], check["area"] = preview, token(area)
+        if "cases" in item:
+            ids = item["cases"]
+            if not isinstance(ids, list) or not all(
+                isinstance(key, str) and key in CASES for key in ids
+            ):
+                raise LoopError(
+                    f"Check {name} contains an unknown experience case. Choose from {', '.join(CASES)}."
+                )
+            check["cases"] = ids
         if "related" in item:
             siblings = item["related"]
             if not isinstance(siblings, list) or not all(
@@ -672,6 +683,7 @@ class Engine:
                     "goal": settings["goal"],
                     "signal": event,
                     "failed_check": check,
+                    "experience_cases": case_context(check.get("cases", [])),
                     "observed": observed(before),
                     "protected_checks": sorted(protected),
                     "allowed_paths": check.get("edit_paths", settings["allow"]),

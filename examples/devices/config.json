@@ -6,6 +6,7 @@
   "checks": [
     {
       "id": "selected",
+      "cases": ["empty-state"],
       "platform": {
         "kind": "wechat-template",
         "file": "summary.wxml",
@@ -18,6 +19,7 @@
     },
     {
       "id": "empty",
+      "cases": ["empty-state"],
       "platform": {
         "kind": "wechat-template",
         "file": "summary.wxml",
