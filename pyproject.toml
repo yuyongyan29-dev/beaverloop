@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "beaverloop"
-version = "0.1.2"
+version = "0.2.0"
 description = "Keep improving a project in an isolated local Git worktree."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -18,7 +18,7 @@ beaverloop = "self_improve.cli:main"
 packages = ["src/self_improve"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/examples", "/skills", "/assets/beaverloop.png", "/LICENSE", "/README.md", "/pyproject.toml"]
+include = ["/src", "/examples", "/benchmarks", "/tests", "/hooks", "/.codex-plugin", "/.agents/plugins", "/PRD.md", "/skills", "/assets/beaverloop.png", "/LICENSE", "/README.md", "/pyproject.toml"]
 
 [tool.mypy]
 strict = true

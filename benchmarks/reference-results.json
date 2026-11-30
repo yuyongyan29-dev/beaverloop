@@ -1,0 +1,314 @@
+{
+  "report": {
+    "revision": "78d09ed592488af0bdc264e8bef6ef5ef13697bf",
+    "codex": "codex-cli 0.172.0",
+    "initial_tree": "16415ed6226bb2dd892632a35303ea6875b9c7e2",
+    "implementation_sha256": {
+      "benchmarks/compare.py": "72600b30adb5f8e3dd58807e777eda60fa2c01dab37a55d14df74754b588a183",
+      "src/self_improve/agent.py": "f29e5a59b181f493d49ab602ee69f3f50d7adb360cb37bb564f9c3c17f66c4c8",
+      "src/self_improve/engine.py": "8e229207f8662396583d16a6aa3a76ac7d2bebc17176778c8c7bc88509304c75",
+      "src/self_improve/sandbox.py": "d3f48af5d4e754e64c965b893daa5bf93c881a086c21e94036fb84aba3b3f0f9"
+    },
+    "first_round_fork": {
+      "tree": "f9d5b1d7fccede11c0e94908d5741311299b3391",
+      "slot": 0,
+      "shared_calls": 1
+    },
+    "schedule": [
+      {
+        "id": "startup",
+        "kind": "startup",
+        "message": "Check the project from its initial version."
+      },
+      null,
+      {
+        "id": "retry",
+        "kind": "report.retry",
+        "message": "A second delivery attempt must acknowledge the report already produced for the same request."
+      },
+      null
+    ],
+    "status": "complete",
+    "model": "gpt-6.2-sol",
+    "budget_calls_per_arm": 4,
+    "arms": {
+      "full": {
+        "metrics": {
+          "effective_improvements": 2,
+          "improved_checks": [
+            "normal",
+            "retry"
+          ],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 2,
+          "human_corrections": null
+        },
+        "after_first_round": {
+          "effective_improvements": 0,
+          "improved_checks": [],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 0,
+          "human_corrections": null
+        }
+      },
+      "no_memory": {
+        "metrics": {
+          "effective_improvements": 2,
+          "improved_checks": [
+            "normal",
+            "retry"
+          ],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 2,
+          "human_corrections": null
+        },
+        "after_first_round": {
+          "effective_improvements": 0,
+          "improved_checks": [],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 0,
+          "human_corrections": null
+        }
+      },
+      "once": {
+        "metrics": {
+          "effective_improvements": 1,
+          "improved_checks": [
+            "normal"
+          ],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 1,
+          "human_corrections": null
+        },
+        "after_first_round": null
+      },
+      "scheduled": {
+        "metrics": {
+          "effective_improvements": 2,
+          "improved_checks": [
+            "normal",
+            "retry"
+          ],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 4,
+          "human_corrections": null
+        },
+        "after_first_round": null
+      }
+    }
+  },
+  "self": {
+    "revision": "78d09ed592488af0bdc264e8bef6ef5ef13697bf",
+    "codex": "codex-cli 0.172.0",
+    "initial_tree": "5e6956bc51d25e39a43b2c111976245d7a4ebc83",
+    "implementation_sha256": {
+      "benchmarks/compare.py": "72600b30adb5f8e3dd58807e777eda60fa2c01dab37a55d14df74754b588a183",
+      "src/self_improve/agent.py": "f29e5a59b181f493d49ab602ee69f3f50d7adb360cb37bb564f9c3c17f66c4c8",
+      "src/self_improve/engine.py": "8e229207f8662396583d16a6aa3a76ac7d2bebc17176778c8c7bc88509304c75",
+      "src/self_improve/sandbox.py": "d3f48af5d4e754e64c965b893daa5bf93c881a086c21e94036fb84aba3b3f0f9"
+    },
+    "first_round_fork": {
+      "tree": "ac27b958a3a9865a196df73e28e5e6fa82bdeb9e",
+      "slot": 0,
+      "shared_calls": 1
+    },
+    "schedule": [
+      {
+        "id": "startup",
+        "kind": "startup",
+        "message": "Check the project from its initial version."
+      },
+      null,
+      {
+        "id": "urgent",
+        "kind": "runtime.error",
+        "message": "An urgent runtime error is waiting behind routine signals."
+      },
+      null
+    ],
+    "status": "complete",
+    "model": "gpt-6.2-sol",
+    "budget_calls_per_arm": 4,
+    "arms": {
+      "full": {
+        "metrics": {
+          "effective_improvements": 2,
+          "improved_checks": [
+            "guard-history",
+            "urgent-first"
+          ],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 2,
+          "human_corrections": null
+        },
+        "after_first_round": {
+          "effective_improvements": 0,
+          "improved_checks": [],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 0,
+          "human_corrections": null
+        }
+      },
+      "no_memory": {
+        "metrics": {
+          "effective_improvements": 2,
+          "improved_checks": [
+            "guard-history",
+            "urgent-first"
+          ],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 2,
+          "human_corrections": null
+        },
+        "after_first_round": {
+          "effective_improvements": 0,
+          "improved_checks": [],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 0,
+          "human_corrections": null
+        }
+      },
+      "once": {
+        "metrics": {
+          "effective_improvements": 1,
+          "improved_checks": [
+            "guard-history"
+          ],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 1,
+          "human_corrections": null
+        },
+        "after_first_round": null
+      },
+      "scheduled": {
+        "metrics": {
+          "effective_improvements": 2,
+          "improved_checks": [
+            "guard-history",
+            "urgent-first"
+          ],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 4,
+          "human_corrections": null
+        },
+        "after_first_round": null
+      }
+    }
+  },
+  "mistune": {
+    "revision": "f7ec702edfc1ad5579a76f881238841af266d93c",
+    "codex": "codex-cli 0.172.0",
+    "initial_tree": "2269fede341b97365d75e86a711c78807464b654",
+    "implementation_sha256": {
+      "benchmarks/compare.py": "72600b30adb5f8e3dd58807e777eda60fa2c01dab37a55d14df74754b588a183",
+      "src/self_improve/agent.py": "f29e5a59b181f493d49ab602ee69f3f50d7adb360cb37bb564f9c3c17f66c4c8",
+      "src/self_improve/engine.py": "8e229207f8662396583d16a6aa3a76ac7d2bebc17176778c8c7bc88509304c75",
+      "src/self_improve/sandbox.py": "d3f48af5d4e754e64c965b893daa5bf93c881a086c21e94036fb84aba3b3f0f9"
+    },
+    "first_round_fork": {
+      "tree": "0168cb60365e3ceb23bbce4b6bf8ee21b4ea30ed",
+      "slot": 0,
+      "shared_calls": 1
+    },
+    "schedule": [
+      {
+        "id": "startup",
+        "kind": "startup",
+        "message": "Check the project from its initial version."
+      },
+      null,
+      {
+        "id": "tabs",
+        "kind": "performance",
+        "message": "Parsing long Markdown lines containing many tabs is unexpectedly expensive. Preserve the rendered output."
+      },
+      null
+    ],
+    "status": "complete",
+    "model": "gpt-6.2-sol",
+    "budget_calls_per_arm": 4,
+    "arms": {
+      "full": {
+        "metrics": {
+          "effective_improvements": 2,
+          "improved_checks": [
+            "explicit-empty",
+            "tab-cost"
+          ],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 2,
+          "human_corrections": null
+        },
+        "after_first_round": {
+          "effective_improvements": 0,
+          "improved_checks": [],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 0,
+          "human_corrections": null
+        }
+      },
+      "no_memory": {
+        "metrics": {
+          "effective_improvements": 2,
+          "improved_checks": [
+            "explicit-empty",
+            "tab-cost"
+          ],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 2,
+          "human_corrections": null
+        },
+        "after_first_round": {
+          "effective_improvements": 0,
+          "improved_checks": [],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 0,
+          "human_corrections": null
+        }
+      },
+      "once": {
+        "metrics": {
+          "effective_improvements": 1,
+          "improved_checks": [
+            "explicit-empty"
+          ],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 1,
+          "human_corrections": null
+        },
+        "after_first_round": null
+      },
+      "scheduled": {
+        "metrics": {
+          "effective_improvements": 2,
+          "improved_checks": [
+            "explicit-empty",
+            "tab-cost"
+          ],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 4,
+          "human_corrections": null
+        },
+        "after_first_round": null
+      }
+    }
+  }
+}

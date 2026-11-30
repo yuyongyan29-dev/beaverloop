@@ -24,7 +24,7 @@ python3 -m benchmarks.compare --model "$BENCH_MODEL" --budget 4 --output "$BENCH
   --config "$BENCH_DIR/self-config.json" --signals benchmarks/self-signals.json
 ```
 
-**公开复刻项目。** 在 Mistune 的固定版本上检查显式空值处理和含大量制表符的 Markdown 解析开销。
+**公开复刻项目。** 在 Mistune 的固定版本上检查显式空值处理和不含制表符的普通 Markdown 在制表符处理步骤上的开销。
 
 ```bash
 git clone https://github.com/yuyongyan29-dev/mistune.git "$BENCH_DIR/mistune-input"
@@ -68,3 +68,7 @@ python3 -m benchmarks.review "$BENCH_DIR/report/result.json" reviews.json
 ```
 
 同一模型可能给出不同的编辑。比较稳定性时按同一设置重复整场实验，保留每次结果以及未完成原因。多个检查恰好衡量相同行为时，应在解读有效改进数时合并审视。评测脚本和协议测试本身不提供产品胜出的证据。
+
+### 已运行的参考结果
+
+[参考结果](reference-results.json)保存了一次实际运行的固定版本、检查实现摘要、事件序列、每组模型调用与各项得分。报表、BeaverLoop 自身和 Mistune 三项任务上，每项完整循环各修好两项、调用两次；定时强提示各修好两项、调用四次。去掉跨轮记忆的组也各修好两项，单次提示各修好一项。三项任务都观察到了空闲时减少调用。长期修复质量、实际人工介入次数和记忆带来的净收益还需更多任务验证。复跑时以 JSON 中记下的事件和实现摘要为准。

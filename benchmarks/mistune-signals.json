@@ -1,5 +1,5 @@
 [
   null,
-  {"id": "tabs", "kind": "performance", "message": "Parsing long Markdown lines containing many tabs is unexpectedly expensive. Preserve the rendered output."},
+  {"id": "tabs", "kind": "performance", "message": "Leading-tab expansion is unexpectedly expensive on ordinary Markdown without tabs. Preserve the rendered output."},
   null
 ]
