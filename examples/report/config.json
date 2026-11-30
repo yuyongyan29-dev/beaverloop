@@ -4,12 +4,14 @@
   "checks": [
     {
       "id": "normal",
+      "edit_paths": ["report.py"],
       "argv": ["python3", "probe.py", "normal"],
       "stdout": "OK\n",
       "on": ["*"]
     },
     {
       "id": "retry",
+      "edit_paths": ["report.py"],
       "argv": ["python3", "probe.py", "retry"],
       "stdout": "OK\n",
       "on": ["report.retry"]

@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, cast
 
 from .agent import Proposal, Proposer
 from .project import (
@@ -34,6 +34,7 @@ class Check(TypedDict):
     stdin: str
     stdout: str
     on: list[str]
+    edit_paths: NotRequired[list[str]]
 
 
 class Settings(TypedDict):
@@ -128,7 +129,17 @@ def load_settings(path: Path) -> Settings:
             raise LoopError(f"Check {name} needs at least one signal kind.")
         if not isinstance(stdin, str):
             raise LoopError(f"Check {name} needs text stdin.")
-        checks.append({"id": name, "argv": argv, "stdin": stdin, "stdout": stdout, "on": on})
+        check: Check = {"id": name, "argv": argv, "stdin": stdin, "stdout": stdout, "on": on}
+        if "edit_paths" in item:
+            paths = item["edit_paths"]
+            if (
+                not isinstance(paths, list)
+                or not paths
+                or not all(isinstance(path, str) and path for path in paths)
+            ):
+                raise LoopError(f"Check {name} needs a nonempty list of edit_paths.")
+            check["edit_paths"] = paths
+        checks.append(check)
     model = raw.get("model")
     if model is not None and not isinstance(model, str):
         raise LoopError("The configured model must be a string.")
@@ -321,14 +332,14 @@ class Engine:
         ]
         names = set(state["tracked"]) | set(effective_changes(state["rounds"]))
         with snapshot(self.worktree, names) as baseline:
-            sources = self.sources(baseline, names, settings)
-            source_version = hashlib.sha256(
-                json.dumps(sources, sort_keys=True).encode()
-            ).hexdigest()
             for check in candidates:
                 before = self.check(baseline, check, settings)
                 if passed(before, check):
                     continue
+                sources = self.sources(baseline, names, settings, check)
+                source_version = hashlib.sha256(
+                    json.dumps(sources, sort_keys=True).encode()
+                ).hexdigest()
                 evidence = hashlib.sha256(observed(before).encode()).hexdigest()
                 failure_key = f"{check['id']}:{source_version}:{evidence}"
                 if state["failures"].get(failure_key, 0) >= 2:
@@ -357,11 +368,11 @@ class Engine:
         return {row["check"] for row in state["rounds"] if row["status"] in {"pending", "reviewed"}}
 
     @staticmethod
-    def sources(root: Path, names: set[str], settings: Settings) -> dict[str, str]:
+    def sources(root: Path, names: set[str], settings: Settings, check: Check) -> dict[str, str]:
         sources: dict[str, str] = {}
         total = 0
         for name in sorted(names):
-            if not config_allows(name, settings["allow"]) or check_source(name, settings):
+            if not editable(name, settings, check):
                 continue
             value = content_at(root, name)
             if value is None:
@@ -394,7 +405,8 @@ class Engine:
                     "failed_check": check,
                     "observed": observed(before),
                     "protected_checks": sorted(self.guards(state)),
-                    "allowed_paths": settings["allow"],
+                    "allowed_paths": check.get("edit_paths", settings["allow"]),
+                    "project_edit_limit": settings["allow"],
                     "sources": sources,
                     "attempts_at_this_version": state["failures"].get(failure_key, 0),
                     "previous_failure": state["failure_notes"].get(failure_key),
@@ -402,7 +414,7 @@ class Engine:
                 },
                 settings["agent_timeout"],
             )
-            changes = proposal_changes(baseline, proposal, settings)
+            changes = proposal_changes(baseline, proposal, settings, check)
         except (LoopError, OSError, ValueError) as error:
             self.fail(state, failure_key, str(error))
             return
@@ -529,10 +541,24 @@ def passed(result: ProbeResult, check: Check) -> bool:
     return result.returncode == 0 and result.stdout == check["stdout"]
 
 
-def proposal_changes(root: Path, proposal: Proposal, settings: Settings) -> list[Change]:
+def editable(name: str, settings: Settings, check: Check) -> bool:
+    scope = check.get("edit_paths")
+    return (
+        config_allows(name, settings["allow"])
+        and not check_source(name, settings)
+        and (scope is None or config_allows(name, scope))
+    )
+
+
+def proposal_changes(
+    root: Path,
+    proposal: Proposal,
+    settings: Settings,
+    check: Check,
+) -> list[Change]:
     changes: list[Change] = []
     for name, value in proposal["files"].items():
-        if not config_allows(name, settings["allow"]) or check_source(name, settings):
+        if not editable(name, settings, check):
             raise LoopError(f"Proposal touched a protected or unapproved path: {name}")
         if not isinstance(value, str) or len(value.encode()) > 128_000:
             raise LoopError(f"Proposal must contain small UTF-8 source files: {name}")

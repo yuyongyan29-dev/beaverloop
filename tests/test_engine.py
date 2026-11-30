@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from self_improve.agent import Proposal
+from self_improve.agent import Proposal, apply_edits
 from self_improve.engine import Engine
 from self_improve.project import LoopError, git, safe_path
 
@@ -21,6 +21,7 @@ class TrialTests(unittest.TestCase):
         directory = Path(temporary.name).resolve()
         self.repo = directory / "project"
         shutil.copytree(EXAMPLE / "project", self.repo)
+        (self.repo / "other.py").write_text("VALUE = 1\n")
         git(self.repo, "init", "-q")
         git(self.repo, "add", ".")
         git(
@@ -42,6 +43,8 @@ class TrialTests(unittest.TestCase):
         config["allow"].append(
             "probe.py"
         )  # Direct verifier sources are protected even when included.
+        config["allow"].append("other.py")
+        config["checks"][0]["edit_paths"] = ["report.py", "probe.py"]
         self.config.write_text(json.dumps(config))
         self.engine.initialize(self.repo, self.config, "HEAD")
         self.requests: list[str] = []
@@ -124,6 +127,18 @@ class TrialTests(unittest.TestCase):
         self.assertIn('("customer", "amount")', (self.engine.worktree / "report.py").read_text())
         self.assert_original_untouched()
 
+    def test_changes_outside_check_scope_are_rejected(self) -> None:
+        def unrelated_patch(context: dict[str, object], timeout: float) -> Proposal:
+            self.assertNotIn("other.py", context["sources"])
+            proposal = self.proposer(context, timeout)
+            proposal["files"]["other.py"] = "VALUE = 2\n"
+            return proposal
+
+        self.drain(unrelated_patch)
+        self.assertEqual(self.engine.load()["rounds"], [])
+        self.assertEqual((self.engine.worktree / "other.py").read_text(), "VALUE = 1\n")
+        self.assertIn("unapproved path: other.py", self.engine.status()["latest_attempts"][0])
+
     def test_rejecting_a_round_blocks_a_dependent_trial_change(self) -> None:
         self.drain()
         self.engine.signal("retry-path", "report.retry", "duplicate file")
@@ -141,3 +156,12 @@ class ProjectPathTests(unittest.TestCase):
         for name in (".git", ".Git", "src/../other", "src//two", "/absolute"):
             with self.subTest(name=name), self.assertRaises(LoopError):
                 safe_path(Path.cwd(), name)
+
+    def test_proposed_excerpt_must_match_once(self) -> None:
+        source = {"test.py": "a = 1\nb = 1\n"}
+        self.assertEqual(
+            apply_edits(source, [{"path": "test.py", "old": "b = 1", "new": "b = 2"}]),
+            {"test.py": "a = 1\nb = 2\n"},
+        )
+        with self.assertRaises(LoopError):
+            apply_edits(source, [{"path": "test.py", "old": "1", "new": "2"}])
