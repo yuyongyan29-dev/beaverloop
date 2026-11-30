@@ -78,6 +78,7 @@ def _export(engine: Engine, state: State, target: Path) -> Path:
             "-c",
             "protocol.file.allow=always",
             "fetch",
+            "--update-shallow",
             "-q",
             "--no-tags",
             "--no-recurse-submodules",

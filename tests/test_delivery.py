@@ -89,6 +89,18 @@ class DeliveryTests(unittest.TestCase):
         with self.assertRaisesRegex(LoopError, "unused"):
             export_reviewed(self.engine, result)
 
+    def test_export_from_a_depth_one_source(self):
+        self.add_round("a")
+        shallow = self.root / "depth-one"
+        git(self.root, "clone", "-q", "--depth", "1", self.repo.as_uri(), str(shallow))
+        self.assertEqual(git(shallow, "rev-parse", "--is-shallow-repository").strip(), "true")
+        state = self.engine.load()
+        state["repo"] = str(shallow)
+        self.engine.save(state)
+        exported = export_reviewed(self.engine, self.target)
+        self.assertEqual(git(exported, "rev-parse", "HEAD^").strip(), self.base)
+        self.assertEqual((exported / "a").read_text(), "fixed")
+
     def test_replay_rejects_omitted_dependency_and_failed_final_probe(self):
         self.add_round("a", "pending")
         self.add_round("a", before="fixed", after="better")

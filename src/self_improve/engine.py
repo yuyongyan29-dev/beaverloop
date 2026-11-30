@@ -837,7 +837,7 @@ class Engine:
                         for path, item in previous.items()
                     ],
                 )
-                active: set[str] = set()
+                active: set[str] = set(state.get("inherited_guards", []))
                 for row in rows:
                     if row["status"] not in {"pending", "reviewed"}:
                         continue
