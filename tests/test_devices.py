@@ -95,10 +95,16 @@ class DeviceTests(unittest.TestCase):
     def test_bridge_protocol_uses_its_private_device_and_app_receipt(self):
         commands = []
         data = self.engine.directory / "container"
-        (data / "Documents").mkdir(parents=True)
-        (data / "Documents" / "receipt.json").write_text(
-            json.dumps({"count": 1, "text": "已选 2 件"})
-        )
+
+        def write_receipt(command, **kwargs):
+            path = Path(command[3]) / UUID / "data/Containers/Data/Application/app/Documents"
+            path.mkdir(parents=True)
+            (path / "beaverloop-old.json").write_text('{"count":1,"text":"stale"}')
+            self.assertEqual(command[-2], "-BeaverLoopReceipt")
+            (path / f"beaverloop-{command[-1]}.json").write_text(
+                json.dumps({"count": 1, "text": "已选 2 件"})
+            )
+            return process
 
         def tool(args, **_):
             commands.append(args)
@@ -110,8 +116,6 @@ class DeviceTests(unittest.TestCase):
             if args[2] == "create":
                 return UUID
             self.assertEqual(args[3], UUID)
-            if args[2] == "get_app_container":
-                return str(data)
             return ""
 
         with (
@@ -120,14 +124,16 @@ class DeviceTests(unittest.TestCase):
             patch("self_improve.devices.Popen") as launcher,
             patch("self_improve.devices.build_preview_app", return_value=data / "Preview.app"),
         ):
-            launcher.return_value.__enter__.return_value.poll.return_value = None
+            process = launcher.return_value
+            process.__enter__.return_value.poll.return_value = None
+            launcher.side_effect = write_receipt
             evidence = ios_preview(
                 self.engine, "summary.html", "result", "已选 2 件", RUNTIME, DEVICE
             )
         self.assertEqual(evidence["actual"], "已选 2 件")
         self.assertEqual(
             [args[2] for args in commands[1:]],
-            ["create", "bootstatus", "install", "get_app_container", "delete"],
+            ["create", "bootstatus", "install", "delete"],
         )
         self.assertEqual(len({args[1] for args in commands[1:]}), 1)
         argv = launcher.call_args.args[0]
