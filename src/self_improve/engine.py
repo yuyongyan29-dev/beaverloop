@@ -328,7 +328,7 @@ class Engine:
         candidates = [
             item
             for item in settings["checks"]
-            if item["id"] not in rejected and ("*" in item["on"] or event["kind"] in item["on"])
+            if item["id"] not in rejected and applies_to(item, event["kind"])
         ]
         names = set(state["tracked"]) | set(effective_changes(state["rounds"]))
         with snapshot(self.worktree, names) as baseline:
@@ -367,6 +367,13 @@ class Engine:
     def guards(state: State) -> set[str]:
         return {row["check"] for row in state["rounds"] if row["status"] in {"pending", "reviewed"}}
 
+    def passing_checks(self, root: Path, settings: Settings, candidates: set[str]) -> set[str]:
+        return {
+            check["id"]
+            for check in settings["checks"]
+            if check["id"] in candidates and passed(self.check(root, check, settings), check)
+        }
+
     @staticmethod
     def sources(root: Path, names: set[str], settings: Settings, check: Check) -> dict[str, str]:
         sources: dict[str, str] = {}
@@ -395,6 +402,11 @@ class Engine:
         propose: Proposer,
     ) -> None:
         settings = state["settings"]
+        protected = self.guards(state)
+        applicable = {item["id"] for item in settings["checks"] if applies_to(item, event["kind"])}
+        protected.update(
+            self.passing_checks(baseline, settings, applicable - protected - {check["id"]})
+        )
         state["calls_today"] += 1
         self.activity(state, f"Trying {check['id']} for signal {event['id']}.")
         try:
@@ -404,7 +416,7 @@ class Engine:
                     "signal": event,
                     "failed_check": check,
                     "observed": observed(before),
-                    "protected_checks": sorted(self.guards(state)),
+                    "protected_checks": sorted(protected),
                     "allowed_paths": check.get("edit_paths", settings["allow"]),
                     "project_edit_limit": settings["allow"],
                     "sources": sources,
@@ -419,7 +431,7 @@ class Engine:
             self.fail(state, failure_key, str(error))
             return
         materialize(baseline, changes)
-        active = self.guards(state) | {check["id"]}
+        active = protected | {check["id"]}
         for required in settings["checks"]:
             if required["id"] in active:
                 result = self.check(baseline, required, settings)
@@ -489,11 +501,22 @@ class Engine:
                     if any(content_at(replay, item["path"]) != item["before"] for item in changes):
                         row["status"] = "blocked"
                         continue
+                    required = active | {row["check"]}
+                    event_file = self.inbox / f"{token(row['event'])}.json"
+                    event_kind = (
+                        cast(Event, read_json(event_file))["kind"] if event_file.is_file() else None
+                    )
+                    # Older rounds recorded only repair checks. The original signal recovers
+                    # the applicable checks without changing the saved trial format.
+                    candidates = set(row["verified_checks"]) | {
+                        item["id"] for item in settings["checks"] if applies_to(item, event_kind)
+                    }
+                    required.update(self.passing_checks(replay, settings, candidates - required))
                     materialize(replay, changes)
                     if not all(
                         passed(self.check(replay, item, settings), item)
                         for item in settings["checks"]
-                        if item["id"] in active | {row["check"]}
+                        if item["id"] in required
                     ):
                         materialize(
                             replay,
@@ -508,6 +531,7 @@ class Engine:
                         )
                         row["status"] = "blocked"
                         continue
+                    row["verified_checks"] = sorted(required)
                     active.add(row["check"])
                 updated = effective_changes(rows)
                 state["pending_write"] = [
@@ -522,6 +546,10 @@ class Engine:
                 state, f"Round {number} rejected. Independent rounds replayed and verified."
             )
             self.recover(state)
+
+
+def applies_to(check: Check, kind: str | None) -> bool:
+    return "*" in check["on"] or kind in check["on"]
 
 
 def check_source(name: str, settings: Settings) -> bool:

@@ -33,7 +33,11 @@ def parser() -> argparse.ArgumentParser:
         "run": "Drain runnable signals and exit.",
         "status": "Show activity, budget and rounds.",
     }.items():
-        commands.add_parser(command, help=help_text)
+        command_parser = commands.add_parser(command, help=help_text)
+        if command == "watch":
+            command_parser.add_argument(
+                "--preserve-stop", action="store_true", help=argparse.SUPPRESS
+            )
     send = commands.add_parser("signal", help="Queue a new event from a project or test runner.")
     send.add_argument("id")
     send.add_argument("kind")
@@ -48,10 +52,12 @@ def parser() -> argparse.ArgumentParser:
     return cli
 
 
-def watch(engine: Engine, stop: Path) -> None:
+def watch(engine: Engine, stop: Path, *, preserve_stop: bool = False) -> None:
     state = engine.load()
     propose = codex_proposer(state["settings"]["model"])
     with engine.controller("watcher"):
+        if not preserve_stop:
+            stop.unlink(missing_ok=True)
         while not stop.exists():
             try:
                 with engine.controller():
@@ -72,7 +78,15 @@ def start(engine: Engine, stop: Path) -> None:
     stop.unlink(missing_ok=True)
     with (engine.directory / "watch.log").open("a", encoding="utf-8") as log:
         process = subprocess.Popen(
-            [sys.executable, "-m", "self_improve", "--state", str(engine.directory), "watch"],
+            [
+                sys.executable,
+                "-m",
+                "self_improve",
+                "--state",
+                str(engine.directory),
+                "watch",
+                "--preserve-stop",
+            ],
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=log,
@@ -108,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
             stop.touch(exist_ok=True)
             print("Stop requested. The current attempt may finish.")
         elif args.command == "watch":
-            watch(engine, stop)
+            watch(engine, stop, preserve_stop=args.preserve_stop)
         elif args.command == "run":
             if engine.running():
                 raise BusyError("Stop the background controller before using run.")
