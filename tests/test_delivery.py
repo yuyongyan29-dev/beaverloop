@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from self_improve.delivery import export_reviewed, publish_reviewed, queue_issue
+from self_improve.delivery import export_reviewed, poll_github, publish_reviewed, queue_issue
 from self_improve.engine import Engine
 from self_improve.project import LoopError, git, read_json
 from self_improve.sandbox import ProbeResult
@@ -71,6 +71,29 @@ class DeliveryTests(unittest.TestCase):
             }
         )
         self.engine.save(state)
+
+    def test_read_only_poll_deduplicates_issues_and_ci_for_this_commit(self):
+        issue = {"number": 2, "title": "export", "body": "retry twice"}
+        failure = {
+            "id": 8,
+            "run_attempt": 2,
+            "conclusion": "failure",
+            "head_sha": self.base,
+            "name": "checks",
+        }
+        answers = [
+            [issue, {**issue, "number": 3, "pull_request": {}}],
+            {"workflow_runs": [failure, {**failure, "head_sha": "unrelated", "id": 9}]},
+        ]
+        with patch("self_improve.delivery._api", side_effect=answers * 2) as api:
+            with self.assertRaises(LoopError):
+                poll_github(self.engine, "upstream/other")
+            api.assert_not_called()
+            for _ in range(2):
+                poll_github(self.engine, "upstream/demo")
+        self.assertFalse(any(len(call.args) != 1 for call in api.call_args_list))
+        kinds = sorted(event["kind"] for event in self.engine.events(self.engine.load()))
+        self.assertEqual(kinds, ["github.ci", "github.issue", "startup"])
 
     def test_export_is_independent_and_reproducible_with_one_commit_per_review(self):
         self.add_round("a")

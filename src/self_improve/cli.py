@@ -10,7 +10,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from .agent import host_proposer
-from .delivery import export_reviewed, publish_reviewed, queue_issue
+from .delivery import check_signal_repo, export_reviewed, poll_github, publish_reviewed, queue_issue
 from .engine import BusyError, Engine
 from .project import LoopError
 from .release import release_reviewed
@@ -41,6 +41,10 @@ def parser() -> argparse.ArgumentParser:
         "status": "Show activity, budget and rounds.",
     }.items():
         command_parser = commands.add_parser(command, help=help_text)
+        if command in {"start", "watch"}:
+            command_parser.add_argument(
+                "--github", help="Read labeled issues and failed CI for this origin."
+            )
         if command == "watch":
             command_parser.add_argument(
                 "--preserve-stop", action="store_true", help=argparse.SUPPRESS
@@ -93,9 +97,14 @@ def parser() -> argparse.ArgumentParser:
     return cli
 
 
-def watch(engine: Engine, stop: Path, *, preserve_stop: bool = False) -> None:
+def watch(
+    engine: Engine, stop: Path, *, preserve_stop: bool = False, github: str | None = None
+) -> None:
     state = engine.load()
     propose = host_proposer(state["settings"].get("host", "codex"), state["settings"]["model"])
+    if github:
+        check_signal_repo(engine, github)
+    next_github_read = 0.0
     next_inspection = 0.0
     local_stop = stop
     with ExitStack() as locks:
@@ -126,6 +135,16 @@ def watch(engine: Engine, stop: Path, *, preserve_stop: bool = False) -> None:
                             engine.signal(
                                 event_id, "scheduled", "Recheck the project's daily offline checks."
                             )
+                if github and time.monotonic() >= next_github_read:
+                    next_github_read = time.monotonic() + 300
+                    try:
+                        poll_github(engine, github)
+                    except LoopError as error:
+                        print(
+                            f"GitHub signals unavailable, will retry: {error}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
                 with engine.controller():
                     if engine.step(propose):
                         continue
@@ -138,7 +157,9 @@ def watch(engine: Engine, stop: Path, *, preserve_stop: bool = False) -> None:
             time.sleep(1)
 
 
-def start(engine: Engine, stop: Path) -> None:
+def start(engine: Engine, stop: Path, github: str | None = None) -> None:
+    if github:
+        check_signal_repo(engine, github)
     if engine.running():
         raise LoopError("A background controller is already running.")
     stop.unlink(missing_ok=True)
@@ -152,6 +173,7 @@ def start(engine: Engine, stop: Path) -> None:
                 str(engine.directory),
                 "watch",
                 "--preserve-stop",
+                *(["--github", github] if github else []),
             ],
             stdin=subprocess.DEVNULL,
             stdout=log,
@@ -215,13 +237,13 @@ def main(argv: list[str] | None = None) -> int:
             engine.resume()
             print(engine.load()["activity"])
         elif args.command == "start":
-            start(engine, stop)
+            start(engine, stop, args.github)
         elif args.command == "stop":
             engine.load()
             stop.touch(exist_ok=True)
             print("Stop requested. The current attempt may finish.")
         elif args.command == "watch":
-            watch(engine, stop, preserve_stop=args.preserve_stop)
+            watch(engine, stop, preserve_stop=args.preserve_stop, github=args.github)
         elif args.command == "run":
             if engine.running():
                 raise BusyError("Stop the background controller before using run.")

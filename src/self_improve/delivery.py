@@ -381,7 +381,38 @@ def queue_issue(engine: Engine, repo: str, number: int) -> bool:
     issue = _api(f"repos/{repo}/issues/{number}")
     if "pull_request" in issue or issue["number"] != number:
         raise LoopError("Choose a GitHub issue rather than a pull request.")
+    return _issue_signal(engine, repo, issue)
+
+
+def _issue_signal(engine: Engine, repo: str, issue: dict[str, Any]) -> bool:
+    number = issue["number"]
     msg = f"{repo}#{number}\n{issue['title']}\n{issue.get('body') or ''}"
     msg = msg[:2000]
     digest = hashlib.sha256(msg.encode()).hexdigest()[:24]
     return engine.signal(f"github-issue-{number}-{digest}", "github.issue", msg)
+
+
+def check_signal_repo(engine: Engine, repo: str) -> None:
+    if _slug(repo).casefold() != _origin_name(engine.load()).casefold():
+        raise LoopError("Choose the exact origin of this trial for automatic GitHub signals.")
+
+
+def poll_github(engine: Engine, repo: str) -> None:
+    """Read the latest labeled issues and failed workflow runs for this committed baseline."""
+    check_signal_repo(engine, repo)
+    base = engine.load()["base"]
+    issues = _api(
+        f"repos/{repo}/issues?state=open&labels=beaverloop&sort=updated&direction=desc&per_page=30"
+    )
+    for issue in issues:
+        if "pull_request" not in issue and isinstance(issue.get("number"), int):
+            _issue_signal(engine, repo, issue)
+    runs = _api(f"repos/{repo}/actions/runs?head_sha={base}&status=failure&per_page=30")
+    for run in runs["workflow_runs"]:
+        if run.get("head_sha") == base and run.get("conclusion") == "failure":
+            identifier, attempt = run["id"], run["run_attempt"]
+            engine.signal(
+                f"github-ci-{identifier}-{attempt}",
+                "github.ci",
+                f"Workflow {run['name']} failed on {base}, run {identifier}, attempt {attempt}. Reproduce with local checks.",
+            )
