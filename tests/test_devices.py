@@ -1,0 +1,122 @@
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+import urllib.request
+from pathlib import Path
+from unittest.mock import patch
+
+from self_improve.devices import COMPILER, NODE, _StaticFragment, ios_preview, wechat_template
+from self_improve.engine import Engine
+from self_improve.project import LoopError, git
+
+ROOT = Path(__file__).resolve().parents[1]
+DEVICE = "com.apple.CoreSimulator.SimDeviceType.iPhone-example"
+RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-example"
+UUID = "95dfbc13-edd6-43ee-8022-f219544d1031"
+
+
+class DeviceTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        project = root / "project"
+        shutil.copytree(ROOT / "examples/devices", project)
+        git(project, "init", "-q")
+        git(project, "add", ".")
+        git(
+            project,
+            "-c",
+            "user.name=Trial",
+            "-c",
+            "user.email=trial@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "preview fixture",
+        )
+        self.engine = Engine(root / "trial")
+        self.engine.initialize(project, ROOT / "examples/report/config.json", "HEAD")
+
+    @unittest.skipUnless(
+        sys.platform == "darwin" and NODE.is_file() and COMPILER.is_file(),
+        "requires the installed WeChat DevTools native compiler",
+    )
+    def test_real_offline_wechat_compiler_renders_data_and_refuses_bad_assertion(self):
+        def verify(count, text):
+            return wechat_template(self.engine, "summary.wxml", "result", text, {"count": count})
+
+        self.assertEqual(verify(2, "已选 2 件")["target"], "wechat-offline-template")
+        self.assertEqual(verify(0, "尚未选择")["actual"], "尚未选择")
+        with self.assertRaisesRegex(LoopError, "实际文字"):
+            verify(1, "已选 2 件")
+
+    def test_untracked_or_manual_inputs_never_reach_the_device(self):
+        (self.engine.worktree / "outside.html").write_text("<p>altered</p>")
+        with patch("self_improve.devices._simctl") as tool, self.assertRaises(LoopError):
+            ios_preview(self.engine, "outside.html", "result", "wrong", RUNTIME, DEVICE)
+        tool.assert_not_called()
+
+    def test_html_cannot_load_other_pages_scripts_or_resources(self):
+        for fragment in (
+            "<script>alert(1)</script>",
+            '<img src="https://example.invalid/x">',
+            '<p onclick="go()">text</p>',
+            '<meta http-equiv="refresh">',
+            '<base href="https://example.invalid">',
+            '<form action="/submit">',
+        ):
+            with self.subTest(fragment=fragment), self.assertRaises(LoopError):
+                _StaticFragment().feed(fragment)
+
+    def test_bridge_protocol_uses_only_its_private_device_and_ignores_external_urls(self):
+        # Exercise actual loopback HTTP while simulating only the absent Apple runtime.
+        commands = []
+
+        def tool(args, **_):
+            commands.append(args)
+            if args == ["list", "-j", "devicetypes"]:
+                return json.dumps(
+                    {"devicetypes": [{"identifier": DEVICE, "productFamily": "iPhone"}]}
+                )
+            self.assertEqual(args[0], "--set")
+            if args[2] == "create":
+                return UUID
+            self.assertEqual(args[3], UUID)
+            if args[2] == "openurl":
+                url = args[4]
+                self.assertTrue(url.startswith("http://127.0.0.1:"))
+                with urllib.request.urlopen(url, timeout=2) as response:
+                    self.assertIn("connect-src 'self'", response.headers["Content-Security-Policy"])
+                    self.assertIn("已选 2 件", response.read().decode())
+                request = urllib.request.Request(
+                    url + "/result", data=json.dumps({"count": 1, "text": "已选 2 件"}).encode()
+                )
+                with urllib.request.urlopen(request, timeout=2) as response:
+                    self.assertEqual(response.status, 204)
+            return ""
+
+        with (
+            patch("self_improve.devices._runtimes", return_value=[RUNTIME]),
+            patch("self_improve.devices._simctl", side_effect=tool),
+        ):
+            evidence = ios_preview(
+                self.engine, "summary.html", "result", "已选 2 件", RUNTIME, DEVICE
+            )
+        self.assertEqual(evidence["actual"], "已选 2 件")
+        self.assertEqual(
+            [args[2] for args in commands[1:]], ["create", "bootstatus", "openurl", "delete"]
+        )
+        self.assertEqual(len({args[1] for args in commands[1:]}), 1)
+
+    def test_missing_runtime_does_not_fall_back_to_a_personal_device(self):
+        with (
+            patch("self_improve.devices._runtimes", return_value=[]),
+            patch("self_improve.devices._simctl") as tool,
+            self.assertRaisesRegex(LoopError, "运行时未安装"),
+        ):
+            ios_preview(self.engine, "summary.html", "result", "已选 2 件", RUNTIME, DEVICE)
+        tool.assert_not_called()

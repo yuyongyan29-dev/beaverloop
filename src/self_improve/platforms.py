@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import shutil
 import statistics
 import sys
 import tempfile
@@ -13,7 +11,9 @@ import time
 from contextlib import ExitStack
 from pathlib import Path, PurePosixPath
 
+from .devices import device_status, template_observation
 from .engine import Engine, effective_changes
+from .extension import extension_status
 from .project import LoopError, safe_path, snapshot
 from .sandbox import SandboxError, run_probe
 
@@ -111,20 +111,6 @@ def desktop_smoke(state_directory: Path, check_id: str, samples: int = 3) -> dic
     return {"check": check_id, "base": state["base"], **result}
 
 
-def _testing_browser() -> bool:
-    caches = [Path.home() / "Library/Caches/ms-playwright", Path.home() / ".cache/ms-playwright"]
-    return any(
-        path.is_file() and os.access(path, os.X_OK)
-        for cache in caches
-        for pattern in (
-            "chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-            "chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium",
-            "chromium-*/chrome-linux*/chrome",
-        )
-        for path in cache.glob(pattern)
-    )
-
-
 def platform_status() -> dict[str, object]:
     """Report verified adapter readiness and the local tools detected for remaining platforms."""
     desktop: dict[str, object] = {"ready": False, "adapter": "macos-appkit-process"}
@@ -141,25 +127,24 @@ def platform_status() -> dict[str, object]:
             desktop["requires"] = str(error)
     else:
         desktop["requires"] = "macOS AppKit and the supported read-only verification sandbox."
-    xcode = Path("/Applications/Xcode.app/Contents/Developer/usr/bin/simctl")
-    wechat = Path("/Applications/wechatwebdevtools.app/Contents/MacOS/cli")
+    devices = device_status()
+    template: dict[str, object] = {"ready": False}
+    try:
+        proof = template_observation(
+            '<view id="test">{{value}}</view>', "test", {"value": "offline"}, 15
+        )
+        template.update(ready=proof == {"count": 1, "text": "offline"}, smoke=proof)
+    except (OSError, ValueError, LoopError, SandboxError) as error:
+        template["requires"] = str(error)
     return {
         "desktop": desktop,
-        "browser_extension": {
-            "ready": False,
-            "testing_browser_detected": _testing_browser(),
-            "requires": "An offline extension renderer verified with an isolated profile.",
-        },
-        "wechat_devtools": {
-            "ready": False,
-            "cli_detected": wechat.is_file() and os.access(wechat, os.X_OK),
-            "requires": "An isolated test project and a verified development-tool automation session.",
-        },
+        "browser_extension": extension_status(),
+        "wechat_template": template,
+        "wechat_devtools": {"ready": False, "environment": devices["wechat_simulator"]},
         "mobile_simulator": {
             "ready": False,
-            "ios_simctl_detected": xcode.is_file(),
-            "android_emulator_detected": shutil.which("emulator") is not None,
-            "requires": "A dedicated simulator and a verified test-app launch and interaction.",
+            "environment": devices["ios_simulator"],
+            "requires": "Run ios-preview against your isolated test project to obtain a device receipt.",
         },
     }
 

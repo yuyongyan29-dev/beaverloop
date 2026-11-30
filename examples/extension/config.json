@@ -1,0 +1,32 @@
+{
+  "goal": "Preserve the local status popup.",
+  "allow": [
+    "examples/extension/popup/popup.html",
+    "examples/extension/popup/popup.css"
+  ],
+  "checks": [
+    {
+      "id": "popup-entry",
+      "argv": [
+        "python3",
+        "-c",
+        "import json; from pathlib import Path; print(json.loads(Path('examples/extension/popup/manifest.json').read_text())['action']['default_popup'])"
+      ],
+      "stdout": "popup.html\n",
+      "on": [
+        "startup"
+      ]
+    },
+    {
+      "id": "popup-text",
+      "platform": {
+        "kind": "extension-popup",
+        "directory": "examples/extension/popup",
+        "expect": "Ready to export"
+      },
+      "edit_paths": [
+        "examples/extension/popup/popup.html"
+      ]
+    }
+  ]
+}

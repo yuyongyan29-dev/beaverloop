@@ -66,7 +66,7 @@ class IterationContracts(unittest.TestCase):
         }
         other = {
             "id": "other",
-            "argv": ["cat", "helper.txt"],
+            "argv": ["python3", "-c", "print(open('helper.txt').read(), end='')"],
             "stdout": "yes",
             "on": ["other-event"],
             "edit_paths": ["helper.txt"],

@@ -19,7 +19,14 @@ from self_improve.sandbox import SandboxError
 class PlatformTests(unittest.TestCase):
     def test_an_installed_tool_alone_never_marks_an_adapter_ready(self):
         with (
-            patch("self_improve.platforms._testing_browser", return_value=True),
+            patch(
+                "self_improve.platforms.extension_status",
+                return_value={"ready": False, "testing_browser_detected": True},
+            ),
+            patch(
+                "self_improve.platforms.template_observation",
+                side_effect=SandboxError("not isolated"),
+            ),
             patch("self_improve.platforms._measure", side_effect=SandboxError("not isolated")),
         ):
             result = platform_status()

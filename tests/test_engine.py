@@ -127,6 +127,20 @@ class TrialTests(unittest.TestCase):
         self.assertIn('("customer", "amount")', (self.engine.worktree / "report.py").read_text())
         self.assert_original_untouched()
 
+    def test_restart_before_verification_reuses_returned_proposal(self) -> None:
+        with (
+            patch.object(self.engine, "verify_proposal", side_effect=InterruptedError),
+            self.assertRaises(InterruptedError),
+        ):
+            self.engine.step(self.proposer)
+        self.assertIn("verifying", self.engine.load())
+        self.assertEqual(self.requests, ["normal"])
+        self.engine = Engine(self.engine.directory)
+        self.drain()
+        self.assertEqual(self.requests, ["normal"])
+        self.assertNotIn("verifying", self.engine.load())
+        self.assert_original_untouched()
+
     def test_changes_outside_check_scope_are_rejected(self) -> None:
         def unrelated_patch(context: dict[str, object], timeout: float) -> Proposal:
             self.assertNotIn("other.py", context["sources"])

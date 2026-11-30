@@ -1,0 +1,32 @@
+{
+  "goal": "Show the correct selection count and empty state offline.",
+  "allow": [
+    "summary.wxml"
+  ],
+  "checks": [
+    {
+      "id": "selected",
+      "platform": {
+        "kind": "wechat-template",
+        "file": "summary.wxml",
+        "id": "result",
+        "expect": "已选 2 件",
+        "data": {
+          "count": 2
+        }
+      }
+    },
+    {
+      "id": "empty",
+      "platform": {
+        "kind": "wechat-template",
+        "file": "summary.wxml",
+        "id": "result",
+        "expect": "尚未选择",
+        "data": {
+          "count": 0
+        }
+      }
+    }
+  ]
+}

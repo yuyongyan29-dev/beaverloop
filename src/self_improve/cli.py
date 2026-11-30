@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from .agent import host_proposer
@@ -14,6 +15,7 @@ from .engine import BusyError, Engine
 from .project import LoopError
 from .release import release_reviewed
 from .sandbox import SandboxError
+from .updates import active_trial, observe_revision, refresh_trial
 
 
 def parser() -> argparse.ArgumentParser:
@@ -47,6 +49,11 @@ def parser() -> argparse.ArgumentParser:
     send.add_argument("id")
     send.add_argument("kind")
     send.add_argument("message")
+    refresh = commands.add_parser(
+        "refresh", help="Create a successor trial at another committed revision."
+    )
+    refresh.add_argument("destination", type=Path)
+    refresh.add_argument("--revision", default="HEAD")
     export = commands.add_parser(
         "export", help="Reverify reviewed rounds and create local commits in a new copy."
     )
@@ -85,11 +92,36 @@ def parser() -> argparse.ArgumentParser:
 def watch(engine: Engine, stop: Path, *, preserve_stop: bool = False) -> None:
     state = engine.load()
     propose = host_proposer(state["settings"].get("host", "codex"), state["settings"]["model"])
-    with engine.controller("watcher"):
+    next_inspection = 0.0
+    local_stop = stop
+    with ExitStack() as locks:
+        locks.enter_context(engine.controller("watcher"))
         if not preserve_stop:
             stop.unlink(missing_ok=True)
-        while not stop.exists():
+        while not stop.exists() and not local_stop.exists():
             try:
+                if state.get("follow_head") and time.monotonic() >= next_inspection:
+                    next_inspection = time.monotonic() + 10
+                    successor = observe_revision(engine)
+                    if successor:
+                        if successor.running():
+                            return
+                        locks.enter_context(successor.controller("watcher"))
+                        engine = successor
+                        state = engine.load()
+                        local_stop = engine.directory / "stop.requested"
+                        continue
+                    from .engine import now
+                    from .project import read_json
+
+                    day = now()[:10]
+                    first = read_json(engine.inbox / "startup.json")["created"][:10]
+                    if day != first:
+                        event_id = f"scheduled-{day}"
+                        if not (engine.inbox / f"{event_id}.json").exists():
+                            engine.signal(
+                                event_id, "scheduled", "Recheck the project's daily offline checks."
+                            )
                 with engine.controller():
                     if engine.step(propose):
                         continue
@@ -137,7 +169,19 @@ def main(argv: list[str] | None = None) -> int:
     engine = Engine(args.state)
     stop = engine.directory / "stop.requested"
     try:
-        if args.command == "init":
+        if args.command in {
+            "status",
+            "start",
+            "stop",
+            "run",
+            "resume",
+            "watch",
+        } and engine.load().get("successor"):
+            engine = active_trial(engine)
+            stop = engine.directory / "stop.requested"
+        if args.command == "refresh":
+            print(refresh_trial(engine, args.destination, args.revision).directory)
+        elif args.command == "init":
             engine.initialize(args.repo, args.config, args.revision)
             print(f"Trial ready: {engine.worktree}")
         elif args.command == "export":

@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from .engine import Engine, Round, State, editable, passed, token
-from .project import LoopError, content_at, git, materialize, read_json, snapshot, write_json
+from .project import LoopError, content_at, git, materialize, snapshot, write_json
 
 _BRANCH = "beaverloop/trial"
 _SLUG = r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}"
@@ -35,10 +35,9 @@ def _commit_round(engine: Engine, root: Path, row: Round, base_time: int) -> str
     # A repeat export of the same reviewed round must have the same commit ID.
     # Original signal timestamps survive replay; older trials can lack the event file.
     timestamp = base_time + row["number"]
-    if not re.fullmatch(r"_related-[1-9][0-9]*", row["event"]):
-        event = engine.inbox / f"{token(row['event'])}.json"
-        if event.is_file():
-            timestamp = int(datetime.fromisoformat(read_json(event)["created"]).timestamp())
+    event = engine.round_event(row)
+    if event:
+        timestamp = int(datetime.fromisoformat(event["created"]).timestamp())
     identity = f"BeaverLoop <beaverloop@users.noreply.github.com> {timestamp} +0000"
     tree = git(root, "write-tree").strip()
     parent = git(root, "rev-parse", "HEAD").strip()

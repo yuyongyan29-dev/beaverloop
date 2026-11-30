@@ -10,10 +10,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, NotRequired, TypedDict, cast
+from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from .agent import Proposal, Proposer
 from .discovery import discover_config, project_map
+from .native_checks import check_platform, platform_contract
 from .preview import comparison, render
 from .project import (
     Change,
@@ -38,6 +39,7 @@ class Check(TypedDict):
     on: list[str]
     edit_paths: NotRequired[list[str]]
     inconclusive_exit: NotRequired[int]
+    platform: NotRequired[dict[str, Any]]
     related: NotRequired[list[str]]
     preview: NotRequired[list[str]]
     area: NotRequired[str]
@@ -81,6 +83,12 @@ class Round(TypedDict):
     contract_sha256: NotRequired[str]
 
 
+class PendingVerification(TypedDict):
+    row: Round
+    failure_key: str
+    protected: list[str]
+
+
 class State(TypedDict):
     version: int
     repo: str
@@ -103,6 +111,14 @@ class State(TypedDict):
     inconclusive: NotRequired[dict[str, str]]
     inspection_only: NotRequired[str]
     deferred: NotRequired[dict[str, list[str]]]
+    inherited_guards: NotRequired[list[str]]
+    successor: NotRequired[str]
+    predecessor: NotRequired[str]
+    revision_notice: NotRequired[dict[str, str]]
+    rejected_checks: NotRequired[list[str]]
+    auto_discovery: NotRequired[bool]
+    follow_head: NotRequired[bool]
+    verifying: NotRequired[PendingVerification]
 
 
 def now() -> str:
@@ -139,6 +155,9 @@ def validate_settings(raw: object) -> Settings:
         if name in {check["id"] for check in checks}:
             raise LoopError(f"Duplicate check id: {name}")
         argv, stdout = item.get("argv"), item.get("stdout")
+        platform = platform_contract(item["platform"]) if "platform" in item else None
+        if platform is not None:
+            argv, stdout = ["beaverloop-platform", platform["kind"]], "PASS\n"
         if (
             not isinstance(argv, list)
             or not argv
@@ -152,6 +171,9 @@ def validate_settings(raw: object) -> Settings:
         if not isinstance(stdin, str):
             raise LoopError(f"Check {name} needs text stdin.")
         check: Check = {"id": name, "argv": argv, "stdin": stdin, "stdout": stdout, "on": on}
+        if platform is not None:
+            check["platform"] = platform
+            check["inconclusive_exit"] = 77
         if "edit_paths" in item:
             paths = item["edit_paths"]
             if (
@@ -266,6 +288,8 @@ class Engine:
             "settings": settings,
             "project_map": mapping,
             "inspection_only": inspection_only,
+            "auto_discovery": config is None,
+            "follow_head": revision == "HEAD",
             "contract_sha256": contract_digest(settings),
             "rounds": [],
             "pending_write": [],
@@ -314,8 +338,25 @@ class Engine:
         except BusyError:
             return True
 
+    @contextmanager
+    def signal_route(self) -> Iterator[None]:
+        with (self.directory / "signal-route.lock").open("a+") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+
     def signal(self, event_id: str, kind: str, message: str) -> bool:
         self.load()
+        engine = self
+        while True:
+            with engine.signal_route():
+                state = engine.load()
+                if not state.get("successor"):
+                    return engine._enqueue(event_id, kind, message)
+            from .updates import linked_successor
+
+            engine = linked_successor(engine, state)
+
+    def _enqueue(self, event_id: str, kind: str, message: str) -> bool:
         event: Event = {
             "id": token(event_id),
             "kind": token(kind),
@@ -336,6 +377,9 @@ class Engine:
         state = self.load()
         return {
             "worktree": str(self.worktree),
+            "successor": state.get("successor"),
+            "predecessor": state.get("predecessor"),
+            "revision_notice": state.get("revision_notice", {}),
             "base": state["base"],
             "activity": state["activity"],
             "background_running": self.running(),
@@ -418,6 +462,12 @@ class Engine:
             key=lambda event: (priorities.get(event["kind"], 2), event["created"], event["id"]),
         )
 
+    def round_event(self, row: Round) -> Event | None:
+        if re.fullmatch(r"_related-[1-9][0-9]*", row["event"]):
+            return None
+        event = self.inbox / f"{token(row['event'])}.json"
+        return cast(Event, read_json(event)) if event.is_file() else None
+
     def recover(self, state: State) -> None:
         if state["pending_write"]:
             materialize(self.worktree, state["pending_write"])
@@ -448,6 +498,8 @@ class Engine:
     def step(self, propose: Proposer) -> bool:
         state = self.load()
         self.recover(state)
+        if state.get("successor"):
+            return False
         if state.get("inspection_only"):
             reason = "Inspection only: " + state["inspection_only"]
             events = self.events(state)
@@ -457,6 +509,12 @@ class Engine:
             return False
         if state.get("pause_reason"):
             return False
+        if state.get("verifying"):
+            self.ensure_baseline(state)
+            names = set(state["tracked"]) | set(effective_changes(state["rounds"]))
+            with snapshot(self.worktree, names) as baseline:
+                self.verify_proposal(state, baseline)
+            return True
         queue = self.events(state)
         if not queue:
             self.activity(state, "Waiting for a new signal.")
@@ -474,6 +532,7 @@ class Engine:
         self.ensure_baseline(state)
         event = queue[0]
         rejected = {row["check"] for row in state["rounds"] if row["status"] == "rejected"}
+        rejected.update(state.get("rejected_checks", []))
         waiting_areas = {
             row.get("area") for row in state["rounds"] if row["status"] in {"pending", "rejected"}
         }
@@ -544,11 +603,13 @@ class Engine:
 
     @staticmethod
     def check(root: Path, check: Check, settings: Settings) -> ProbeResult:
+        if "platform" in check:
+            return check_platform(root, check["platform"], settings["check_timeout"])
         return run_probe(root, tuple(check["argv"]), check["stdin"], settings["check_timeout"])
 
     @staticmethod
     def guards(state: State) -> set[str]:
-        return {
+        return set(state.get("inherited_guards", [])) | {
             check_id
             for row in state["rounds"]
             if row["status"] in {"pending", "reviewed"}
@@ -642,39 +703,55 @@ class Engine:
         except (LoopError, OSError, ValueError) as error:
             self.fail(state, failure_key, str(error))
             return
-        previous_preview = (
-            render(baseline, check["preview"], settings["check_timeout"])
-            if "preview" in check
-            else ""
-        )
-        materialize(baseline, changes)
-        active = protected | {check["id"]}
-        verification: dict[str, str] = {}
-        for required in settings["checks"]:
-            if required["id"] in active:
-                result = self.check(baseline, required, settings)
-                verification[required["id"]] = observed(result)
-                if not passed(result, required):
-                    self.fail(
-                        state,
-                        failure_key,
-                        f"Independent check failed: {required['id']}.\n{observed(result)}",
-                        {item["path"] for item in changes} if required["id"] in protected else None,
-                    )
-                    return
-        self.ensure_baseline(state)
         row: Round = {
             "number": len(state["rounds"]) + 1,
             "check": check["id"],
             "event": event["id"],
             "summary": proposal["summary"][:1000],
             "before": observed(before),
-            "verified_checks": sorted(active),
+            "verified_checks": sorted(protected | {check["id"]}),
             "changes": changes,
             "status": "pending",
-            "verification": verification,
+            "verification": {},
             "contract_sha256": contract_digest(settings),
         }
+        state["verifying"] = {
+            "row": row,
+            "failure_key": failure_key,
+            "protected": sorted(protected),
+        }
+        self.activity(state, f"Verifying the proposal for {check['id']}.")
+        self.verify_proposal(state, baseline)
+
+    def verify_proposal(self, state: State, baseline: Path) -> None:
+        pending = state["verifying"]
+        row = pending["row"]
+        settings = state["settings"]
+        check = next(item for item in settings["checks"] if item["id"] == row["check"])
+        changes = row["changes"]
+        failure_key = pending["failure_key"]
+        previous_preview = (
+            render(baseline, check["preview"], settings["check_timeout"])
+            if "preview" in check
+            else ""
+        )
+        materialize(baseline, changes)
+        verification = row["verification"]
+        for required in settings["checks"]:
+            key = required["id"]
+            if key in row["verified_checks"] and key not in verification:
+                result = self.check(baseline, required, settings)
+                if not passed(result, required):
+                    self.fail(
+                        state,
+                        failure_key,
+                        f"Independent check failed: {key}.\n{observed(result)}",
+                        {item["path"] for item in changes} if key in pending["protected"] else None,
+                    )
+                    return
+                verification[key] = observed(result)
+                self.save(state)
+        self.ensure_baseline(state)
         if "preview" in check:
             next_preview = render(baseline, check["preview"], settings["check_timeout"])
             if previous_preview == next_preview:
@@ -683,6 +760,7 @@ class Engine:
             row["preview_html"] = comparison(previous_preview, next_preview)
             row["area"] = check["area"]
         state["guard_collisions"] = []
+        state.pop("verifying", None)
         state["rounds"].append(row)
         state["pending_write"] = changes
         self.activity(
@@ -693,6 +771,7 @@ class Engine:
     def fail(
         self, state: State, key: str, reason: str, guard_paths: set[str] | None = None
     ) -> None:
+        state.pop("verifying", None)
         count = state["failures"].get(key, 0) + 1
         state["failures"][key] = count
         suffix = " This candidate is cooling down." if count >= 2 else ""
@@ -731,6 +810,8 @@ class Engine:
             state = self.load()
             self.recover(state)
             self.ensure_baseline(state)
+            if state.get("verifying"):
+                raise LoopError("Finish verification with run before reviewing prior rounds.")
             rows = state["rounds"]
             if not 1 <= number <= len(rows) or rows[number - 1]["status"] != "pending":
                 raise LoopError("Choose a pending round.")
@@ -765,10 +846,8 @@ class Engine:
                         row["status"] = "blocked"
                         continue
                     required = active | {row["check"]}
-                    event_file = self.inbox / f"{token(row['event'])}.json"
-                    event_kind = (
-                        cast(Event, read_json(event_file))["kind"] if event_file.is_file() else None
-                    )
+                    original_event = self.round_event(row)
+                    event_kind = original_event["kind"] if original_event else None
                     # Older rounds recorded only repair checks. The original signal recovers
                     # the applicable checks without changing the saved trial format.
                     candidates = set(row["verified_checks"]) | {
@@ -825,13 +904,14 @@ def applies_to(check: Check, kind: str | None) -> bool:
 
 
 def check_source(name: str, settings: Settings) -> bool:
-    return any(
-        name.casefold()
-        in {
-            arg.removeprefix("./").casefold() for arg in [*check["argv"], *check.get("preview", [])]
-        }
-        for check in settings["checks"]
-    )
+    for check in settings["checks"]:
+        verifier_files = list(check["argv"])
+        preview = check.get("preview", [])
+        if preview[:1] != ["cat"]:
+            verifier_files.extend(preview)
+        if any(name.casefold() == arg.removeprefix("./").casefold() for arg in verifier_files):
+            return True
+    return False
 
 
 def observed(result: ProbeResult) -> str:
