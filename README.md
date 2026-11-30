@@ -94,6 +94,7 @@ python examples/report/run_demo.py
 | 项目 | 验收内容 |
 | --- | --- |
 | [BeaverLoop 自身](examples/self_host/config.py) | 在旧版本上复现换事件时遗漏历史回归、运行错误排在巡检后，逐轮改进控制器 |
+| [humanize 历史修复对照](examples/humanize/README.md) | 同一数字格式化函数的两次真实修复，公开三次完整回放及可独立复验的改动 |
 | [Mistune 开源复刻](examples/mistune/config.py) | 修复显式空参数被管道内容替换，优化普通 Markdown 的制表符处理；按固定输入重复采样 |
 | [JMESPath](https://github.com/jmespath/jmespath.py/tree/2812594e69d43098ef60f81f4efc404c071b0418) | 在该提交以结构模式启动，已有词法分析单测实际执行了目标函数的 54 行；候选改动将该函数的分支决策从 22 个降到 17 个，改前改后各通过 991 项原项目测试 |
 | [报表双路径](examples/report/config.json) | 正常路径保持安静，重复导出触发第二轮，第一轮结果持续通过 |

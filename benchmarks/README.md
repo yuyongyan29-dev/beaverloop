@@ -34,7 +34,9 @@ python3 -m benchmarks.compare --model "$BENCH_MODEL" --budget 4 --output "$BENCH
   --config "$BENCH_DIR/mistune-config.json" --signals benchmarks/mistune-signals.json
 ```
 
-其他项目传入本地 Git 仓库、完整提交号、引擎支持的检查配置和信号文件。信号文件是 JSON 数组，程序自动加入首轮 `startup`。`null` 表示无新信号的一个时隙，其余条目填写唯一 `id`、`kind` 和 `message`。信号只在对应时隙到达，各组均无法提前读取后续信号。当前回放固定版本上的任务及事件，未模拟实验期间另行提交外部代码。
+**同一函数的两次上游修复。** humanize 的负带分数符号与整数进位分别由启动和后续独立事件触发。三次固定预算的四组回放、源码补丁和上游测试复核见 [humanize 复现说明](../examples/humanize/README.md)。
+
+其他项目传入本地 Git 仓库、完整提交号、引擎支持的检查配置和信号文件。信号文件是 JSON 数组，程序自动加入首轮 `startup`。`null` 表示无新信号的一个时隙，其余条目填写唯一 `id`、`kind` 和 `message`。信号正文只在对应时隙到达。引擎会提示同一编辑范围里的其他检查名。若要检验尚未告知的问题，使用中性编号，并核对首轮提示没有透露后续输入、答案或修复方向。当前回放固定版本上的任务及事件，未模拟实验期间另行提交外部代码。
 
 ## 每组怎样运行
 

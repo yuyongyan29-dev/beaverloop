@@ -1,0 +1,5 @@
+[
+  null,
+  {"id": "rounded-output", "kind": "rounding", "message": "Numbers that round to a whole should display as integers, including zero."},
+  null
+]
