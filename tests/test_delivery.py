@@ -92,8 +92,8 @@ class DeliveryTests(unittest.TestCase):
             for _ in range(2):
                 poll_github(self.engine, "upstream/demo")
         self.assertFalse(any(len(call.args) != 1 for call in api.call_args_list))
-        kinds = sorted(event["kind"] for event in self.engine.events(self.engine.load()))
-        self.assertEqual(kinds, ["github.ci", "github.issue", "startup"])
+        kinds = [event["kind"] for event in self.engine.events(self.engine.load())]
+        self.assertEqual(kinds, ["github.issue", "github.ci", "startup"])
 
     def test_export_is_independent_and_reproducible_with_one_commit_per_review(self):
         self.add_round("a")

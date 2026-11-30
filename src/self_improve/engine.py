@@ -465,6 +465,7 @@ class Engine:
             "regression": 0,
             "feedback": 0,
             "github.issue": 0,
+            "github.ci": 0,
             "performance": 1,
             "data.retry": 1,
         }
