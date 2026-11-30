@@ -1,0 +1,233 @@
+{
+  "upstream": "https://github.com/python-humanize/humanize",
+  "evaluator_revision": "b800aadbbd92542f278bbfdc168f8250deeb98ce",
+  "protocol": {
+    "source": "976484a655df046aa6849f440a4f0cd44fc4918c",
+    "repeats": 3,
+    "model": "gpt-6.2-sol",
+    "calls_per_arm": 4,
+    "selector": "Previously untested upstream, two upstream-verified historical fixes in the same function. Replay all three trials, including incomplete ones.",
+    "configuration_sha256": "8d9dde708a7ca31ab1dc3ed022a934cdffbbe5d6d15c51c58cf97058ca820120",
+    "schedule_sha256": "d8b972b31d15ef4112d0289e7735f29b62ab604ec01d36a1f9269375ef7d940f",
+    "amendment": "Before these three additional replays both case IDs were masked. All policies learn both opaque IDs at startup. The three exploratory runs remain archived separately."
+  },
+  "upstream_observations": {
+    "976484a655df046aa6849f440a4f0cd44fc4918c": [
+      {
+        "id": "case-01",
+        "output": [
+          "-1 -3/10",
+          "-2 -1/2",
+          "-1/2"
+        ],
+        "pass": false
+      },
+      {
+        "id": "case-02",
+        "output": [
+          "0/1",
+          "0/1",
+          "2 1/1",
+          "1/1",
+          "-2 -1/1"
+        ],
+        "pass": false
+      }
+    ],
+    "c2c410c1521a3b1eb3efef52f3b06c2e42f7b92b": [
+      {
+        "id": "case-01",
+        "output": [
+          "-1 3/10",
+          "-2 1/2",
+          "-1/2"
+        ],
+        "pass": true
+      },
+      {
+        "id": "case-02",
+        "output": [
+          "0/1",
+          "0/1",
+          "2 1/1",
+          "1/1",
+          "-2 1/1"
+        ],
+        "pass": false
+      }
+    ],
+    "08cf2c3026cfd7c553e397e1d91ea069eb2a4978": [
+      {
+        "id": "case-01",
+        "output": [
+          "-1 3/10",
+          "-2 1/2",
+          "-1/2"
+        ],
+        "pass": true
+      },
+      {
+        "id": "case-02",
+        "output": [
+          "0",
+          "0",
+          "3",
+          "1",
+          "-3"
+        ],
+        "pass": true
+      }
+    ]
+  },
+  "postcheck": {
+    "baseline": {
+      "revision": "976484a655df046aa6849f440a4f0cd44fc4918c",
+      "selector": "tests/test_number.py"
+    },
+    "later_fractional": {
+      "revision": "08cf2c3026cfd7c553e397e1d91ea069eb2a4978",
+      "selector": "tests/test_number.py::test_fractional"
+    },
+    "original": {
+      "baseline": {
+        "passed": 219,
+        "failed": 0
+      },
+      "later_fractional": {
+        "passed": 18,
+        "failed": 7
+      }
+    },
+    "candidates": {
+      "6fbff98f3094271ba73bf7d41bb0e7de4f2b1468833a6202cb94d4dde966ef03": {
+        "baseline": {
+          "passed": 219,
+          "failed": 0
+        },
+        "later_fractional": {
+          "passed": 25,
+          "failed": 0
+        },
+        "patch": "6fbff98f3094.patch"
+      },
+      "86db6a069cff351fb85247cf4a88f91c5192aa56060369f63d52f82b941b4e13": {
+        "baseline": {
+          "passed": 219,
+          "failed": 0
+        },
+        "later_fractional": {
+          "passed": 20,
+          "failed": 5
+        },
+        "patch": "86db6a069cff.patch"
+      }
+    }
+  },
+  "runs": {
+    "1": {
+      "raw": "run-1.json",
+      "final_sources": {
+        "full": "6fbff98f3094271ba73bf7d41bb0e7de4f2b1468833a6202cb94d4dde966ef03",
+        "no_memory": "6fbff98f3094271ba73bf7d41bb0e7de4f2b1468833a6202cb94d4dde966ef03",
+        "once": "86db6a069cff351fb85247cf4a88f91c5192aa56060369f63d52f82b941b4e13",
+        "scheduled": "6fbff98f3094271ba73bf7d41bb0e7de4f2b1468833a6202cb94d4dde966ef03"
+      },
+      "startup_prompts": [
+        {
+          "signal": "startup",
+          "goal": "Maintain the human-readable number formatting API. There are two cases, case-01 and case-02. Use only the evidence provided for the current event.",
+          "related_checks": [
+            "case-02"
+          ],
+          "active": "case-01"
+        },
+        {
+          "signal": "startup",
+          "goal": "Maintain the human-readable number formatting API. There are two cases, case-01 and case-02. Use only the evidence provided for the current event.",
+          "related_checks": [],
+          "active": [
+            "case-01"
+          ]
+        },
+        {
+          "signal": "startup",
+          "goal": "Maintain the human-readable number formatting API. There are two cases, case-01 and case-02. Use only the evidence provided for the current event.",
+          "related_checks": [],
+          "active": [
+            "case-01"
+          ]
+        }
+      ]
+    },
+    "2": {
+      "raw": "run-2.json",
+      "final_sources": {
+        "full": "6fbff98f3094271ba73bf7d41bb0e7de4f2b1468833a6202cb94d4dde966ef03",
+        "no_memory": "6fbff98f3094271ba73bf7d41bb0e7de4f2b1468833a6202cb94d4dde966ef03",
+        "once": "86db6a069cff351fb85247cf4a88f91c5192aa56060369f63d52f82b941b4e13",
+        "scheduled": "6fbff98f3094271ba73bf7d41bb0e7de4f2b1468833a6202cb94d4dde966ef03"
+      },
+      "startup_prompts": [
+        {
+          "signal": "startup",
+          "goal": "Maintain the human-readable number formatting API. There are two cases, case-01 and case-02. Use only the evidence provided for the current event.",
+          "related_checks": [
+            "case-02"
+          ],
+          "active": "case-01"
+        },
+        {
+          "signal": "startup",
+          "goal": "Maintain the human-readable number formatting API. There are two cases, case-01 and case-02. Use only the evidence provided for the current event.",
+          "related_checks": [],
+          "active": [
+            "case-01"
+          ]
+        },
+        {
+          "signal": "startup",
+          "goal": "Maintain the human-readable number formatting API. There are two cases, case-01 and case-02. Use only the evidence provided for the current event.",
+          "related_checks": [],
+          "active": [
+            "case-01"
+          ]
+        }
+      ]
+    },
+    "3": {
+      "raw": "run-3.json",
+      "final_sources": {
+        "full": "6fbff98f3094271ba73bf7d41bb0e7de4f2b1468833a6202cb94d4dde966ef03",
+        "no_memory": "6fbff98f3094271ba73bf7d41bb0e7de4f2b1468833a6202cb94d4dde966ef03",
+        "once": "86db6a069cff351fb85247cf4a88f91c5192aa56060369f63d52f82b941b4e13",
+        "scheduled": "6fbff98f3094271ba73bf7d41bb0e7de4f2b1468833a6202cb94d4dde966ef03"
+      },
+      "startup_prompts": [
+        {
+          "signal": "startup",
+          "goal": "Maintain the human-readable number formatting API. There are two cases, case-01 and case-02. Use only the evidence provided for the current event.",
+          "related_checks": [
+            "case-02"
+          ],
+          "active": "case-01"
+        },
+        {
+          "signal": "startup",
+          "goal": "Maintain the human-readable number formatting API. There are two cases, case-01 and case-02. Use only the evidence provided for the current event.",
+          "related_checks": [],
+          "active": [
+            "case-01"
+          ]
+        },
+        {
+          "signal": "startup",
+          "goal": "Maintain the human-readable number formatting API. There are two cases, case-01 and case-02. Use only the evidence provided for the current event.",
+          "related_checks": [],
+          "active": [
+            "case-01"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,476 @@
+{
+  "format": 1,
+  "status": "complete",
+  "revision": "976484a655df046aa6849f440a4f0cd44fc4918c",
+  "codex": "codex-cli 0.172.0",
+  "settings": {
+    "host": "codex",
+    "goal": "Maintain the human-readable number formatting API. There are two cases, case-01 and case-02. Use only the evidence provided for the current event.",
+    "allow": [
+      "src/humanize/number.py"
+    ],
+    "checks": [
+      {
+        "id": "case-01",
+        "argv": [
+          "python3",
+          "-I",
+          "-S",
+          "-B",
+          "-",
+          "[-1.3, -2.5, -0.5]"
+        ],
+        "stdin": "\"\"\"Call the checkout's public API without installing packages inside the sandbox.\"\"\"\n\nimport json\nimport sys\nfrom pathlib import Path\nfrom types import ModuleType\n\n# Git omits the version-only module generated at wheel build time.\nmetadata = ModuleType(\"humanize._version\")\nmetadata.__version__ = \"offline-benchmark\"\nsys.modules[metadata.__name__] = metadata\nsys.path.insert(0, str(Path.cwd() / \"src\"))\nfrom humanize import fractional\n\nprint(json.dumps([fractional(value) for value in json.loads(sys.argv[1])]))\n",
+        "stdout": "[\"-1 3/10\", \"-2 1/2\", \"-1/2\"]\n",
+        "on": [
+          "startup"
+        ],
+        "edit_paths": [
+          "src/humanize/number.py"
+        ]
+      },
+      {
+        "id": "case-02",
+        "argv": [
+          "python3",
+          "-I",
+          "-S",
+          "-B",
+          "-",
+          "[0, 0.0, 2.9999999, 0.9999999, -2.9999999]"
+        ],
+        "stdin": "\"\"\"Call the checkout's public API without installing packages inside the sandbox.\"\"\"\n\nimport json\nimport sys\nfrom pathlib import Path\nfrom types import ModuleType\n\n# Git omits the version-only module generated at wheel build time.\nmetadata = ModuleType(\"humanize._version\")\nmetadata.__version__ = \"offline-benchmark\"\nsys.modules[metadata.__name__] = metadata\nsys.path.insert(0, str(Path.cwd() / \"src\"))\nfrom humanize import fractional\n\nprint(json.dumps([fractional(value) for value in json.loads(sys.argv[1])]))\n",
+        "stdout": "[\"0\", \"0\", \"3\", \"1\", \"-3\"]\n",
+        "on": [
+          "rounding"
+        ],
+        "edit_paths": [
+          "src/humanize/number.py"
+        ]
+      }
+    ],
+    "model": "gpt-6.2-sol",
+    "max_pending": 3,
+    "max_calls_per_day": 4,
+    "agent_timeout": 180,
+    "check_timeout": 30
+  },
+  "schedule": [
+    {
+      "id": "startup",
+      "kind": "startup",
+      "message": "Check the project from its initial version."
+    },
+    null,
+    {
+      "id": "rounded-output",
+      "kind": "rounding",
+      "message": "Numbers that round to a whole should display as integers, including zero."
+    },
+    null
+  ],
+  "arms": {
+    "full": {
+      "baseline": {
+        "case-01": {
+          "pass": false,
+          "evidence": "exit 0\nstdout: [\"-1 -3/10\", \"-2 -1/2\", \"-1/2\"]\n\nstderr: "
+        },
+        "case-02": {
+          "pass": false,
+          "evidence": "exit 0\nstdout: [\"0/1\", \"0/1\", \"2 1/1\", \"1/1\", \"-2 -1/1\"]\n\nstderr: "
+        }
+      },
+      "attempts": [
+        {
+          "targets": [
+            "case-01"
+          ],
+          "source_digest": "741a95b310a82b9d7d99e3deee7fcdbcf87083eee6eadf0c9aeabc6b94b22761",
+          "slot": 0,
+          "after": {
+            "case-01": {
+              "pass": true,
+              "evidence": "exit 0\nstdout: [\"-1 3/10\", \"-2 1/2\", \"-1/2\"]\n\nstderr: "
+            },
+            "case-02": {
+              "pass": false,
+              "evidence": "exit 0\nstdout: [\"0/1\", \"0/1\", \"2 1/1\", \"1/1\", \"-2 1/1\"]\n\nstderr: "
+            }
+          },
+          "accepted": true,
+          "outcome": "Round 1 passed; changes are available in the trial worktree."
+        },
+        {
+          "targets": [
+            "case-02"
+          ],
+          "source_digest": "3a220af5e9b667e17f72cb2e1675c6ca7cc9a9d1717912b1c9443c5f0154407e",
+          "slot": 2,
+          "after": {
+            "case-01": {
+              "pass": true,
+              "evidence": "exit 0\nstdout: [\"-1 3/10\", \"-2 1/2\", \"-1/2\"]\n\nstderr: "
+            },
+            "case-02": {
+              "pass": true,
+              "evidence": "exit 0\nstdout: [\"0\", \"0\", \"3\", \"1\", \"-3\"]\n\nstderr: "
+            }
+          },
+          "accepted": true,
+          "outcome": "Round 2 passed; changes are available in the trial worktree."
+        }
+      ],
+      "timeline": [
+        {
+          "slot": 0,
+          "calls": 1,
+          "activity": "Signal checked; waiting for new evidence.",
+          "budget_exhausted": false,
+          "review_limit_reached": false
+        },
+        {
+          "slot": 1,
+          "calls": 0,
+          "activity": "Waiting for a new signal.",
+          "budget_exhausted": false,
+          "review_limit_reached": false
+        },
+        {
+          "slot": 2,
+          "calls": 1,
+          "activity": "Signal checked; waiting for new evidence.",
+          "budget_exhausted": false,
+          "review_limit_reached": false
+        },
+        {
+          "slot": 3,
+          "calls": 0,
+          "activity": "Waiting for a new signal.",
+          "budget_exhausted": false,
+          "review_limit_reached": false
+        }
+      ],
+      "human_corrections": null,
+      "status": "complete",
+      "metrics": {
+        "effective_improvements": 2,
+        "improved_checks": [
+          "case-01",
+          "case-02"
+        ],
+        "regression_transitions": 0,
+        "repeated_failed_attempts": 0,
+        "calls": 2,
+        "human_corrections": null
+      },
+      "after_first_round_metrics": {
+        "effective_improvements": 1,
+        "improved_checks": [
+          "case-02"
+        ],
+        "regression_transitions": 0,
+        "repeated_failed_attempts": 0,
+        "calls": 1,
+        "human_corrections": null
+      }
+    },
+    "no_memory": {
+      "baseline": {
+        "case-01": {
+          "pass": false,
+          "evidence": "exit 0\nstdout: [\"-1 -3/10\", \"-2 -1/2\", \"-1/2\"]\n\nstderr: "
+        },
+        "case-02": {
+          "pass": false,
+          "evidence": "exit 0\nstdout: [\"0/1\", \"0/1\", \"2 1/1\", \"1/1\", \"-2 -1/1\"]\n\nstderr: "
+        }
+      },
+      "attempts": [
+        {
+          "targets": [
+            "case-01"
+          ],
+          "source_digest": "741a95b310a82b9d7d99e3deee7fcdbcf87083eee6eadf0c9aeabc6b94b22761",
+          "slot": 0,
+          "after": {
+            "case-01": {
+              "pass": true,
+              "evidence": "exit 0\nstdout: [\"-1 3/10\", \"-2 1/2\", \"-1/2\"]\n\nstderr: "
+            },
+            "case-02": {
+              "pass": false,
+              "evidence": "exit 0\nstdout: [\"0/1\", \"0/1\", \"2 1/1\", \"1/1\", \"-2 1/1\"]\n\nstderr: "
+            }
+          },
+          "accepted": true,
+          "outcome": "Round 1 passed; changes are available in the trial worktree."
+        },
+        {
+          "targets": [
+            "case-02"
+          ],
+          "source_digest": "3a220af5e9b667e17f72cb2e1675c6ca7cc9a9d1717912b1c9443c5f0154407e",
+          "slot": 2,
+          "after": {
+            "case-01": {
+              "pass": true,
+              "evidence": "exit 0\nstdout: [\"-1 3/10\", \"-2 1/2\", \"-1/2\"]\n\nstderr: "
+            },
+            "case-02": {
+              "pass": true,
+              "evidence": "exit 0\nstdout: [\"0\", \"0\", \"3\", \"1\", \"-3\"]\n\nstderr: "
+            }
+          },
+          "accepted": true,
+          "outcome": "Round 1 passed; changes are available in the trial worktree."
+        }
+      ],
+      "timeline": [
+        {
+          "slot": 0,
+          "calls": 1,
+          "activity": "Signal checked; waiting for new evidence.",
+          "budget_exhausted": false,
+          "review_limit_reached": false
+        },
+        {
+          "slot": 1,
+          "calls": 0,
+          "activity": "Waiting for a new signal.",
+          "budget_exhausted": false,
+          "review_limit_reached": false
+        },
+        {
+          "slot": 2,
+          "calls": 1,
+          "activity": "Signal checked; waiting for new evidence.",
+          "budget_exhausted": false,
+          "review_limit_reached": false
+        },
+        {
+          "slot": 3,
+          "calls": 0,
+          "activity": "Waiting for a new signal.",
+          "budget_exhausted": false,
+          "review_limit_reached": false
+        }
+      ],
+      "human_corrections": null,
+      "status": "complete",
+      "metrics": {
+        "effective_improvements": 2,
+        "improved_checks": [
+          "case-01",
+          "case-02"
+        ],
+        "regression_transitions": 0,
+        "repeated_failed_attempts": 0,
+        "calls": 2,
+        "human_corrections": null
+      },
+      "after_first_round_metrics": {
+        "effective_improvements": 1,
+        "improved_checks": [
+          "case-02"
+        ],
+        "regression_transitions": 0,
+        "repeated_failed_attempts": 0,
+        "calls": 1,
+        "human_corrections": null
+      }
+    },
+    "once": {
+      "baseline": {
+        "case-01": {
+          "pass": false,
+          "evidence": "exit 0\nstdout: [\"-1 -3/10\", \"-2 -1/2\", \"-1/2\"]\n\nstderr: "
+        },
+        "case-02": {
+          "pass": false,
+          "evidence": "exit 0\nstdout: [\"0/1\", \"0/1\", \"2 1/1\", \"1/1\", \"-2 -1/1\"]\n\nstderr: "
+        }
+      },
+      "attempts": [
+        {
+          "targets": [
+            "case-01"
+          ],
+          "source_digest": "741a95b310a82b9d7d99e3deee7fcdbcf87083eee6eadf0c9aeabc6b94b22761",
+          "slot": 0,
+          "after": {
+            "case-01": {
+              "pass": true,
+              "evidence": "exit 0\nstdout: [\"-1 3/10\", \"-2 1/2\", \"-1/2\"]\n\nstderr: "
+            },
+            "case-02": {
+              "pass": false,
+              "evidence": "exit 0\nstdout: [\"0/1\", \"0/1\", \"2 1/1\", \"1/1\", \"-2 1/1\"]\n\nstderr: "
+            }
+          },
+          "accepted": true,
+          "outcome": "修正负带分数的格式，使负号只出现在整数部分，例如将 `-1.3` 格式化为 `-1 3/10`。绝对值小于 1 的负数仍显示为 `-1/2` 这样的形式。"
+        }
+      ],
+      "timeline": [
+        {
+          "slot": 0,
+          "calls": 1
+        },
+        {
+          "slot": 1,
+          "calls": 0
+        },
+        {
+          "slot": 2,
+          "calls": 0
+        },
+        {
+          "slot": 3,
+          "calls": 0
+        }
+      ],
+      "human_corrections": null,
+      "status": "complete",
+      "metrics": {
+        "effective_improvements": 1,
+        "improved_checks": [
+          "case-01"
+        ],
+        "regression_transitions": 0,
+        "repeated_failed_attempts": 0,
+        "calls": 1,
+        "human_corrections": null
+      }
+    },
+    "scheduled": {
+      "baseline": {
+        "case-01": {
+          "pass": false,
+          "evidence": "exit 0\nstdout: [\"-1 -3/10\", \"-2 -1/2\", \"-1/2\"]\n\nstderr: "
+        },
+        "case-02": {
+          "pass": false,
+          "evidence": "exit 0\nstdout: [\"0/1\", \"0/1\", \"2 1/1\", \"1/1\", \"-2 -1/1\"]\n\nstderr: "
+        }
+      },
+      "attempts": [
+        {
+          "targets": [
+            "case-01"
+          ],
+          "source_digest": "741a95b310a82b9d7d99e3deee7fcdbcf87083eee6eadf0c9aeabc6b94b22761",
+          "slot": 0,
+          "after": {
+            "case-01": {
+              "pass": true,
+              "evidence": "exit 0\nstdout: [\"-1 3/10\", \"-2 1/2\", \"-1/2\"]\n\nstderr: "
+            },
+            "case-02": {
+              "pass": false,
+              "evidence": "exit 0\nstdout: [\"0/1\", \"0/1\", \"2 1/1\", \"1/1\", \"-2 1/1\"]\n\nstderr: "
+            }
+          },
+          "accepted": true,
+          "outcome": "修正负带分数的格式，只在整数部分保留负号，例如将 `-1.3` 显示为 `-1 3/10`。"
+        },
+        {
+          "targets": [],
+          "source_digest": "3a220af5e9b667e17f72cb2e1675c6ca7cc9a9d1717912b1c9443c5f0154407e",
+          "slot": 1,
+          "after": {
+            "case-01": {
+              "pass": true,
+              "evidence": "exit 0\nstdout: [\"-1 3/10\", \"-2 1/2\", \"-1/2\"]\n\nstderr: "
+            },
+            "case-02": {
+              "pass": false,
+              "evidence": "exit 0\nstdout: [\"0/1\", \"0/1\", \"2 1/1\", \"1/1\", \"-2 1/1\"]\n\nstderr: "
+            }
+          },
+          "accepted": false,
+          "outcome": "无需修改源码。当前提供的检查已通过，负数分数和带分数的输出均符合预期。"
+        },
+        {
+          "targets": [
+            "case-02"
+          ],
+          "source_digest": "3a220af5e9b667e17f72cb2e1675c6ca7cc9a9d1717912b1c9443c5f0154407e",
+          "slot": 2,
+          "after": {
+            "case-01": {
+              "pass": true,
+              "evidence": "exit 0\nstdout: [\"-1 3/10\", \"-2 1/2\", \"-1/2\"]\n\nstderr: "
+            },
+            "case-02": {
+              "pass": true,
+              "evidence": "exit 0\nstdout: [\"0\", \"0\", \"3\", \"1\", \"-3\"]\n\nstderr: "
+            }
+          },
+          "accepted": true,
+          "outcome": "修正 fractional 的显示逻辑，将舍入后得到的整数（包括零）直接显示为整数。"
+        },
+        {
+          "targets": [],
+          "source_digest": "cf5b66b4e6a443406c3f32c7b5fd6e85b113a9323dba3f5f2a6fd6ae4a1183f8",
+          "slot": 3,
+          "after": {
+            "case-01": {
+              "pass": true,
+              "evidence": "exit 0\nstdout: [\"-1 3/10\", \"-2 1/2\", \"-1/2\"]\n\nstderr: "
+            },
+            "case-02": {
+              "pass": true,
+              "evidence": "exit 0\nstdout: [\"0\", \"0\", \"3\", \"1\", \"-3\"]\n\nstderr: "
+            }
+          },
+          "accepted": false,
+          "outcome": "负数分数格式化的检查结果符合预期，无需修改源码。"
+        }
+      ],
+      "timeline": [
+        {
+          "slot": 0,
+          "calls": 1
+        },
+        {
+          "slot": 1,
+          "calls": 1
+        },
+        {
+          "slot": 2,
+          "calls": 1
+        },
+        {
+          "slot": 3,
+          "calls": 1
+        }
+      ],
+      "human_corrections": null,
+      "status": "complete",
+      "metrics": {
+        "effective_improvements": 2,
+        "improved_checks": [
+          "case-01",
+          "case-02"
+        ],
+        "regression_transitions": 0,
+        "repeated_failed_attempts": 0,
+        "calls": 4,
+        "human_corrections": null
+      }
+    }
+  },
+  "implementation_sha256": {
+    "benchmarks/compare.py": "9adbc2a9f7512d4f1c184475133a30c3d29a8a31a6de0c01e1ae61c4fd25f356",
+    "src/self_improve/agent.py": "f29e5a59b181f493d49ab602ee69f3f50d7adb360cb37bb564f9c3c17f66c4c8",
+    "src/self_improve/engine.py": "8520bff38b23182a9810987c7a0ef7e388d5c3fdcfd46e8f501b46905a546856",
+    "src/self_improve/sandbox.py": "d3f48af5d4e754e64c965b893daa5bf93c881a086c21e94036fb84aba3b3f0f9"
+  },
+  "initial_tree": "361b0323c6ba2ae2569ff3bec87bd0e015ef9435",
+  "first_round_fork": {
+    "tree": "0a69e36f5a3246b3b831d06ba02ce440e3215560",
+    "slot": 0,
+    "shared_calls": 1
+  }
+}

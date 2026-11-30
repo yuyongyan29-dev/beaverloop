@@ -1,0 +1,21 @@
+--- a/src/humanize/number.py
++++ b/src/humanize/number.py
+@@ -359,15 +359,13 @@
+     frac = Fraction(number - whole_number).limit_denominator(1000)
+     numerator = frac.numerator
+     denominator = frac.denominator
+-    if whole_number and not numerator and denominator == 1:
+-        # this means that an integer was passed in
+-        # (or variants of that integer like 1.0000)
+-        return f"{whole_number:.0f}"
++    if denominator == 1:
++        return str(whole_number + numerator)
+
+     if not whole_number:
+         return f"{numerator:.0f}/{denominator:.0f}"
+
+-    return f"{whole_number:.0f} {numerator:.0f}/{denominator:.0f}"
++    return f"{whole_number:.0f} {abs(numerator):.0f}/{denominator:.0f}"
+
+
+ def scientific(value: NumberOrString, precision: int = 2) -> str:
