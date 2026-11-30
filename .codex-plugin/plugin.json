@@ -3,6 +3,7 @@
   "version": "0.1.2",
   "description": "Run an evidence-driven local improvement loop in a separate Git worktree.",
   "license": "MIT",
+  "hooks": "./hooks/hooks.json",
   "skills": "./skills/",
   "interface": {
     "displayName": "BeaverLoop",
