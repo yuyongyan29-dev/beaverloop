@@ -51,7 +51,9 @@ def _measure(
     for _ in range(samples):
         started = time.monotonic_ns()
         result = run_probe(root, ("/usr/bin/time", "-l", *argv), stdin, timeout)
-        samples_rss = re.findall(r"^\s*(\d+)\s+maximum resident set size\s*$", result.stderr, re.M)
+        samples_rss = re.findall(
+            r"^\s*(\d+)\s+maximum resident set size\s*$", result.stderr, re.MULTILINE
+        )
         if not samples_rss:
             raise SandboxError("macOS did not return the native process peak resident memory.")
         peaks.append(int(samples_rss[-1]))

@@ -52,6 +52,17 @@ class IterationContracts(unittest.TestCase):
         self.assertTrue(self.engine.status()["inspection_only"])
         self.assertEqual(self.engine.status()["agent_calls_today"], 0)
 
+    def test_limit_updates_preserve_spent_calls_and_frozen_scope(self):
+        self.engine.initialize(self.repo, None, "HEAD")
+        original = self.engine.load()
+        self.engine.configure("Review exports", 4, 2)
+        updated = self.engine.load()
+        self.assertEqual(updated["settings"]["goal"], "Review exports")
+        self.assertEqual(updated["settings"]["max_calls_per_day"], 4)
+        self.assertEqual(updated["settings"]["max_pending"], 2)
+        self.assertEqual(updated["calls_today"], original["calls_today"])
+        self.assertEqual(updated["contract_sha256"], original["contract_sha256"])
+
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS sandbox")
     def test_review_preview_and_related_entry(self):
         main = {

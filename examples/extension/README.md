@@ -6,7 +6,7 @@
 python3 -m self_improve.extension
 ```
 
-从已经提交样板文件的 BeaverLoop 仓库根目录执行以下命令，可独立核验试跑工作区中的弹窗。已有试跑可直接执行第二条。退出状态为 0 表示浏览器在该扩展地址的正文中读到了指定文字。临时浏览器关闭后，该地址即失效。
+从已经提交样板文件的 BeaverLoop 仓库根目录执行以下命令，可独立核验试跑工作区中的弹窗。配置中的 `extension-popup` 会在循环内核验真实文字，使用 `beaverloop --state ~/trial-extension run` 可执行。已有试跑也可直接运行下面的单独核验。退出状态为 0 表示浏览器在该扩展地址的正文中读到了指定文字。临时浏览器关闭后，该地址即失效。
 
 ```bash
 beaverloop --state ~/trial-extension init . --config examples/extension/config.json

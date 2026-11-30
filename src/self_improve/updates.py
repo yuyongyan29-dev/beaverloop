@@ -59,6 +59,8 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     new["follow_head"] = old.get("follow_head", True)
     new["feedback"] = list(old["feedback"])
     new_settings, old_settings = new["settings"], old["settings"]
+    if not old.get("inspection_only"):
+        new_settings["goal"] = old_settings["goal"]
     new_settings["host"] = old_settings.get("host", "codex")
     new_settings["model"] = old_settings["model"]
     new_settings["max_pending"] = old_settings["max_pending"]

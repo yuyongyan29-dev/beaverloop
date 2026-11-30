@@ -794,6 +794,25 @@ class Engine:
         target.write_text(rows[number - 1]["preview_html"], encoding="utf-8")
         return target
 
+    def configure(self, goal: str | None, daily: int | None, pending: int | None) -> None:
+        if goal is None and daily is None and pending is None:
+            raise LoopError("Specify the trial goal, daily call limit or pending round limit.")
+        if goal is not None and not goal.strip():
+            raise LoopError("Give a nonempty trial goal.")
+        if daily is not None and not 1 <= daily <= 100:
+            raise LoopError("The daily call limit must be between 1 and 100.")
+        if pending is not None and not 1 <= pending <= 20:
+            raise LoopError("The pending round limit must be between 1 and 20.")
+        with self.controller():
+            state = self.load()
+            if goal is not None:
+                state["settings"]["goal"] = goal
+            if daily is not None:
+                state["settings"]["max_calls_per_day"] = daily
+            if pending is not None:
+                state["settings"]["max_pending"] = pending
+            self.activity(state, "Trial goal and limits updated.")
+
     def resume(self) -> None:
         with self.controller():
             state = self.load()

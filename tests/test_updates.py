@@ -110,6 +110,10 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(git(self.engine.worktree, "rev-parse", "HEAD").strip(), self.base)
         self.assertEqual((self.engine.worktree / "value").read_text(), "fixed")
         self.assertTrue((next_trial.inbox / "entered.json").is_file())
+        self.assertTrue(self.engine.signal("late", "feedback", "Arrived during handoff"))
+        self.assertTrue((next_trial.inbox / "late.json").is_file())
+        self.assertFalse(self.engine.signal("late", "feedback", "Replay"))
+
         self.assertEqual(observe_revision(self.engine).directory, next_trial.directory)
         self.assertIsNone(observe_revision(next_trial))
         self.assertEqual(self.probes, ["fixed"])

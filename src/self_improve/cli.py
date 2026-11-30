@@ -49,6 +49,10 @@ def parser() -> argparse.ArgumentParser:
     send.add_argument("id")
     send.add_argument("kind")
     send.add_argument("message")
+    configure = commands.add_parser("configure", help="Adjust the current goal and usage limits.")
+    configure.add_argument("--goal")
+    configure.add_argument("--daily-calls", type=int)
+    configure.add_argument("--max-pending", type=int)
     refresh = commands.add_parser(
         "refresh", help="Create a successor trial at another committed revision."
     )
@@ -171,6 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command in {
             "status",
+            "configure",
             "start",
             "stop",
             "run",
@@ -179,7 +184,10 @@ def main(argv: list[str] | None = None) -> int:
         } and engine.load().get("successor"):
             engine = active_trial(engine)
             stop = engine.directory / "stop.requested"
-        if args.command == "refresh":
+        if args.command == "configure":
+            engine.configure(args.goal, args.daily_calls, args.max_pending)
+            print(engine.load()["activity"])
+        elif args.command == "refresh":
             print(refresh_trial(engine, args.destination, args.revision).directory)
         elif args.command == "init":
             engine.initialize(args.repo, args.config, args.revision)
