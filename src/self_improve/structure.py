@@ -50,6 +50,23 @@ def shape(source: str, target: str, original: set[str]) -> str:
     return hashlib.sha256(ast.dump(tree).encode()).hexdigest()
 
 
+def select_structural_change(
+    root: Path, checks: list[Any], allow: list[str] | None = None
+) -> tuple[dict[str, Any] | None, str]:
+    from .import_cycle import select_import_cycle
+
+    note = ""
+    try:
+        cycle = select_import_cycle(root, checks, allow)
+    except (LoopError, OSError, ValueError, RecursionError) as error:
+        cycle = None
+        note = f" Module import scan: {error}"
+    if cycle is not None:
+        return cycle
+    contract, reason = select_structure(root, checks)
+    return contract, reason + note
+
+
 def select_structure(root: Path, checks: list[Any]) -> tuple[dict[str, Any] | None, str]:
     observations = []
     by_file: dict[str, list[str]] = {}
@@ -112,7 +129,7 @@ def select_structure(root: Path, checks: list[Any]) -> tuple[dict[str, Any] | No
         )
     return (
         None,
-        "No complex Python function with a passing, observed offline test was selected within the scan budget.",
+        "No import cycle or complex function with a passing, observed offline behavior check was selected within the scan budget.",
     )
 
 

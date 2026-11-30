@@ -7,18 +7,21 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .project import LoopError, content_at, safe_path
+from .import_cycle import ImportRoute, check_import_edit, validate_cycle, verify_cycle
+from .project import Change, LoopError, content_at, safe_path
 from .sandbox import ProbeResult, SandboxError
+from .structure import validate_structure, verify_structure
 
 
 def platform_contract(raw: object) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise LoopError("Expected a platform check definition.")
     kind = raw.get("kind")
-    if kind == "python-structure":
-        from .structure import validate_structure
-
-        return validate_structure(raw)
+    validator = {"python-structure": validate_structure, "python-import-cycle": validate_cycle}.get(
+        str(kind)
+    )
+    if validator:
+        return validator(raw)
     fields = {
         "extension-popup": {"directory", "expect"},
         "wechat-template": {"file", "id", "expect", "data"},
@@ -40,10 +43,11 @@ def platform_contract(raw: object) -> dict[str, Any]:
 
 def check_platform(root: Path, spec: dict[str, Any], timeout: int) -> ProbeResult:
     try:
-        if spec["kind"] == "python-structure":
-            from .structure import verify_structure
-
-            return verify_structure(root, spec, timeout)
+        verifier = {"python-structure": verify_structure, "python-import-cycle": verify_cycle}.get(
+            spec["kind"]
+        )
+        if verifier:
+            return verifier(root, spec, timeout)
         if spec["kind"] == "extension-popup":
             from .extension import _copy_popup, _read_popup, testing_browser
 
@@ -78,3 +82,12 @@ def check_platform(root: Path, spec: dict[str, Any], timeout: int) -> ProbeResul
         )
     except (OSError, LoopError, SandboxError, ValueError) as error:
         return ProbeResult(77, "", str(error)[:600])
+
+
+def validate_platform_edit(spec: dict[str, Any], changes: list[Change]) -> None:
+    if spec.get("kind") != "python-import-cycle":
+        return
+    route = ImportRoute(**spec["route"])
+    if len(changes) != 1 or changes[0]["path"] != route.file:
+        raise LoopError("Only the consumer import can change in this structural round.")
+    check_import_edit(changes[0]["before"] or "", changes[0]["after"] or "", route)

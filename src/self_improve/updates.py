@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import tempfile
 from pathlib import Path
 from typing import cast
 
-from .engine import Engine, Event, State, now, passed
-from .project import LoopError, config_allows, git, read_json, snapshot, write_json
+from .engine import Check, Engine, Event, State, behavior_arguments, contract_digest, now, passed
+from .project import LoopError, config_allows, git, read_json, safe_path, snapshot, write_json
 from .sandbox import SandboxError
 
 
@@ -54,6 +55,79 @@ def _event(child: Engine, event: Event) -> None:
     write_json(child.inbox / (event["id"] + ".json"), event)
 
 
+def _cycle_guards(old: State, new: State, guarded: set[str]) -> None:
+    # A successful repair removes its own discovery signal. Reattach the original
+    # contract only when its independent behavior check is still available unchanged.
+    settings = new["settings"]
+    current = {c["id"]: c for c in settings["checks"]}
+    previous = {c["id"]: c for c in old["settings"]["checks"]}
+    for key in sorted(guarded - current.keys()):
+        check = previous.get(key)
+        if check and _has_cycle_witness(check, current, previous):
+            settings["checks"].append(check)
+            if new.get("auto_discovery"):
+                settings["allow"] = sorted(set(settings["allow"] + check.get("edit_paths", [])))
+    new["contract_sha256"] = contract_digest(settings)
+
+
+def _has_cycle_witness(check: Check, current: dict[str, Check], previous: dict[str, Check]) -> bool:
+    platform = check.get("platform", {})
+    if platform.get("kind") != "python-import-cycle":
+        return False
+    key = platform["witness"]["id"]
+    return key in current and current[key] == previous.get(key)
+
+
+def _guard_outcome(child: Engine, root: Path, check: Check, state: State) -> str:
+    try:
+        result = child.check(root, check, state["settings"])
+    except SandboxError:
+        return "unconfirmed"
+    if passed(result, check):
+        return "inherited"
+    return "unconfirmed" if result.returncode == check.get("inconclusive_exit") else "failing"
+
+
+def _copy_revisions(fresh: Path, replay: Path, names: set[str]) -> None:
+    for name in sorted(names):
+        source, target = safe_path(fresh, name), safe_path(replay, name)
+        if source.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        else:
+            target.unlink(missing_ok=True)
+
+
+def _revision_guard(
+    parent: Engine,
+    child: Engine,
+    state: State,
+    fresh: Path,
+    check: Check,
+    changed: set[str],
+    outside: set[str],
+) -> str:
+    inputs = {
+        arg.removeprefix("./") for arg in [*behavior_arguments(check), *check.get("preview", [])]
+    }
+    if changed.intersection(inputs):
+        return "unconfirmed"
+    if not outside:
+        return _guard_outcome(child, fresh, check, state)
+    if check.get("platform", {}).get("kind") != "python-import-cycle":
+        return "unconfirmed"
+    # Test the new implementation against both generations' verification inputs. A doc
+    # update can accompany adoption, but a changed expectation must never earn old credit.
+    try:
+        with snapshot(fresh, set(state["tracked"])) as replay:
+            _copy_revisions(parent.worktree, replay, outside)
+            original = _guard_outcome(child, replay, check, state)
+    except (OSError, LoopError):
+        return "unconfirmed"
+    current = _guard_outcome(child, fresh, check, state)
+    return current if current == original else "unconfirmed"
+
+
 def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     new["predecessor"] = str(engine.directory)
     new["follow_head"] = old.get("follow_head", True)
@@ -82,9 +156,10 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
         if (engine.inbox / (event["id"] + ".json")).is_file() and event["id"] != "startup":
             _event(child, event)
 
+    guarded = Engine.guards(old)
+    _cycle_guards(old, new, guarded)
     previous = {check["id"]: check for check in old["settings"]["checks"]}
     current = {check["id"]: check for check in new["settings"]["checks"]}
-    guarded = Engine.guards(old)
     changed = {
         name
         for name in git(
@@ -113,19 +188,12 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
                 if check_id not in previous or current.get(check_id) != previous[check_id]:
                     unconfirmed.add(check_id)
                     continue
-                check = current[check_id]
-                protected_args = {
-                    arg.removeprefix("./") for arg in [*check["argv"], *check.get("preview", [])]
-                }
-                if changed_inputs or changed.intersection(protected_args):
-                    unconfirmed.add(check_id)
-                    continue
-                try:
-                    green = passed(child.check(fresh, check, new["settings"]), check)
-                except SandboxError:
-                    unconfirmed.add(check_id)
-                else:
-                    (inherited if green else failing).add(check_id)
+                outcome = _revision_guard(
+                    engine, child, new, fresh, current[check_id], changed, changed_inputs
+                )
+                {"inherited": inherited, "unconfirmed": unconfirmed, "failing": failing}[
+                    outcome
+                ].add(check_id)
     new["inherited_guards"] = sorted(inherited)
     new["revision_notice"] = {
         "sha": new["base"],
@@ -221,7 +289,7 @@ def _refresh(engine: Engine, old: State, target: Path, sha: str) -> Engine:
         with tempfile.TemporaryDirectory() as temporary:
             config = Path(temporary) / "frozen-config.json"
             write_json(config, old["settings"])
-            child.initialize(source, config, sha)
+            child.initialize(source, config, sha, focus=old.get("focus", "repairs"))
     return Engine(target)
 
 

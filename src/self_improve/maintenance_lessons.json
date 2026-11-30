@@ -76,11 +76,11 @@
     {
       "id": "merge-observed-refactor",
       "decision": "merge",
-      "kinds": ["structure", "python-structure", "refactor"],
-      "paths": ["src/self_improve/structure*.py", "src/self_improve/architecture.py", "tests/test_structur*.py", "tests/test_architecture.py"],
+      "kinds": ["structure", "python-structure", "python-import-cycle", "refactor"],
+      "paths": ["src/self_improve/structure*.py", "src/self_improve/architecture.py", "src/self_improve/import_*.py", "tests/test_import_cycle.py", "tests/test_structur*.py", "tests/test_architecture.py"],
       "when": "结构调整已达到既定改进目标，且原有测试在调整前后实际执行了目标函数。",
-      "evidence": ["固定原有测试，核对目标文件、函数、调用次数及实际执行行。", "核对函数签名、周边定义和拆分后的复杂度，在候选提交重跑行为检查。"],
-      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/4"]
+      "evidence": ["固定原有测试，核对目标文件、函数、调用次数及实际执行行。", "核对函数签名、周边定义和拆分后的复杂度，在候选提交重跑行为检查。", "拆环时核实消费方实际使用该导入调用定义。单独测试定义或仅测试包初始化，均不足以证明这条调用路径。只在本轮限制改动范围，后续用依赖关系和行为复验。新旧验证输入都用同一份新实现重跑，避免把上轮已审阅但未合入的代码带进回归结论。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/4", "https://github.com/pyinvoke/invoke/blob/07b836f2663bb073a7bcef3d6c454e1dc6b867ae/tests/loader.py#L34-L38"]
     },
     {
       "id": "merge-reviewed-head",

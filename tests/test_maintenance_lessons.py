@@ -43,6 +43,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 f"{REPO}/pull/3",
                 f"{REPO}/pull/4",
                 f"{REPO}/pull/6",
+                "https://github.com/pyinvoke/invoke/blob/07b836f2663bb073a7bcef3d6c454e1dc6b867ae/tests/loader.py#L34-L38",
                 f"{REPO}/actions/runs/46409119810",
                 f"{REPO}/actions/runs/46418216613",
             },
@@ -66,6 +67,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
             (["tests/test_devices.py"], "scheduled", "hold-incomplete-platform-check"),
             ([], "github.ci", "hold-incomplete-platform-check"),
             ([], "revision", "hold-stale-generation"),
+            ([], "python-import-cycle", "merge-observed-refactor"),
             (["src/self_improve/updates.py"], "scheduled", "hold-stale-generation"),
             ([], "pull_request", "merge-reviewed-head"),
         ]

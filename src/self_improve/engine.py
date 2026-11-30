@@ -17,7 +17,7 @@ from .cases import CASES, case_context
 from .discovery import discover_config, project_map
 from .lessons import lessons_for
 from .maintenance_feed import prior_decisions
-from .native_checks import check_platform, platform_contract
+from .native_checks import check_platform, platform_contract, validate_platform_edit
 from .preview import comparison, render
 from .project import (
     Change,
@@ -253,6 +253,26 @@ def validate_settings(raw: object) -> Settings:
     }
 
 
+def add_structure_check(settings: Settings, contract: dict[str, Any], configured: bool) -> Settings:
+    if any(
+        c["id"] == contract["id"] and c.get("platform") == contract["platform"]
+        for c in settings["checks"]
+    ):
+        return settings
+    return validate_settings(
+        {
+            **settings,
+            "goal": settings["goal"]
+            if configured
+            else "Preserve observed behavior while improving the verified Python structure.",
+            "allow": settings["allow"]
+            if configured
+            else sorted(set(settings["allow"] + contract["edit_paths"])),
+            "checks": [*settings["checks"], contract],
+        }
+    )
+
+
 class Engine:
     def __init__(self, directory: Path) -> None:
         self.directory = directory.resolve()
@@ -269,10 +289,8 @@ class Engine:
         focus: str = "repairs",
         host: str | None = None,
     ) -> None:
-        if focus not in {"repairs", "structure"} or (config and focus == "structure"):
-            raise LoopError(
-                "Use structure focus with automatic checks, or a custom checks configuration."
-            )
+        if focus not in {"repairs", "structure"}:
+            raise LoopError("Choose repairs or structure focus.")
         root = Path(git(repo.resolve(), "rev-parse", "--show-toplevel").strip()).resolve()
         if self.directory == root or root in self.directory.parents:
             raise LoopError("Put the trial directory outside the original project.")
@@ -315,19 +333,15 @@ class Engine:
             raise
         structure_note = ""
         if focus == "structure" and not inspection_only:
-            from .structure import select_structure
+            from .structure import select_structural_change
 
             try:
                 with snapshot(self.worktree, set(names)) as baseline:
-                    contract, structure_note = select_structure(baseline, settings["checks"])
-                if contract:
-                    settings = validate_settings(
-                        {
-                            **settings,
-                            "goal": "Preserve observable behavior and reduce verified Python decision complexity by extracting focused private helpers.",
-                            "checks": [*settings["checks"], contract],
-                        }
+                    contract, structure_note = select_structural_change(
+                        baseline, settings["checks"], settings["allow"] if config else None
                     )
+                if contract:
+                    settings = add_structure_check(settings, contract, config is not None)
             except (LoopError, OSError, ValueError, SandboxError) as error:
                 structure_note = f"Could not confirm a behavior-tested structural change: {error}"
         state: State = {
@@ -988,12 +1002,18 @@ def applies_to(check: Check, kind: str | None) -> bool:
     return "*" in check["on"] or kind in check["on"]
 
 
+def behavior_arguments(check: Check) -> list[str]:
+    platform = check.get("platform", {})
+    if platform.get("kind") == "python-import-cycle":
+        return [*check["argv"], *platform["witness"]["argv"]]
+    if platform.get("kind") == "python-structure":
+        return [*check["argv"], platform["test"]]
+    return list(check["argv"])
+
+
 def check_source(name: str, settings: Settings) -> bool:
     for check in settings["checks"]:
-        verifier_files = list(check["argv"])
-        platform = check.get("platform", {})
-        if platform.get("kind") == "python-structure":
-            verifier_files.append(platform["test"])
+        verifier_files = behavior_arguments(check)
         preview = check.get("preview", [])
         if preview[:1] != ["cat"]:
             verifier_files.extend(preview)
@@ -1038,6 +1058,7 @@ def proposal_changes(
             changes.append({"path": name, "before": original, "after": value})
     if not changes or len(changes) > 10:
         raise LoopError("A proposal must change between one and ten allowed source files.")
+    validate_platform_edit(check.get("platform", {}), changes)
     return changes
 
 
