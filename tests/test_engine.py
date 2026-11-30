@@ -139,6 +139,98 @@ class TrialTests(unittest.TestCase):
         self.assertEqual((self.engine.worktree / "other.py").read_text(), "VALUE = 1\n")
         self.assertIn("unapproved path: other.py", self.engine.status()["latest_attempts"][0])
 
+    def test_preserve_passing_active_checks_in_the_same_round(self) -> None:
+        state = self.engine.load()
+        state["settings"]["checks"][0]["edit_paths"].append("other.py")
+        body = "from pathlib import Path; print(Path('other.py').read_text(), end='')"
+        state["settings"]["checks"].extend(
+            [
+                {
+                    "id": "existing",
+                    "argv": ["python3", "-c", body],
+                    "stdout": "VALUE = 1\n",
+                    "stdin": "",
+                    "on": ["startup"],
+                },
+                {
+                    "id": "dormant",
+                    "argv": ["unavailable-probe"],
+                    "stdout": "OK\n",
+                    "stdin": "",
+                    "on": ["another-event"],
+                },
+            ]
+        )
+        self.engine.save(state)
+
+        def repair(context: dict[str, object], timeout: float) -> Proposal:
+            self.assertEqual(context["protected_checks"], ["existing"])
+            proposal = self.proposer(context, timeout)
+            if len(self.requests) == 1:
+                proposal["files"]["other.py"] = "VALUE = 2\n"
+            return proposal
+
+        self.drain(repair)
+        state = self.engine.load()
+        self.assertEqual(self.requests, ["normal", "normal"])
+        self.assertEqual(state["rounds"][0]["verified_checks"], ["existing", "normal"])
+        self.assertIn(
+            "Independent check failed: existing", self.engine.status()["latest_attempts"][0]
+        )
+        self.assertEqual((self.engine.worktree / "other.py").read_text(), "VALUE = 1\n")
+
+    def test_reject_rechecks_signal_scoped_checks_absent_from_legacy_round(self) -> None:
+        state = self.engine.load()
+        body = "from pathlib import Path as P; "
+        scenarios = [
+            ("policy", "startup", "P('other.py').read_text() == 'VALUE = 2\\n'"),
+            (
+                "existing",
+                "release",
+                (
+                    "P('other.py').read_text() == 'VALUE = 2\\n' or "
+                    "not P('report.py').read_text().endswith('# retry disabled\\n')"
+                ),
+            ),
+            ("export", "release", "P('report.py').read_text().endswith('# retry disabled\\n')"),
+        ]
+        state["settings"]["checks"] = [
+            {
+                "id": name,
+                "argv": ["python3", "-c", body + f"print({condition})"],
+                "stdout": "True\n",
+                "stdin": "",
+                "on": [signal],
+            }
+            for name, signal, condition in scenarios
+        ]
+        self.engine.save(state)
+
+        def repair(context: dict[str, object], _timeout: float) -> Proposal:
+            if context["failed_check"]["id"] == "policy":
+                return {"summary": "policy", "files": {"other.py": "VALUE = 2\n"}}
+            return {
+                "summary": "export",
+                "files": {
+                    "report.py": context["sources"]["report.py"] + "# retry disabled\n",
+                },
+            }
+
+        self.drain(repair)
+        self.engine.signal("export-observed", "release", "Export behavior changed.")
+        self.drain(repair)
+        state = self.engine.load()
+        self.assertEqual(state["rounds"][1]["verified_checks"], ["existing", "export", "policy"])
+        state["rounds"][1]["verified_checks"].remove("existing")  # v0.1.1 omitted this check.
+        self.engine.save(state)
+
+        self.engine.review(1, "Keep the original policy.")
+        self.assertEqual(
+            [row["status"] for row in self.engine.load()["rounds"]], ["rejected", "blocked"]
+        )
+        self.assertEqual(git(self.engine.worktree, "status", "--porcelain"), "")
+        self.assert_original_untouched()
+
     def test_rejecting_a_round_blocks_a_dependent_trial_change(self) -> None:
         self.drain()
         self.engine.signal("retry-path", "report.retry", "duplicate file")

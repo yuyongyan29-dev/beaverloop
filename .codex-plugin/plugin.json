@@ -1,6 +1,6 @@
 {
   "name": "beaverloop",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Run an evidence-driven local improvement loop in a separate Git worktree.",
   "license": "MIT",
   "skills": "./skills/",
