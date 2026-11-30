@@ -32,7 +32,7 @@ def parser() -> argparse.ArgumentParser:
     inspect = commands.add_parser(
         "inspect", help="Read a commit, its entry points and its architecture."
     )
-    inspect.add_argument("repo", type=Path, nargs="?", default=Path("."))
+    inspect.add_argument("repo", type=Path, nargs="?", default=Path())
     inspect.add_argument("--revision", default="HEAD")
     inspect.add_argument(
         "--json", action="store_true", help="Print the complete machine-readable evidence."
