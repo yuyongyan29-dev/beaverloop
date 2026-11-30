@@ -87,8 +87,8 @@ def device_status() -> dict[str, object]:
             "scope": "微信开发者工具自带编译器的离线模板渲染",
         },
         "wechat_simulator": {
-            "supported": False,
-            "reason": "当前适配器支持离线模板，尚未接入独立微信模拟器。",
+            "adapter": "self_improve.wechat_simulator",
+            "reason": "需要一个已开启本机服务的独立游客测试实例及官方自动化客户端。",
         },
     }
 

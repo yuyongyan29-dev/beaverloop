@@ -14,3 +14,11 @@ python -m self_improve.devices status
 ```sh
 python -m self_improve.devices ios-preview --state ~/trial-my-app --file summary.html --id result --expect '已选 2 件' --runtime "$IOS_RUNTIME" --device-type "$IPHONE_TYPE"
 ```
+
+## 微信开发者工具内的游客计数样板
+
+使用单独初始化、已开启本机服务的开发者工具游客实例，在一个仅包含[离线计数样板](../wechat_simulator)的临时项目中，读回初值、点击按钮，再读回结果。命令需要指定该游客实例的用户目录、服务端口，以及单独安装的官方 `miniprogram-automator` 模块目录。验收会核对本机监听进程、游客 AppID、页面路径和本次样板的随机标识。运行结束后关闭该次打开的测试项目。
+
+```sh
+python -m self_improve.wechat_simulator --state ~/trial-beaverloop --fixture examples/wechat_simulator --guest-home "$GUEST_PROFILE_HOME" --ide-port "$GUEST_IDE_PORT" --automator "$AUTOMATOR_PATH"
+```

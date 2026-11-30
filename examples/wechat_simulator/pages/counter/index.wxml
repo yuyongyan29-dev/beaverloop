@@ -1,0 +1,5 @@
+<view>
+  <text id="proof">BEAVERLOOP_TEST_INSTANCE</text>
+  <text id="count">{{count}}</text>
+  <button id="increment" bindtap="increment">加一</button>
+</view>
