@@ -2,37 +2,42 @@
 
 <img src="assets/beaverloop.png" alt="BeaverLoop 的河狸吉祥物" width="144">
 
-让软件持续自我改进。Codex 会在独立 Git 工作树里发现并处理可复现的问题。你可以离开对话，回来查看每轮改了什么、原来的问题怎样复现、哪些检查已经通过。
+BeaverLoop 帮你从现有项目中找出值得改的问题。打开项目目录，可以先看它识别了哪些入口、测试和复杂函数。开启持续改进后，Codex 或 Pi 在独立工作树提出修改，每轮都要重跑冻结的检查。你可以离开对话，回来逐轮查看、采纳或退回。
 
-支持 Codex 和 Pi。试跑会先复现问题，冻结验收，再请助手提出编辑。只有新行为和先前守住的行为都通过独立验证，改动才会写入试跑工作树。跨轮保留源码、检查结果、失败记录和退回理由。没有新信号时不调用模型。
+## 第一次使用
 
-结果默认是独立工作树里的本地差异。每轮可以分别审核和撤回。要生成提交时，显式导出已审轮次到全新副本。创建合并请求与发布 GitHub 版本分别有独立入口。
-
-## 安装
-
-需要 macOS、Git、Python 3.11 或更新版本，以及已登录的 Codex CLI 或 Pi。检查依赖 macOS 的 `sandbox-exec`。
+已有 Git、Python 3.11 或更新版本和 uv 时，运行下面两行即可查看一个项目。安装包来自 GitHub 正式版本。只读诊断可在 macOS、Linux 和 Windows 上使用，无需模型账户。它读取已提交的代码，显示入口、候选检查、Python 模块的循环导入与复杂函数。
 
 ```sh
-uv tool install git+https://github.com/yuyongyan29-dev/beaverloop
-beaverloop --help
+uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.0/beaverloop-0.3.0-py3-none-any.whl
+beaverloop inspect /path/to/project
 ```
 
-也可以在现有 Python 虚拟环境的仓库根目录执行 `python -m pip install .`。如果希望从 Codex 对话启动和查看试跑，可另外安装插件。在 Codex 的 Hooks 设置中审阅并信任钩子后，试跑会话能显示历史进度、限制工具写入并在有待办时提示续跑。
+也可以在现有 Python 虚拟环境里用 `python -m pip install` 安装同一地址。如果已安装 BeaverLoop，在 uv 安装命令中加入 `--upgrade`。进入项目后可直接运行 `beaverloop inspect`。其他工具可通过 `inspect --json` 读取同一份结果，包括分析范围及未解析文件。
+
+## 让项目持续改进
+
+在 macOS 上，进入自己的 Git 项目目录，使用已登录的 Codex CLI；Pi 用户可按下方自定义配置选择宿主。
+
+```sh
+beaverloop start
+beaverloop status --summary
+```
+
+首次启动会为当前项目创建独立工作树，并在项目外保存进度。再次从项目或其子目录启动会找到同一个试跑。摘要显示正在做什么、哪些检查无法确认、还有哪些轮次等你审阅。使用 `beaverloop stop` 暂停后台，`beaverloop start` 恢复。默认试跑在本机运行，生成的修改保留在独立工作树里。
+
+如果重点是拆解难维护的 Python 函数，可在**第一次启动**时运行 `beaverloop start --focus structure`。工具从已提交源码寻找分支较多的函数，先用现有标准库单测核对具体执行到的源码行，再选择一项改进。验收会复核原测试、函数签名、周边定义和新增辅助函数的分支数。缺少可验证的用例时会给出原因。分支决策数统计条件、循环、短路表达式和异常分支，8 个决策起列入候选；只记录实际跑到目标函数的测试。已有试跑时可用 `beaverloop --state ~/trial-structure init . --focus structure` 新建独立试验，再用相同的状态目录启动。
+
+**在助手里使用。** 可以直接对能运行本地命令的编程助手说：「用 BeaverLoop 看一下这个项目，告诉我它实际能验证什么，然后在独立工作树里持续改进。」[通用技能说明](skills/beaverloop/SKILL.md)描述了这些命令。Codex 还提供对话插件，会话钩子需要在 Codex 的 Hooks 设置中审阅后启用。
 
 ```sh
 codex plugin marketplace add yuyongyan29-dev/beaverloop
 codex plugin add beaverloop@beaverloop
 ```
 
-## 在自己的项目上试跑
+## 指定自己的验收方式
 
-已有 Python 标准库单测、独立 Node 内置测试，或带表单和页内链接的静态 HTML 项目，可以直接给入口。静态入口会核对字段名称和链接目标，即使项目尚未写测试，也可以生成一份待审预览。它按固定 Git 提交扫描已有测试，只开放测试直接使用的实现文件。遇到不支持的框架或缺少运行条件，会显示具体原因，进入只读检查或等待。在这个模式下不会向助手申请修复。下面的命令创建独立工作树并开启后台巡检。
-
-```sh
-beaverloop --state ~/trial-my-app init ~/code/my-app
-beaverloop --state ~/trial-my-app start
-beaverloop --state ~/trial-my-app status
-```
+自动发现支持离线 Python 标准库单测、独立 Node 内置测试，以及带表单和页内链接的静态 HTML 项目。其他项目可提供自己的验收配置。
 
 自定义流程可从 [报表配置](examples/report/config.json) 复制一份配置到项目外。设置任务目标 `goal`、允许改动的路径 `allow`，再填写 `checks`。一个检查包含独立运行的命令、预期的标准输出和可触发它的事件类型。退出码为零且标准输出与预期一致才算通过。`on` 写 `"*"` 时会在启动和后续事件上运行，目标检查通过后也会用于验证后续改动。
 
@@ -78,6 +83,7 @@ python examples/report/run_demo.py
 | --- | --- |
 | [BeaverLoop 自身](examples/self_host/config.py) | 在旧版本上复现换事件时遗漏历史回归、运行错误排在巡检后，逐轮改进控制器 |
 | [Mistune 开源复刻](examples/mistune/config.py) | 修复显式空参数被管道内容替换，优化普通 Markdown 的制表符处理；按固定输入重复采样 |
+| [JMESPath](https://github.com/jmespath/jmespath.py/tree/2812594e69d43098ef60f81f4efc404c071b0418) | 在该提交以结构模式启动，已有词法分析单测实际执行了目标函数的 54 行；候选改动将该函数的分支决策从 22 个降到 17 个，改前改后各通过 991 项原项目测试 |
 | [报表双路径](examples/report/config.json) | 正常路径保持安静，重复导出触发第二轮，第一轮结果持续通过 |
 | [扩展弹窗](examples/extension/README.md)与[桌面窗口](examples/platforms/README.md) | 在临时测试浏览器核对静态扩展的实际文字；在 macOS 原生窗口点击控件、读取状态和耗时 |
 | [小程序模板与手机预览](examples/devices/) | 微信开发者工具离线编译并渲染绑定数据；iOS 独立模拟器已回读本地静态页面元素。微信模拟器另有专用游客实例的计数点击验收入口 |
