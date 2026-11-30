@@ -103,6 +103,54 @@ class StaticEntryTests(unittest.TestCase):
         (check,) = self.checks()
         self.assertEqual(self.probe(check, valid), (0, "PASS\n"))
 
+    def test_link_destination_must_be_reachable_in_the_frozen_page(self):
+        link = '<a href="#terms">Read the terms</a>'
+        heading = '<h2 id="terms">Terms</h2>'
+        self.commit({"index.html": link + heading})
+        (check,) = self.checks()
+        for target in (
+            '<h2 hidden id="terms">Terms</h2>',
+            "<section hidden>" + heading + "</section>",
+            '<section style="color: red; DISPLAY: none !important">' + heading + "</section>",
+            '<a hidden name="terms"></a>',
+            '<a name="terms"></a><h2 hidden id="terms">Terms</h2>',
+        ):
+            with self.subTest(target=target):
+                code, detail = self.probe(check, link + target)
+                self.assertEqual(code, 1)
+                self.assertIn("targets hidden destination '#terms'", detail)
+        for target in (
+            heading,
+            '<section hidden="UNTIL-FOUND">' + heading + "</section>",
+            '<h2 aria-hidden="true" id="terms">Terms</h2>',
+            "<section inert>" + heading + "</section>",
+            '<a hidden name="terms"></a>' + heading,
+        ):
+            with self.subTest(target=target):
+                self.assertEqual(self.probe(check, link + target), (0, "PASS\n"))
+        for target in (
+            "<style>[hidden] { display: block }</style><section hidden>" + heading + "</section>",
+            '<h2 hidden style="display:block" id="terms">Terms</h2>',
+            '<section style="display:none; display:block">' + heading + "</section>",
+            '<span hidden="until-found"><a name="terms"></a></span>',
+        ):
+            with self.subTest(target=target):
+                code, detail = self.probe(check, link + target)
+                self.assertEqual(code, 77)
+                self.assertIn("UNCONFIRMED", detail)
+
+    def test_unrelated_inline_styles_preserve_checks_on_the_whole_page(self):
+        page = (
+            '<main style="display:grid; gap:var(--space); font-size:calc(var(--size) * 2)">'
+            '<a href="#terms">Terms</a><h2 id="terms">Terms</h2><input name="city"></main>'
+        )
+        self.commit({"index.html": page})
+        (check,) = self.checks()
+        code, detail = self.probe(check, page)
+        self.assertEqual(code, 1)
+        self.assertIn("lacks an accessible name", detail)
+        self.assertNotIn("hidden destination", detail)
+
     def test_dynamic_or_uncertain_documents_are_skipped_without_running_project_code(self):
         docs = {
             "index.html": PAGE + '<script>require("fs").writeFileSync("ran", "yes")</script>',

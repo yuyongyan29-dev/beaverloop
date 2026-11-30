@@ -29,7 +29,7 @@ CASES: dict[str, ExperienceCase] = {
     },
     "form-navigation": {
         "task": "A static form field has no accessible name, or an in-page link has no unique destination.",
-        "verification": "Keep the original controls and navigation reachable, check names and targets, and present the rendered difference for review.",
+        "verification": "Keep the original controls and navigation reachable, check field names and whether a reader can reach each navigation target, and present the rendered difference for review.",
         "example": "tests/test_web_entry.py",
     },
     "empty-state": {

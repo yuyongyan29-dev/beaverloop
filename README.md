@@ -9,7 +9,7 @@ BeaverLoop 帮你从现有项目中找出值得改的问题。打开项目目录
 已有 Git、Python 3.11 或更新版本和 uv 时，运行下面两行即可查看一个项目。安装包来自 GitHub 正式版本。只读诊断可在 macOS、Linux 和 Windows 上使用，无需模型账户。它读取已提交的代码，显示入口、候选检查、Python 模块的循环导入与复杂函数。
 
 ```sh
-uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.1/beaverloop-0.3.1-py3-none-any.whl
+uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.2/beaverloop-0.3.2-py3-none-any.whl
 beaverloop inspect /path/to/project
 ```
 
@@ -49,7 +49,7 @@ beaverloop status --summary
 
 ## 指定自己的验收方式
 
-自动发现支持离线 Python 标准库单测、独立 Node 内置测试，以及带表单和页内链接的静态 HTML 项目。其他项目可提供自己的验收配置。
+自动发现支持离线 Python 标准库单测、独立 Node 内置测试，以及带表单和页内链接的静态 HTML 项目。页内链接的检查会核对目标及其外层是否隐藏。需要浏览器计算样式才能确定的情形会跳过，已冻结的旧试跑继续使用原检查。其他项目可提供自己的验收配置。
 
 自定义流程可从 [报表配置](examples/report/config.json) 复制一份配置到项目外。设置任务目标 `goal`、允许改动的路径 `allow`，再填写 `checks`。一个检查包含独立运行的命令、预期的标准输出和可触发它的事件类型。退出码为零且标准输出与预期一致才算通过。`on` 写 `"*"` 时会在启动和后续事件上运行，目标检查通过后也会用于验证后续改动。
 
