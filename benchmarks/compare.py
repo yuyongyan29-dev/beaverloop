@@ -16,6 +16,7 @@ from self_improve.engine import (
     applies_to,
     editable,
     effective_changes,
+    inconclusive,
     load_settings,
     observed,
     passed,
@@ -31,6 +32,7 @@ from self_improve.project import (
     tracked,
     write_json,
 )
+from self_improve.sandbox import SandboxError
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_REVISION = "78d09ed592488af0bdc264e8bef6ef5ef13697bf"
@@ -111,8 +113,16 @@ def measure(root, names, settings):
     results = {}
     with snapshot(root, names) as source:
         for check in settings["checks"]:
-            result = Engine.check(source, check, settings)
-            results[check["id"]] = {"pass": passed(result, check), "evidence": observed(result)}
+            try:
+                result = Engine.check(source, check, settings)
+            except SandboxError as error:
+                raise SandboxError(
+                    f"Cannot verify benchmark check {check['id']}: {error}"
+                ) from error
+            evidence = observed(result)
+            if inconclusive(result, check):
+                raise RuntimeError(f"Inconclusive benchmark check {check['id']}:\n{evidence}")
+            results[check["id"]] = {"pass": passed(result, check), "evidence": evidence}
     return results
 
 

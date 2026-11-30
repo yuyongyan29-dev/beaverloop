@@ -45,6 +45,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 f"{REPO}/pull/6",
                 f"{REPO}/actions/runs/46409119810",
                 f"{REPO}/actions/runs/46418216613",
+                f"{REPO}/pull/19",
             },
         )
         self.assertLess(len(json.dumps(lessons, ensure_ascii=False).encode()), 10_000)
@@ -68,6 +69,8 @@ class MaintenanceLessonsTests(unittest.TestCase):
             ([], "revision", "hold-stale-generation"),
             (["src/self_improve/updates.py"], "scheduled", "hold-stale-generation"),
             ([], "pull_request", "merge-reviewed-head"),
+            (["benchmarks/compare.py"], "scheduled", "hold-unconfirmed-benchmark"),
+            ([], "benchmark.review", "hold-unconfirmed-benchmark"),
         ]
         for paths, kind, expected in cases:
             with self.subTest(paths=paths, kind=kind):

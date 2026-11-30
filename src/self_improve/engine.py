@@ -616,11 +616,7 @@ class Engine:
                         raise
                     state.setdefault("inconclusive", {})[check["id"]] = str(error)[:600]
                     continue
-                if (
-                    "inconclusive_exit" in check
-                    and not passed(before, check)
-                    and not (before.returncode == 1 and before.stdout.startswith("FAIL "))
-                ):
+                if inconclusive(before, check):
                     state.setdefault("inconclusive", {})[check["id"]] = observed(before)[:600]
                     continue
                 state.get("inconclusive", {}).pop(check["id"], None)
@@ -1010,6 +1006,15 @@ def observed(result: ProbeResult) -> str:
 
 def passed(result: ProbeResult, check: Check) -> bool:
     return result.returncode == 0 and result.stdout == check["stdout"]
+
+
+def inconclusive(result: ProbeResult, check: Check) -> bool:
+    """Typed probes must explicitly report a passing observation or a behavioral mismatch."""
+    return (
+        "inconclusive_exit" in check
+        and not passed(result, check)
+        and not (result.returncode == 1 and result.stdout.startswith("FAIL "))
+    )
 
 
 def editable(name: str, settings: Settings, check: Check) -> bool:

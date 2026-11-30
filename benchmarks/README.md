@@ -53,7 +53,7 @@ python3 -m benchmarks.compare --model "$BENCH_MODEL" --budget 4 --output "$BENCH
 
 ## 读取结果
 
-`result.json` 记录起点提交和源码树、模型与 Codex 版本、实现文件校验值、配置、信号、首轮分叉树、各次调用后的每个独立检查的输出、时隙调用次数和汇总。结果目录中的工作区可供进一步复核。先检查顶层及四组的 `status`，再比较 `metrics`。跨轮对照使用 `after_first_round_metrics`，从共同首轮通过后重新计数；每项检查须正常退出，并精确匹配配置规定的标准输出。
+`result.json` 记录起点提交和源码树、模型与 Codex 版本、实现文件校验值、配置、信号、首轮分叉树、各次调用后的每个独立检查的输出、时隙调用次数和汇总。结果目录中的工作区可供进一步复核。声明能报告“无法核实”的检查必须取得明确结果。若探针不可用或返回异常输出，评测中止，错误记录包含检查名，以及实际输出或工具无法运行的原因。该次运行不参与质量比较。先检查顶层及四组的 `status`，再比较 `metrics`。跨轮对照使用 `after_first_round_metrics`，从共同首轮通过后重新计数；每项检查须正常退出，并精确匹配配置规定的标准输出。
 
 | 指标 | 计算方式 |
 | --- | --- |
@@ -63,7 +63,7 @@ python3 -m benchmarks.compare --model "$BENCH_MODEL" --budget 4 --output "$BENCH
 | `calls` | 本组实际使用或首轮分叉共享的提案次数。预算单位为调用次数并设单次超时，未测量 token 或费用 |
 | `human_corrections` | 需要评审者逐组确认。自动报告保留为 `null`，避免把缺少复核记作零次 |
 
-独立评审者可按相同标准读各组的工作区与逐轮证据，记录需要人工纠正的独立事项，同一事项只记一次。在 `reviews.json` 中为 `full`、`once`、`scheduled`、`no_memory` 各提供一个列表。每个事项填写从 0 开始的 `slot` 和具体 `reason`，复核过且无需纠正的组填 `[]`。执行下列命令生成带有人工判断和理由的汇总，原始报告保留。
+独立评审者可按相同标准读各组的工作区与逐轮证据，记录需要人工纠正的独立事项，同一事项只记一次。在 `reviews.json` 中为 `full`、`once`、`scheduled`、`no_memory` 各提供一个列表。每个事项填写从 0 开始的 `slot` 和具体 `reason`，同一组内相同时隙与理由重复时须去重后再计分。复核过且无需纠正的组填 `[]`。执行下列命令生成带有人工判断和理由的汇总，原始报告保留。
 
 ```bash
 python3 -m benchmarks.review "$BENCH_DIR/report/result.json" reviews.json

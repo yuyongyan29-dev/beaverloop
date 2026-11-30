@@ -20,6 +20,15 @@
       "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46418216613"]
     },
     {
+      "id": "hold-unconfirmed-benchmark",
+      "decision": "hold",
+      "kinds": ["benchmark", "benchmark.review"],
+      "paths": ["benchmarks/*"],
+      "when": "评测把无法核实的观测计为回归或修复，或把同一条人工纠正重复计分。",
+      "evidence": ["核对每次观测的实际退出状态和输出，再按同一协议判断能否计分。", "按组核对人工复核的时隙和理由，未经复核时保留空值。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/19"]
+    },
+    {
       "id": "review-checks-without-policy",
       "decision": "review",
       "kinds": ["maintenance", "github.pr", "pull_request"],
