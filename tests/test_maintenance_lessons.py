@@ -43,6 +43,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 f"{REPO}/pull/4",
                 f"{REPO}/pull/6",
                 f"{REPO}/actions/runs/46409119810",
+                f"{REPO}/actions/runs/46418216613",
             },
         )
         self.assertLess(len(json.dumps(lessons, ensure_ascii=False).encode()), 10_000)

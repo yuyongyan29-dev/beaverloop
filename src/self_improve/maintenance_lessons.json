@@ -2,6 +2,15 @@
   "version": 1,
   "lessons": [
     {
+      "id": "hold-missing-delivery-receipt",
+      "decision": "hold",
+      "kinds": ["maintenance", "release", "workflow"],
+      "paths": [".github/workflows/maintenance.yml", "maintenance/deliver_cleanup.py"],
+      "when": "作业显示成功，但非空补丁缺少验证通过并实际创建或复用 PR 的回执。",
+      "evidence": ["使用正式安装的包运行候选验证，保留子进程真实退出状态。", "按原始补丁摘要核对 GitHub 上的 PR 编号、提交和分支。只有空补丁可以正常结束且不创建 PR。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46418216613"]
+    },
+    {
       "id": "review-checks-without-policy",
       "decision": "review",
       "kinds": ["maintenance", "github.pr", "pull_request"],
