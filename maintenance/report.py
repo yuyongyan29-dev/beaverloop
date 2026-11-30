@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -78,6 +79,26 @@ def scan_source(out, head, base):
     return scan_exit, scan
 
 
+def clean_merge(pr):
+    """Replay the actual squash and the current policy before recommending a past change."""
+    try:
+        head, merged = sha(pr["head"]["sha"]), sha(pr["merge_commit_sha"])
+        git("fetch", "--no-tags", "origin", f"refs/pull/{int(pr['number'])}/head")
+        if git("rev-parse", "FETCH_HEAD") != head:
+            return False
+        base = sha(git("show", "-s", "--format=%P", merged))
+        if git("show", "-s", "--format=%P", head) != base:
+            return False
+        if git("rev-parse", f"{head}^{{tree}}") != git("rev-parse", f"{merged}^{{tree}}"):
+            return False
+        git("merge-base", "--is-ancestor", merged, "HEAD")
+        with tempfile.TemporaryDirectory() as temp:
+            status, scan = scan_source(Path(temp), head, base)
+        return status == 0 and scan["complete"] and not scan["findings"]
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return False
+
+
 def write_summary(head, event, scan, history):
     summary = [
         f"## BeaverLoop 维护检查\n\n提交 `{head}`。触发方式 `{event}`。",
@@ -105,7 +126,7 @@ def main():
     scan_exit, scan = scan_source(out, head, base)
     paths = sorted({finding["path"] for finding in scan["findings"]})
     counts = Counter(finding["severity"] for finding in scan["findings"])
-    history = [record(repo, pr) for pr in prs]
+    history = [record(repo, pr, clean_merge) for pr in prs]
     result = {
         "version": 1,
         "event": event,

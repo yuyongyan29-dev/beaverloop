@@ -216,19 +216,22 @@ def checks_at_decision(repo, pr):
         return unconfirmed(["Complete GitHub workflow, association and timestamp records."])
 
 
-def record(repo, pr):
+def lesson_decision(checks, merged, replayed):
+    if checks["status"] != "verified":
+        return "hold", "hold-incomplete-platform-check", "missing-check-evidence-at-decision"
+    if merged and replayed:
+        return "merge", "merge-reviewed-head", "verified-checks-and-replayed-clean-merge"
+    return "review", "review-checks-without-policy", "verified-checks-without-clean-merge-proof"
+
+
+def record(repo, pr, replay=None):
     number = int(pr["number"])
     source = f"https://github.com/{repo}/pull/{number}"
     head = pr["head"]["sha"]
     merged = bool(pr.get("merged_at"))
     checks = checks_at_decision(repo, pr)
-    decision = "hold"
-    lesson = "hold-incomplete-platform-check"
-    condition = "missing-check-evidence-at-decision"
-    if checks["status"] == "verified":
-        decision = "merge" if merged else "review"
-        lesson = "merge-reviewed-head"
-        condition = "merged-with-verified-checks" if merged else "verified-checks-without-merge"
+    replayed = bool(merged and checks["status"] == "verified" and replay and replay(pr))
+    decision, lesson, condition = lesson_decision(checks, merged, replayed)
     return {
         "pr": number,
         "head": head,
@@ -238,6 +241,7 @@ def record(repo, pr):
         "merge_commit": pr["merge_commit_sha"] if merged else None,
         "source": source,
         "checks": checks,
+        "replayed_clean_merge": replayed,
         "lesson_candidate": {
             "lesson_id": lesson,
             "decision": decision,

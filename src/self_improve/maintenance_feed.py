@@ -22,10 +22,12 @@ def prior_decisions(directory: Path) -> list[dict[str, object]]:
     return list(read_json(path)["decisions"])
 
 
-def _action(outcome: str, evidence: str) -> tuple[str, str]:
+def _action(outcome: str, evidence: str, replayed: bool) -> tuple[str, str]:
     if evidence == "unconfirmed":
         return "hold", "hold-incomplete-platform-check"
-    return ("merge" if outcome == "merged" else "review"), "merge-reviewed-head"
+    if outcome == "merged" and replayed:
+        return "merge", "merge-reviewed-head"
+    return "review", "review-checks-without-policy"
 
 
 def _missing_checks(checks: dict[str, Any]) -> list[str]:
@@ -54,7 +56,7 @@ def _decision(item: dict[str, Any]) -> dict[str, object]:
     outcome = item["outcome"]
     if evidence not in {"verified", "unconfirmed"} or outcome not in {"merged", "closed", "open"}:
         raise ValueError("Unknown historical decision.")
-    action, lesson = _action(outcome, evidence)
+    action, lesson = _action(outcome, evidence, item.get("replayed_clean_merge") is True)
     return {
         "decision": action,
         "lesson_id": lesson,

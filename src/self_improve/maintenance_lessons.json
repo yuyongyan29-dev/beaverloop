@@ -2,6 +2,15 @@
   "version": 1,
   "lessons": [
     {
+      "id": "review-checks-without-policy",
+      "decision": "review",
+      "kinds": ["maintenance", "github.pr", "pull_request"],
+      "paths": ["maintenance/history.py", "maintenance/report.py"],
+      "when": "历史 PR 在合并前通过了平台测试，但还缺少可沿用本次合并决定的证据。",
+      "evidence": ["核对实际合并的父提交、最终提交和交付内容。", "只有当时所需检查已通过，且按当前可信规则重放确认没有阻断或复核项时，才能作为普通自动合并的正例。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/6"]
+    },
+    {
       "id": "review-large-scope",
       "decision": "review",
       "kinds": ["scope-overflow"],

@@ -41,6 +41,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 f"{REPO}/pull/2",
                 f"{REPO}/pull/3",
                 f"{REPO}/pull/4",
+                f"{REPO}/pull/6",
                 f"{REPO}/actions/runs/46409119810",
             },
         )

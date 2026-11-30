@@ -207,7 +207,8 @@ class MergeEvidenceTests(unittest.TestCase):
             self.assertEqual(self.check()["status"], "unconfirmed")
 
     def test_lesson_candidate_references_only_the_actual_receipts_and_fixed_conditions(self):
-        checked = record(REPO, self.pr)["lesson_candidate"]
+        self.assertEqual(record(REPO, self.pr)["lesson_candidate"]["decision"], "review")
+        checked = record(REPO, self.pr, lambda pr: True)["lesson_candidate"]
         self.assertEqual(
             (checked["decision"], checked["lesson_id"]), ("merge", "merge-reviewed-head")
         )
