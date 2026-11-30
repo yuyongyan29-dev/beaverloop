@@ -7,11 +7,13 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack
+from importlib.metadata import version
 from pathlib import Path
 
 from .agent import host_proposer
 from .delivery import check_signal_repo, export_reviewed, poll_github, publish_reviewed, queue_issue
 from .engine import BusyError, Engine
+from .inspection import default_state, inspect_project, inspection_text
 from .project import LoopError
 from .release import release_reviewed
 from .sandbox import SandboxError
@@ -22,16 +24,26 @@ def parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(
         prog="beaverloop", description="Run verified local improvement rounds."
     )
+    cli.add_argument("--version", action="version", version="%(prog)s " + version("beaverloop"))
     cli.add_argument(
-        "--state", type=Path, required=True, help="Trial directory outside the original repo."
+        "--state", type=Path, help="Trial directory (default: a private directory per project)."
     )
     commands = cli.add_subparsers(dest="command", required=True)
+    inspect = commands.add_parser(
+        "inspect", help="Read a commit, its entry points and its architecture."
+    )
+    inspect.add_argument("repo", type=Path, nargs="?", default=Path("."))
+    inspect.add_argument("--revision", default="HEAD")
+    inspect.add_argument(
+        "--json", action="store_true", help="Print the complete machine-readable evidence."
+    )
     initialize = commands.add_parser("init", help="Create a trial from a committed Git version.")
     initialize.add_argument("repo", type=Path)
     initialize.add_argument(
         "--config", type=Path, help="Override automatic discovery with frozen project checks."
     )
     initialize.add_argument("--revision", default="HEAD")
+    initialize.add_argument("--focus", choices=["repairs", "structure"], default="repairs")
     for command, help_text in {
         "start": "Start a detached controller.",
         "stop": "Stop after the current attempt.",
@@ -41,6 +53,18 @@ def parser() -> argparse.ArgumentParser:
         "status": "Show activity, budget and rounds.",
     }.items():
         command_parser = commands.add_parser(command, help=help_text)
+        if command == "start":
+            command_parser.add_argument(
+                "--focus",
+                choices=["repairs", "structure"],
+                help="Choose a focus for a new project trial.",
+            )
+        if command == "status":
+            command_parser.add_argument(
+                "--summary",
+                action="store_true",
+                help="Show the current activity and review queue in plain text.",
+            )
         if command in {"start", "watch"}:
             command_parser.add_argument(
                 "--github", help="Read labeled issues and failed CI for this origin."
@@ -190,11 +214,46 @@ def start(engine: Engine, stop: Path, github: str | None = None) -> None:
     raise LoopError(f"Controller did not start. See {engine.directory / 'watch.log'}.")
 
 
+def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
+    if args.command == "refresh":
+        print(refresh_trial(engine, args.destination, args.revision).directory)
+    elif args.command == "init":
+        engine.initialize(args.repo, args.config, args.revision, focus=args.focus)
+        print(f"Trial ready: {engine.worktree}")
+    elif args.command == "export":
+        print(export_reviewed(engine, args.destination))
+    elif args.command == "issue":
+        print(
+            "Issue queued."
+            if queue_issue(engine, args.repo, args.number)
+            else "Issue already recorded."
+        )
+    elif args.command == "publish-pr":
+        print(publish_reviewed(engine, args.destination, args.repo))
+    else:
+        print(release_reviewed(engine, args.repo, args.number, args.tag, args.head))
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
-    engine = Engine(args.state)
-    stop = engine.directory / "stop.requested"
     try:
+        if args.command == "inspect":
+            report = inspect_project(args.repo, args.revision)
+            print(
+                json.dumps(report, indent=2, ensure_ascii=False)
+                if args.json
+                else inspection_text(report)
+            )
+            return 0
+        if sys.platform != "darwin":
+            raise LoopError(
+                "Local improvement trials require macOS. Use 'beaverloop inspect' for read-only diagnosis."
+            )
+        directory = args.state or default_state(args.repo if args.command == "init" else Path.cwd())
+        engine = Engine(directory)
+        if args.state is None and args.command == "start" and not engine.directory.exists():
+            engine.initialize(Path.cwd(), None, "HEAD", focus=args.focus or "repairs")
+        stop = engine.directory / "stop.requested"
         if args.command in {
             "status",
             "configure",
@@ -209,27 +268,27 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "configure":
             engine.configure(args.goal, args.daily_calls, args.max_pending)
             print(engine.load()["activity"])
-        elif args.command == "refresh":
-            print(refresh_trial(engine, args.destination, args.revision).directory)
-        elif args.command == "init":
-            engine.initialize(args.repo, args.config, args.revision)
-            print(f"Trial ready: {engine.worktree}")
-        elif args.command == "export":
-            print(export_reviewed(engine, args.destination))
-        elif args.command == "issue":
-            print(
-                "Issue queued."
-                if queue_issue(engine, args.repo, args.number)
-                else "Issue already recorded."
-            )
-        elif args.command == "publish-pr":
-            print(publish_reviewed(engine, args.destination, args.repo))
-        elif args.command == "release":
-            print(release_reviewed(engine, args.repo, args.number, args.tag, args.head))
+        elif args.command in {"refresh", "init", "export", "issue", "publish-pr", "release"}:
+            _handle_project_command(engine, args)
         elif args.command == "preview":
             print(engine.preview(args.round))
         elif args.command == "status":
-            print(json.dumps(engine.status(), indent=2, ensure_ascii=False))
+            status = engine.status()
+            if args.summary:
+                state = engine.load()
+                pending = [str(r["number"]) for r in state["rounds"] if r["status"] == "pending"]
+                print(
+                    f"{status['activity']}\nWorktree: {status['worktree']}\nPending signals: {status['pending_signals']}. "
+                    f"Unconfirmed checks: {len(state.get('inconclusive', {}))}. "
+                    f"Model calls today: {status['agent_calls_today']}/{status['budget_limit']}."
+                )
+                if status["inspection_only"]:
+                    print(status["inspection_only"])
+                if status["structure_note"]:
+                    print(status["structure_note"])
+                print("Rounds to review: " + (", ".join(pending) or "none"))
+            else:
+                print(json.dumps(status, indent=2, ensure_ascii=False))
         elif args.command == "signal":
             queued = engine.signal(args.id, args.kind, args.message)
             print("Signal queued." if queued else "Signal already recorded.")
@@ -237,7 +296,18 @@ def main(argv: list[str] | None = None) -> int:
             engine.resume()
             print(engine.load()["activity"])
         elif args.command == "start":
-            start(engine, stop, args.github)
+            if args.focus and engine.load().get("focus", "repairs") != args.focus:
+                raise LoopError(
+                    "This trial already has a different focus. Use 'beaverloop --state <new-directory> init . --focus "
+                    + args.focus
+                    + "' to keep both trials."
+                )
+            if args.state is None and engine.running() and not args.github:
+                print(f"Controller already running for {engine.worktree}.")
+            else:
+                start(engine, stop, args.github)
+            if args.state is None:
+                print("Use 'beaverloop status --summary' from this project to see progress.")
         elif args.command == "stop":
             engine.load()
             stop.touch(exist_ok=True)
