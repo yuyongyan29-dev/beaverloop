@@ -119,12 +119,10 @@ def main():
         "lessons": lessons_for(paths, "pull_request" if base else "scheduled"),
     }
     (out / "review.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
-    learning = [item["lesson_candidate"] for item in history if "lesson_candidate" in item]
+    learning = [item["lesson_candidate"] for item in history]
     (out / "lesson-candidates.json").write_text(json.dumps(learning, ensure_ascii=False, indent=2))
     write_summary(head, event, scan, history)
-    if scan_exit == 1 and counts["block"] == 0:
-        return 0
-    return scan_exit
+    return int(counts["block"] > 0) if scan_exit == 1 else scan_exit
 
 
 if __name__ == "__main__":

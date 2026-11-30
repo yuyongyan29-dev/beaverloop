@@ -37,3 +37,21 @@ jobs:
       - run: beaverloop inspect . --json
       - run: python -m unittest discover -s tests -p test_inspection.py -v
       - run: python -m unittest discover -s tests -p test_architecture.py -v
+      - name: Check new structural debt using the trusted base
+        if: github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest'
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags origin "$BASE" "$HEAD"
+          git worktree add --detach "$RUNNER_TEMP/trusted-base" "$BASE"
+          policy="$RUNNER_TEMP/trusted-base/maintenance/audit.py"
+          if [[ "$BASE" == "15273f292737e076cc6583618a16145c28eaf73c" && ! -f "$policy" ]]; then
+            echo "First installation of the maintenance checks."
+            exit 0
+          fi
+          rc=0
+          python -I "$policy" --repo . --base "$BASE" --head "$HEAD" --output "$RUNNER_TEMP/scan.json" || rc=$?
+          test "$rc" -le 1
+          jq -e '.complete and all(.findings[]; .severity != "block")' "$RUNNER_TEMP/scan.json"
