@@ -351,7 +351,14 @@ class Engine:
             "pending_signals": len(self.events(state)),
             "latest_attempts": list(state["failure_notes"].values())[-8:],
             "rounds": [
-                {key: value for key, value in row.items() if key not in {"changes", "preview_html"}}
+                {
+                    **{
+                        key: value
+                        for key, value in row.items()
+                        if key not in {"changes", "preview_html"}
+                    },
+                    "paths": [change["path"] for change in row["changes"]],
+                }
                 for row in state["rounds"]
             ],
         }
@@ -402,6 +409,7 @@ class Engine:
             "test.failure": 0,
             "regression": 0,
             "feedback": 0,
+            "github.issue": 0,
             "performance": 1,
             "data.retry": 1,
         }
