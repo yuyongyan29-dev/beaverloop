@@ -22,6 +22,13 @@ def prior_decisions(directory: Path) -> list[dict[str, object]]:
     return list(read_json(path)["decisions"])
 
 
+def inherit_decisions(previous: Path, current: Path) -> None:
+    """Retain the last verified report before the successor can process its first event."""
+    receipt = previous / FILE
+    if receipt.is_file():
+        write_json(current / FILE, read_json(receipt))
+
+
 def _action(outcome: str, evidence: str, replayed: bool) -> tuple[str, str]:
     if evidence == "unconfirmed":
         return "hold", "hold-incomplete-platform-check"

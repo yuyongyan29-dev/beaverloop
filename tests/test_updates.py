@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from self_improve.cli import main
 from self_improve.engine import Engine, now
+from self_improve.maintenance_feed import FILE as MAINTENANCE_RECEIPT
 from self_improve.project import LoopError, git
 from self_improve.sandbox import ProbeResult
 from self_improve.updates import observe_revision, refresh_trial
@@ -52,6 +53,32 @@ class RevisionTests(unittest.TestCase):
             return ProbeResult(0, result, "")
 
         self.enterContext(patch.object(Engine, "check", side_effect=verify))
+
+    def test_first_proposal_after_handoff_receives_prior_verified_decisions_offline(self):
+        decision = {"pr": 7, "head": self.base, "decision": "merge"}
+        receipt = {
+            "signal": "github-maintenance-42-1",
+            "source_revision": self.base,
+            "decisions": [decision],
+        }
+        (self.engine.directory / MAINTENANCE_RECEIPT).write_text(json.dumps(receipt))
+        (self.repo / "note").write_text("change the observed source revision")
+        self.commit("advance")
+        successor = observe_revision(self.engine)
+        self.assertIsNotNone(successor)
+        self.assertEqual(
+            json.loads((successor.directory / MAINTENANCE_RECEIPT).read_text()), receipt
+        )
+        successor.signal("sample", "example", "Check the value")
+        seen = []
+
+        def propose(context, timeout):
+            seen.append(context["repository_decisions"])
+            return {"summary": "Fix the value", "files": {"value": "fixed"}}
+
+        for _ in successor.events(successor.load()):
+            successor.step(propose)
+        self.assertEqual(seen, [[decision]])
 
     def commit(self, message):
         git(self.repo, "add", ".")

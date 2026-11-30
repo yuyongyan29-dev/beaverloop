@@ -153,6 +153,7 @@ def watch(
                         engine = successor
                         state = engine.load()
                         local_stop = engine.directory / "stop.requested"
+                        next_github_read = 0.0
                         continue
                     from .engine import now
                     from .project import read_json

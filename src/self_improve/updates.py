@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import cast
 
 from .engine import Engine, Event, State, now, passed
+from .maintenance_feed import inherit_decisions
 from .project import LoopError, config_allows, git, read_json, snapshot, write_json
 from .sandbox import SandboxError
 
@@ -55,6 +56,7 @@ def _event(child: Engine, event: Event) -> None:
 
 
 def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
+    inherit_decisions(engine.directory, child.directory)
     new["predecessor"] = str(engine.directory)
     new["follow_head"] = old.get("follow_head", True)
     new["feedback"] = list(old["feedback"])
