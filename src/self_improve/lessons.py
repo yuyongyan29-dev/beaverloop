@@ -32,7 +32,9 @@ def _applies(lesson: Lesson, paths: list[str], triggers: set[str]) -> bool:
     )
 
 
-def lessons_for(paths: list[str], kind: str, *, purpose: str = "") -> list[Lesson]:
+def lessons_for(
+    paths: list[str], kind: str, *, purpose: str = "", visual_review: bool = False
+) -> list[Lesson]:
     """Select conditional precedents from the installed package using metadata only."""
     document = json.loads(
         files("self_improve").joinpath("maintenance_lessons.json").read_text(encoding="utf-8")
@@ -43,4 +45,6 @@ def lessons_for(paths: list[str], kind: str, *, purpose: str = "") -> list[Lesso
     if not _within_scope(paths, kind, purpose):
         return [lesson for lesson in lessons if lesson["id"] == "review-large-scope"]
     triggers = {kind, purpose, "*"}
+    if visual_review:
+        triggers.add("visual-review")
     return [lesson for lesson in lessons if _applies(lesson, paths, triggers)]

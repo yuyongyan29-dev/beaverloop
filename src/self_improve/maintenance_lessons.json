@@ -2,6 +2,15 @@
   "version": 1,
   "lessons": [
     {
+      "id": "hold-narrowed-preview",
+      "decision": "hold",
+      "kinds": ["visual-review"],
+      "paths": ["src/self_improve/preview.py", "src/self_improve/preview.html", "tests/browser/test_preview_browser.py"],
+      "when": "审阅响应式界面时，并排预览缩窄了每个版本，可能隐藏原本要验证的桌面控件。",
+      "evidence": ["用同一窗口宽度分别打开原页面与单版本预览，在布局切换点前后核对实际可见的控件或栏位。", "用键盘切换版本并操作同一控件，确认两个版本分别保留状态。"],
+      "sources": ["https://www.w3.org/TR/mediaqueries-4/#width", "https://github.com/mdn/css-examples/blob/65b08d2236b304d50d28a807a48c35f6889d902d/learn/media-queries/step3.html"]
+    },
+    {
       "id": "hold-hidden-fragment-destination",
       "decision": "hold",
       "kinds": ["form-navigation"],

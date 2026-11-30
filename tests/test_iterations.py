@@ -97,6 +97,8 @@ class IterationContracts(unittest.TestCase):
         def propose(c, _timeout):
             name = c["failed_check"]["id"]
             calls.append(name)
+            lessons = [item["id"] for item in c["maintenance_lessons"]]
+            self.assertEqual("hold-narrowed-preview" in lessons, name == "summary")
             return {
                 "summary": name,
                 "files": {"page.html": "<details><summary>Summary</summary>Detail</details>"}

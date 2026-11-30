@@ -39,6 +39,8 @@ class MaintenanceLessonsTests(unittest.TestCase):
             sources,
             {
                 "https://html.spec.whatwg.org/multipage/interaction.html#the-hidden-attribute",
+                "https://www.w3.org/TR/mediaqueries-4/#width",
+                "https://github.com/mdn/css-examples/blob/65b08d2236b304d50d28a807a48c35f6889d902d/learn/media-queries/step3.html",
                 f"{REPO}/pull/2",
                 f"{REPO}/pull/3",
                 f"{REPO}/pull/4",

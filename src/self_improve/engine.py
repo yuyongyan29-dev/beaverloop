@@ -18,7 +18,7 @@ from .discovery import discover_config, project_map
 from .lessons import lessons_for
 from .maintenance_feed import prior_decisions
 from .native_checks import check_platform, platform_contract
-from .preview import comparison, render
+from .preview import comparison, render, reopen_comparison
 from .project import (
     Change,
     LoopError,
@@ -737,6 +737,7 @@ class Engine:
                         list(sources),
                         event["kind"],
                         purpose=check.get("platform", {}).get("kind", ""),
+                        visual_review="preview" in check,
                     ),
                     "observed": observed(before),
                     "protected_checks": sorted(protected),
@@ -857,7 +858,7 @@ class Engine:
         if not 1 <= number <= len(rows) or "preview_html" not in rows[number - 1]:
             raise LoopError("Choose a round with a visual preview.")
         target = self.directory / f"round-{number}-preview.html"
-        target.write_text(rows[number - 1]["preview_html"], encoding="utf-8")
+        target.write_text(reopen_comparison(rows[number - 1]["preview_html"]), encoding="utf-8")
         return target
 
     def configure(self, goal: str | None, daily: int | None, pending: int | None) -> None:
