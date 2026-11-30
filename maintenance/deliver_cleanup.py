@@ -187,7 +187,7 @@ def validate(repo, temp):
             [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", pattern]
         )
     for command in commands:
-        subprocess.run(command, cwd=repo, env=env, check=True, timeout=1500)
+        subprocess.run(command, cwd=repo, env=env, stdout=sys.stderr, check=True, timeout=1500)
     git(repo, "diff", "--exit-code")
 
 
