@@ -60,6 +60,21 @@ class DiscoveryTests(unittest.TestCase):
             check["argv"], cwd=self.repo, capture_output=True, text=True, timeout=10, check=False
         )
 
+    def test_package_reexport_of_unittest_can_discover_and_run_real_cases(self):
+        revision = self.revision(
+            {
+                "tests/__init__.py": "import unittest\n",
+                "tests/test_add.py": PYTHON_TEST.replace(
+                    "import unittest", "from tests import unittest"
+                ),
+                "calc.py": "def add(a,b): return a+b\n",
+            }
+        )
+        config = discover_config(self.repo, revision)
+        self.assertEqual(config["allow"], ["calc.py"])
+        result = self.run_check(config["checks"][0])
+        self.assertEqual((result.returncode, result.stdout), (0, "PASS\n"), result)
+
     def test_committed_python_suite_protects_evidence_and_reports_real_assertion(self):
         sha = self.revision(
             {
