@@ -5,7 +5,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -93,9 +92,13 @@ class DeviceTests(unittest.TestCase):
             with self.subTest(fragment=fragment), self.assertRaises(LoopError):
                 _StaticFragment().feed(fragment)
 
-    def test_bridge_protocol_uses_only_its_private_device_and_ignores_external_urls(self):
-        # Exercise actual loopback HTTP while simulating only the absent Apple runtime.
+    def test_bridge_protocol_uses_its_private_device_and_app_receipt(self):
         commands = []
+        data = self.engine.directory / "container"
+        (data / "Documents").mkdir(parents=True)
+        (data / "Documents" / "receipt.json").write_text(
+            json.dumps({"count": 1, "text": "已选 2 件"})
+        )
 
         def tool(args, **_):
             commands.append(args)
@@ -107,29 +110,22 @@ class DeviceTests(unittest.TestCase):
             if args[2] == "create":
                 return UUID
             self.assertEqual(args[3], UUID)
-            if args[2] == "openurl":
-                url = args[4]
-                self.assertTrue(url.startswith("http://127.0.0.1:"))
-                with urllib.request.urlopen(url, timeout=2) as response:
-                    self.assertIn("connect-src 'self'", response.headers["Content-Security-Policy"])
-                    self.assertIn("已选 2 件", response.read().decode())
-                request = urllib.request.Request(
-                    url + "/result", data=json.dumps({"count": 1, "text": "已选 2 件"}).encode()
-                )
-                with urllib.request.urlopen(request, timeout=2) as response:
-                    self.assertEqual(response.status, 204)
+            if args[2] == "get_app_container":
+                return str(data)
             return ""
 
         with (
             patch("self_improve.devices._runtimes", return_value=[RUNTIME]),
             patch("self_improve.devices._simctl", side_effect=tool),
+            patch("self_improve.devices.build_preview_app", return_value=data / "Preview.app"),
         ):
             evidence = ios_preview(
                 self.engine, "summary.html", "result", "已选 2 件", RUNTIME, DEVICE
             )
         self.assertEqual(evidence["actual"], "已选 2 件")
         self.assertEqual(
-            [args[2] for args in commands[1:]], ["create", "bootstatus", "openurl", "delete"]
+            [args[2] for args in commands[1:]],
+            ["create", "bootstatus", "install", "launch", "get_app_container", "delete"],
         )
         self.assertEqual(len({args[1] for args in commands[1:]}), 1)
 

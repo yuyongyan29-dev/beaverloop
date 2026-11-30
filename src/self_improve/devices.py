@@ -1,4 +1,4 @@
-"""Explicit, isolated checks on a trial's WeChat template or iOS Safari preview."""
+"""Explicit, isolated checks on a trial's WeChat template or iOS WebKit preview."""
 
 from __future__ import annotations
 
@@ -6,15 +6,15 @@ import argparse
 import hashlib
 import html
 import json
+import platform
+import plistlib
 import re
-import secrets
 import subprocess
 import sys
 import tempfile
-import threading
+import time
 import uuid
 from html.parser import HTMLParser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -194,6 +194,83 @@ class _StaticFragment(HTMLParser):
         self.parts.append(html.escape(data))
 
 
+BUNDLE_ID = "dev.beaverloop.IsolatedPreview"
+
+
+def build_preview_app(folder: Path, markup: str, element: str) -> Path:
+    app = folder / "Preview.app"
+    app.mkdir()
+    sdk = subprocess.check_output(
+        [str(XCRUN), "--sdk", "iphonesimulator", "--show-sdk-path"], text=True, timeout=30
+    ).strip()
+    binary = app / "Preview"
+    subprocess.run(
+        [
+            str(XCRUN),
+            "--sdk",
+            "iphonesimulator",
+            "clang",
+            "-target",
+            f"{platform.machine()}-apple-ios15.0-simulator",
+            "-isysroot",
+            sdk,
+            "-fobjc-arc",
+            "-framework",
+            "UIKit",
+            "-framework",
+            "CoreGraphics",
+            "-framework",
+            "WebKit",
+            "-framework",
+            "Foundation",
+            str(Path(__file__).with_name("ios_preview.m")),
+            "-o",
+            str(binary),
+        ],
+        check=True,
+        timeout=120,
+    )
+    (app / "Info.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "CFBundleIdentifier": BUNDLE_ID,
+                "CFBundleExecutable": "Preview",
+                "CFBundleName": "Preview",
+                "CFBundlePackageType": "APPL",
+                "CFBundleVersion": "1",
+                "CFBundleShortVersionString": "1.0",
+                "MinimumOSVersion": "15.0",
+                "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
+                "UIDeviceFamily": [1, 2],
+                "LSRequiresIPhoneOS": True,
+                "UIApplicationSceneManifest": {
+                    "UIApplicationSupportsMultipleScenes": False,
+                    "UISceneConfigurations": {
+                        "UIWindowSceneSessionRoleApplication": [
+                            {
+                                "UISceneConfigurationName": "Preview",
+                                "UISceneDelegateClassName": "PreviewScene",
+                            }
+                        ]
+                    },
+                },
+                "UILaunchScreen": {},
+                "PreviewElement": element,
+            }
+        )
+    )
+    (app / "page.html").write_text(
+        '<!doctype html><meta charset="utf-8">'
+        '<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;">'
+        '<meta name="viewport" content="width=device-width">' + markup,
+        encoding="utf-8",
+    )
+    subprocess.run(
+        ["/usr/bin/codesign", "--force", "--sign", "-", str(app)], check=True, timeout=30
+    )
+    return app
+
+
 def ios_preview(
     engine: Engine, file: str, element: str, expected: str, runtime: str, device_type: str
 ) -> dict[str, object]:
@@ -210,80 +287,35 @@ def ios_preview(
         t["identifier"] == device_type and t.get("productFamily") == "iPhone" for t in types
     ):
         raise LoopError("请选择 Xcode 已列出的 iPhone 模拟器型号标识。")
-    token = secrets.token_urlsafe(30)
-    observed: dict[str, Any] = {}
-    finished = threading.Event()
-    script = f"""const items=document.querySelectorAll('#{element}');
-fetch('./{token}/result',{{method:'POST',body:JSON.stringify({{count:items.length,
-text:items.length===1?items[0].textContent:''}})}});"""
-    document = (
-        '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
-        + "".join(fragment.parts)
-        + f'<script nonce="{token}">{script}</script>'
-    ).encode()
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: object) -> None:
-            pass
-
-        def do_GET(self) -> None:
-            if self.path != f"/{token}":
-                self.send_error(404)
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header(
-                "Content-Security-Policy",
-                f"default-src 'none'; script-src 'nonce-{token}'; connect-src 'self'; base-uri 'none'; form-action 'none'",
-            )
-            self.end_headers()
-            self.wfile.write(document)
-
-        def do_POST(self) -> None:
-            if self.path != f"/{token}/result" or finished.is_set():
-                self.send_error(404)
-                return
-            size = self.headers.get("Content-Length", "")
-            if not size.isdecimal() or not 0 < int(size) <= 65_536:
-                self.send_error(400)
-                return
-            value = json.loads(self.rfile.read(int(size)))
-            if not isinstance(value, dict) or not isinstance(value.get("text"), str):
-                self.send_error(400)
-                return
-            observed.update(value)
-            finished.set()
-            self.send_response(204)
-            self.end_headers()
-
-    with (
-        tempfile.TemporaryDirectory(prefix="beaverloop-simulator-") as temp,
-        ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server,
-    ):
-        args = ["--set", temp]
+    with tempfile.TemporaryDirectory(prefix="beaverloop-simulator-") as temp:
+        workspace = Path(temp)
+        app = build_preview_app(workspace, "".join(fragment.parts), element)
+        device_set = workspace / "devices"
+        device_set.mkdir()
+        args = ["--set", str(device_set)]
         identifier = str(
             uuid.UUID(_simctl([*args, "create", "BeaverLoop", device_type, runtime], timeout=120))
         )
         try:
-            _simctl([*args, "bootstatus", identifier, "-b"], timeout=300)
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            try:
-                _simctl(
-                    [*args, "openurl", identifier, f"http://127.0.0.1:{server.server_port}/{token}"]
-                )
-                if not finished.wait(45):
-                    raise LoopError("模拟器没有回传页面元素，无法确认预览结果。")
-            finally:
-                server.shutdown()
-                thread.join()
+            _simctl([*args, "bootstatus", identifier, "-b"], timeout=480)
+            _simctl([*args, "install", identifier, str(app)], timeout=180)
+            _simctl([*args, "launch", identifier, BUNDLE_ID], timeout=120)
+            container = Path(
+                _simctl([*args, "get_app_container", identifier, BUNDLE_ID, "data"], timeout=60)
+            )
+            receipt = container / "Documents" / "receipt.json"
+            deadline = time.monotonic() + 90
+            while not receipt.is_file() and time.monotonic() < deadline:
+                time.sleep(0.2)
+            if not receipt.is_file():
+                raise LoopError("模拟器中的测试应用未返回页面元素。")
+            observed = json.loads(receipt.read_text(encoding="utf-8"))
             return {
-                **_evidence("ios-simulator-safari", source, element, expected, observed),
+                **_evidence("ios-simulator-webkit", source, element, expected, observed),
                 "runtime": runtime,
                 "device_type": device_type,
             }
         finally:
-            # The UUID is returned by create inside this private device set.
             _simctl([*args, "delete", identifier], timeout=120)
 
 
