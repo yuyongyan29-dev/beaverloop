@@ -133,6 +133,17 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 77)
                 self.assertTrue(result.stdout.startswith("UNCONFIRMED "), result.stdout)
 
+    def test_child_process_is_classified_before_it_can_run(self):
+        test = PYTHON_TEST.replace(
+            "self.assertEqual(add(3, 2), 5)",
+            "import subprocess, sys\n        subprocess.run([sys.executable, '-c', "
+            "\"open('child-started','w').close()\"], check=True)",
+        )
+        self.revision({"calc.py": "def add(a,b): return a+b\n", "test_calc.py": test})
+        result = self.run_check(discover_config(self.repo, "HEAD")["checks"][0])
+        self.assertEqual(result.returncode, 77)
+        self.assertFalse((self.repo / "child-started").exists())
+
     @unittest.skipUnless(shutil.which("node"), "requires Node.js")
     def test_node_reporter_ignores_timings_and_noise_and_distinguishes_runtime_errors(self):
         self.revision(

@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 from .project import LoopError, git
+from .web_entry import static_checks
 
 _JS = {".js", ".mjs", ".cjs"}
 _EXCLUDED = {"node_modules", "vendor", "dist", "build", "coverage", "__pycache__"}
@@ -77,6 +78,7 @@ def audit(event, args):
     if event in {"socket.connect", "socket.getaddrinfo", "socket.bind", "subprocess.Popen",
                  "os.system", "os.exec", "os.posix_spawn"}:
         external.append(event)
+        raise PermissionError("Automatic offline tests cannot access services or launch processes")
 
 sys.addaudithook(audit)
 sys.path[:0] = [str(package_root), str(root), str(root / "src")]
@@ -226,6 +228,11 @@ def project_map(repo: Path, revision: str) -> dict[str, object]:
     base, files = _tree(repo, revision)
     names = {n for n, (mode, _) in files.items() if _ordinary(mode) and _visible(n)}
     entries = _entrypoints(names)
+    entries.update(
+        n
+        for n in names
+        if PurePosixPath(n).name in {"index.html", "index.htm"} and len(PurePosixPath(n).parts) <= 2
+    )
     if "package.json" in names and files["package.json"][1] <= _MAX_CONTEXT:
         try:
             data = json.loads(git(repo, "cat-file", "blob", f"{base}:package.json"))
@@ -385,10 +392,17 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
             }
         )
         allowed.update(sources)
+    for page in static_checks(repo, base, set(files)):
+        if len(checks) >= _MAX_CHECKS:
+            break
+        checks.append(page)
+        paths = page["edit_paths"]
+        if isinstance(paths, list):
+            allowed.update(paths)
     if not checks:
         raise LoopError(
             "No supported offline test with directly imported implementation source was found. "
-            "Automatic discovery supports Python unittest and self-contained node:test suites. "
+            "Automatic discovery supports Python unittest, self-contained node:test suites, and static HTML entries with forms or links. "
             "Supply --config for other runners, layouts or service dependencies."
         )
     return {
