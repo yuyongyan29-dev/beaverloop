@@ -165,7 +165,7 @@ class GateTests(unittest.TestCase):
             patch.object(gate, "api", return_value=invalid),
             patch.object(gate, "run") as runner,
         ):
-            with self.assertRaisesRegex(gate.Hold, "Strict required"):
+            with self.assertRaisesRegex(gate.Hold, "up-to-date branch"):
                 gate.merge(self.receipt)
             runner.assert_not_called()
 
@@ -186,6 +186,13 @@ class GateTests(unittest.TestCase):
                     }
                 }
             )
+
+    def test_required_jobs_must_belong_to_github_actions(self):
+        checks = self.rules["required_status_checks"]
+        self.assertTrue(gate.required_ci(checks))
+        other = [{**row, "app_id": 123} for row in checks["checks"]]
+        self.assertFalse(gate.required_ci({"strict": True, "checks": other}))
+        self.assertFalse(gate.required_ci({"strict": True, "checks": checks["checks"][:1]}))
 
     def test_base_advancing_before_write_blocks_and_squash_readback_verifies_races(self):
         with (
