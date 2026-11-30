@@ -9,8 +9,10 @@ import time
 from pathlib import Path
 
 from .agent import host_proposer
+from .delivery import export_reviewed, publish_reviewed, queue_issue
 from .engine import BusyError, Engine
 from .project import LoopError
+from .release import release_reviewed
 from .sandbox import SandboxError
 
 
@@ -45,6 +47,27 @@ def parser() -> argparse.ArgumentParser:
     send.add_argument("id")
     send.add_argument("kind")
     send.add_argument("message")
+    export = commands.add_parser(
+        "export", help="Reverify reviewed rounds and create local commits in a new copy."
+    )
+    export.add_argument("destination", type=Path)
+    issue = commands.add_parser(
+        "issue", help="Read one issue into the trial without posting a response."
+    )
+    issue.add_argument("repo")
+    issue.add_argument("number", type=int)
+    publish = commands.add_parser(
+        "publish-pr", help="Push reviewed rounds and open a PR in your named fork."
+    )
+    publish.add_argument("repo")
+    publish.add_argument("destination", type=Path)
+    release = commands.add_parser(
+        "release", help="Authorize merge and GitHub release on the named fork."
+    )
+    release.add_argument("repo")
+    release.add_argument("number", type=int)
+    release.add_argument("tag")
+    release.add_argument("--head", required=True, help="Reviewed full Git commit ID.")
     preview = commands.add_parser(
         "preview", help="Save the before/after comparison for a visual round."
     )
@@ -117,6 +140,18 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "init":
             engine.initialize(args.repo, args.config, args.revision)
             print(f"Trial ready: {engine.worktree}")
+        elif args.command == "export":
+            print(export_reviewed(engine, args.destination))
+        elif args.command == "issue":
+            print(
+                "Issue queued."
+                if queue_issue(engine, args.repo, args.number)
+                else "Issue already recorded."
+            )
+        elif args.command == "publish-pr":
+            print(publish_reviewed(engine, args.destination, args.repo))
+        elif args.command == "release":
+            print(release_reviewed(engine, args.repo, args.number, args.tag, args.head))
         elif args.command == "preview":
             print(engine.preview(args.round))
         elif args.command == "status":
