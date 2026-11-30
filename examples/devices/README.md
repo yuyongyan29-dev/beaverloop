@@ -22,3 +22,5 @@ python -m self_improve.devices ios-preview --state ~/trial-my-app --file summary
 ```sh
 python -m self_improve.wechat_simulator --state ~/trial-beaverloop --fixture examples/wechat_simulator --guest-home "$GUEST_PROFILE_HOME" --ide-port "$GUEST_IDE_PORT" --automator "$AUTOMATOR_PATH"
 ```
+
+已用官方客户端回放计数从 0 经点击变为 1 的协议。实际启动开发者工具时，游客控制端口只监听本机，当前安装版的自动化端口监听所有网络接口，适配器会在点击前停止。用官方普通打开入口也能启动该游客项目。该环境的实际页面点击仍待验收。
