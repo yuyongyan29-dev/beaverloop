@@ -43,6 +43,9 @@ def parser() -> argparse.ArgumentParser:
         "--config", type=Path, help="Override automatic discovery with frozen project checks."
     )
     initialize.add_argument("--revision", default="HEAD")
+    initialize.add_argument(
+        "--host", choices=["codex", "pi"], help="Choose the installed proposal host."
+    )
     initialize.add_argument("--focus", choices=["repairs", "structure"], default="repairs")
     for command, help_text in {
         "start": "Start a detached controller.",
@@ -54,6 +57,9 @@ def parser() -> argparse.ArgumentParser:
     }.items():
         command_parser = commands.add_parser(command, help=help_text)
         if command == "start":
+            command_parser.add_argument(
+                "--host", choices=["codex", "pi"], help="Choose the host for a new project trial."
+            )
             command_parser.add_argument(
                 "--focus",
                 choices=["repairs", "structure"],
@@ -218,7 +224,7 @@ def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
     if args.command == "refresh":
         print(refresh_trial(engine, args.destination, args.revision).directory)
     elif args.command == "init":
-        engine.initialize(args.repo, args.config, args.revision, focus=args.focus)
+        engine.initialize(args.repo, args.config, args.revision, focus=args.focus, host=args.host)
         print(f"Trial ready: {engine.worktree}")
     elif args.command == "export":
         print(export_reviewed(engine, args.destination))
@@ -252,7 +258,9 @@ def main(argv: list[str] | None = None) -> int:
         directory = args.state or default_state(args.repo if args.command == "init" else Path.cwd())
         engine = Engine(directory)
         if args.state is None and args.command == "start" and not engine.directory.exists():
-            engine.initialize(Path.cwd(), None, "HEAD", focus=args.focus or "repairs")
+            engine.initialize(
+                Path.cwd(), None, "HEAD", focus=args.focus or "repairs", host=args.host
+            )
         stop = engine.directory / "stop.requested"
         if args.command in {
             "status",
@@ -296,6 +304,12 @@ def main(argv: list[str] | None = None) -> int:
             engine.resume()
             print(engine.load()["activity"])
         elif args.command == "start":
+            if args.host and engine.load()["settings"].get("host", "codex") != args.host:
+                raise LoopError(
+                    "This trial uses another host. Select it in a new trial with 'init . --host "
+                    + args.host
+                    + "'."
+                )
             if args.focus and engine.load().get("focus", "repairs") != args.focus:
                 raise LoopError(
                     "This trial already has a different focus. Use 'beaverloop --state <new-directory> init . --focus "

@@ -91,10 +91,11 @@ class StructuralTrialTests(unittest.TestCase):
             patch("self_improve.cli.start") as start,
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            self.assertEqual(main(["start"]), 0)
+            self.assertEqual(main(["start", "--host", "pi"]), 0)
             engine = Engine(default_state(self.repo))
             self.assertEqual(engine.load()["repo"], str(self.repo))
-            self.assertEqual(main(["start"]), 0)
+            self.assertEqual(engine.load()["settings"]["host"], "pi")
+            self.assertEqual(main(["start", "--host", "pi"]), 0)
             self.assertEqual(start.call_count, 2)
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(main(["--state", str(engine.directory), "status"]), 0)

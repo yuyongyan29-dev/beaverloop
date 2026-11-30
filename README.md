@@ -17,7 +17,7 @@ beaverloop inspect /path/to/project
 
 ## 让项目持续改进
 
-在 macOS 上，进入自己的 Git 项目目录，使用已登录的 Codex CLI；Pi 用户可按下方自定义配置选择宿主。
+在 macOS 上，用已登录的 Codex CLI 或 Pi，进入自己的 Git 项目目录。只安装了 Pi 时会自动选用它；两个助手都安装时，可在首次启动时指定 `beaverloop start --host pi`。
 
 ```sh
 beaverloop start

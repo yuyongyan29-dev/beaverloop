@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -258,7 +259,13 @@ class Engine:
         self.inbox = self.directory / "signals"
 
     def initialize(
-        self, repo: Path, config: Path | None, revision: str, *, focus: str = "repairs"
+        self,
+        repo: Path,
+        config: Path | None,
+        revision: str,
+        *,
+        focus: str = "repairs",
+        host: str | None = None,
     ) -> None:
         if focus not in {"repairs", "structure"} or (config and focus == "structure"):
             raise LoopError(
@@ -288,6 +295,12 @@ class Engine:
                     "agent_timeout": 120,
                     "check_timeout": 30,
                 }
+        if host is not None:
+            if host not in {"codex", "pi"}:
+                raise LoopError("Choose codex or pi as the proposal host.")
+            settings["host"] = host
+        elif not config and not shutil.which("codex") and shutil.which("pi"):
+            settings["host"] = "pi"
         names = tracked(root, base)
         mapping = project_map(root, base)
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=False)
