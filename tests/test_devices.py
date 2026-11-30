@@ -1,5 +1,7 @@
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -53,6 +55,25 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual(verify(0, "尚未选择")["actual"], "尚未选择")
         with self.assertRaisesRegex(LoopError, "实际文字"):
             verify(1, "已选 2 件")
+
+    @unittest.skipUnless(os.environ.get("BEAVERLOOP_IOS_SMOKE") == "1", "opt-in simulator boot")
+    def test_actual_isolated_simulator_reads_the_reviewed_fragment(self):
+        rows = json.loads(
+            subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"])
+        )
+        pairs = [
+            (runtime, device["deviceTypeIdentifier"])
+            for runtime, devices in rows["devices"].items()
+            if ".iOS-" in runtime
+            for device in devices
+            if device["name"].startswith("iPhone") and device["isAvailable"]
+        ]
+        self.assertTrue(
+            pairs, "Install an iOS Simulator runtime with an available iPhone device type."
+        )
+        runtime, device = pairs[-1]
+        result = ios_preview(self.engine, "summary.html", "result", "已选 2 件", runtime, device)
+        self.assertEqual(result["actual"], "已选 2 件")
 
     def test_untracked_or_manual_inputs_never_reach_the_device(self):
         (self.engine.worktree / "outside.html").write_text("<p>altered</p>")
