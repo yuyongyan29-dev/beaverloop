@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -5,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from self_improve.cli import main
 from self_improve.engine import Engine, now
 from self_improve.project import LoopError, git
 from self_improve.sandbox import ProbeResult
@@ -119,6 +122,63 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(self.probes, ["fixed"])
         self.assertFalse(self.engine.step(lambda *_: self.fail("retired trial spent tokens")))
         self.assertFalse(next_trial.step(lambda *_: self.fail("daily call budget was reset")))
+
+    def project_command(self, *args):
+        with (
+            contextlib.chdir(self.repo),
+            patch("self_improve.cli.default_state", return_value=self.engine.directory),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(main(list(args)), 0)
+        return output.getvalue().strip()
+
+    def next_revision_with_pending_round(self):
+        self.previous_round()
+        parent = self.engine.load()
+        parent["rounds"][0]["preview_html"] = "old preview"
+        self.engine.save(parent)
+        (self.repo / "value").write_text("new base")
+        self.commit("next revision")
+        child = observe_revision(self.engine)
+        state = child.load()
+        row = dict(parent["rounds"][0])
+        row.update(
+            summary="Fix the current revision",
+            status="pending",
+            preview_html="new preview",
+            changes=[{"path": "value", "before": "new base", "after": "fixed"}],
+        )
+        state["rounds"] = [row]
+        (child.worktree / "value").write_text("fixed")
+        child.save(state)
+        return child
+
+    def test_project_reviews_and_exports_the_current_round_but_can_inspect_archived_rounds(self):
+        child = self.next_revision_with_pending_round()
+        self.assertEqual(
+            json.loads(self.project_command("status"))["worktree"], str(child.worktree)
+        )
+        self.assertIn("1. Fix the current revision", self.project_command("status", "--summary"))
+        self.assertEqual(Path(self.project_command("preview", "1")).read_text(), "new preview")
+        self.assertEqual(
+            Path(
+                self.project_command("--state", str(self.engine.directory), "preview", "1")
+            ).read_text(),
+            "old preview",
+        )
+        self.project_command("accept", "1")
+        self.assertEqual(child.load()["rounds"][0]["status"], "reviewed")
+        destination = self.root / "result"
+        self.project_command("export", str(destination))
+        self.assertEqual(git(destination, "rev-parse", "HEAD^").strip(), child.load()["base"])
+
+    def test_project_rejection_only_updates_the_current_round_and_worktree(self):
+        child = self.next_revision_with_pending_round()
+        self.project_command("reject", "1", "--reason", "Keep new base")
+        self.assertEqual(child.load()["rounds"][0]["status"], "rejected")
+        self.assertEqual((child.worktree / "value").read_text(), "new base")
+        self.assertEqual(self.engine.load()["rounds"][0]["status"], "reviewed")
+        self.assertEqual((self.engine.worktree / "value").read_text(), "fixed")
 
     def test_verified_old_fix_missing_from_new_baseline_is_reproduced_in_new_trial(self):
         self.previous_round()

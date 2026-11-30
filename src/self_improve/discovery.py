@@ -270,7 +270,7 @@ def project_map(repo: Path, revision: str) -> dict[str, object]:
     }
 
 
-def _python_modules(source: str) -> tuple[set[str], bool, bool]:
+def _python_modules(source: str, path: str = "") -> tuple[set[str], bool, bool]:
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError):
@@ -279,9 +279,20 @@ def _python_modules(source: str) -> tuple[set[str], bool, bool]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             imports.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            imports.add(node.module)
-            imports.update(f"{node.module}.{alias.name}" for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level:
+                package = list(PurePosixPath(path).parent.parts)
+                if package[:1] == ["src"]:
+                    package = package[1:]
+                if node.level > len(package):
+                    continue
+                module = ".".join(
+                    [*package[: len(package) - node.level + 1], *([module] if module else [])]
+                )
+            if module:
+                imports.add(module)
+                imports.update(f"{module}.{alias.name}" for alias in node.names)
     roots = {name.partition(".")[0] for name in imports}
     environment = {"os.getenv", "os.environ", "os.environb"}.intersection(imports) or re.search(
         r"\bos\.(?:environb?|getenv)\b", source
@@ -289,7 +300,22 @@ def _python_modules(source: str) -> tuple[set[str], bool, bool]:
     test_code = roots.intersection({"unittest", "pytest", "nose", "hypothesis"}) or any(
         isinstance(node, ast.Assert) for node in ast.walk(tree)
     )
-    return imports, "unittest" in roots and not environment, not test_code and not environment
+    wrapped_unittest = any(name.endswith(".unittest") for name in imports) and any(
+        isinstance(node, ast.ClassDef)
+        and any(
+            isinstance(base, ast.Attribute)
+            and base.attr == "TestCase"
+            and isinstance(base.value, ast.Name)
+            and base.value.id == "unittest"
+            for base in node.bases
+        )
+        for node in ast.walk(tree)
+    )
+    return (
+        imports,
+        ("unittest" in roots or wrapped_unittest) and not environment,
+        not test_code and not environment,
+    )
 
 
 def _js_paths(name: str, module: str) -> list[str]:
@@ -333,7 +359,7 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
     for name in tests:
         test_source = read(name)
         if name.endswith(".py"):
-            imports, is_unittest, _ = _python_modules(test_source)
+            imports, is_unittest, _ = _python_modules(test_source, name)
             if not is_unittest:
                 continue
             sources = {
