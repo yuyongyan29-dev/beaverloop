@@ -159,6 +159,7 @@ def _local_process(
         ports_allowed = '(remote ip "localhost:*")'
     policy = (
         f"(version 1)(allow default)(deny network-outbound)(allow network-outbound {ports_allowed})"
+        '(deny process-exec (literal "/usr/bin/open"))'
         '(deny file-write*)(allow file-write* (subpath (param "GUEST")) '
         '(subpath (param "SCRATCH")) (literal "/dev/null"))'
         '(deny file-read* (subpath (param "PERSONAL_WECHAT")) (subpath (param "KEYCHAINS")))'
