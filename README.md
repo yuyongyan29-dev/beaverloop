@@ -99,4 +99,6 @@ python -m ruff check
 python -m unittest discover -s tests -v
 ```
 
+本仓库每天在 GitHub 检查代码债务、风险改动和最近合并的验证记录。参与贡献或维护时，请按[维护说明](maintenance/README.md)核对当前提交和已有经验。
+
 设计详见 [PRD](PRD.md)，采用 [MIT 许可证](LICENSE)。

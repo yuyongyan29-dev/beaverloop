@@ -1,0 +1,153 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+AUDIT = Path(__file__).resolve().parents[1] / "maintenance" / "audit.py"
+
+
+class MaintenanceAuditTests(unittest.TestCase):
+    def setUp(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.repo = tmp / "subject"
+        self.repo.mkdir()
+        self.output = tmp / "audit.json"
+        self.git("init", "-q")
+        self.git("config", "user.name", "Fixture")
+        self.git("config", "user.email", "fixture@example.invalid")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.repo), *args]).decode().strip()
+
+    def write(self, path, text):
+        target = self.repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def scan(self, head, base=None):
+        argv = [
+            sys.executable,
+            "-I",
+            "-B",
+            str(AUDIT),
+            "--repo",
+            str(self.repo),
+            "--head",
+            head,
+            "--output",
+            str(self.output),
+        ]
+        if base is not None:
+            argv += ["--base", base]
+        result = subprocess.run(argv, cwd=self.repo, capture_output=True, timeout=20, check=False)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(result.stderr, b"")
+        report = json.loads(self.output.read_text())
+        self.assertEqual(set(report), {"base", "head", "findings", "complete"})
+        self.assertEqual((report["base"], report["head"]), (base, head))
+        for finding in report["findings"]:
+            self.assertEqual(set(finding), {"rule", "path", "symbol", "detail", "severity"})
+        return result.returncode, report
+
+    def test_delta_uses_committed_snapshots_and_does_not_reopen_old_debt(self):
+        body = "def f(x):\n" + "    if x: return x\n" * 8
+        self.write("old.py", body)
+        self.write("a.py", "import b")
+        self.write("b.py", "import a")
+        base = self.commit()
+        code, report = self.scan(base)
+        self.assertEqual(code, 0)
+        self.assertTrue(report["complete"])
+        self.assertEqual(
+            [(r["rule"], r["severity"]) for r in report["findings"]],
+            [("complex-function", "debt"), ("import-cycle", "debt")],
+        )
+        (self.repo / "old.py").rename(self.repo / "renamed.py")
+        (self.repo / "a.py").unlink()
+        self.write("unrelated.py", "pass")
+        head = self.commit()
+        self.write("unrelated.py", "this change is not committed !!!")
+        code, report = self.scan(head, base)
+        self.assertEqual((code, report["findings"]), (0, []))
+        self.write("unrelated.py", "pass")
+        self.write("renamed.py", body + "    if x: return 2\n")
+        next_head = self.commit()
+        code, report = self.scan(next_head, base)
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            [(f["path"], f["rule"], f["severity"]) for f in report["findings"]],
+            [("renamed.py", "complex-function", "review")],
+        )
+        self.assertIn("Previously 8, now 9", report["findings"][0]["detail"])
+
+    def test_static_security_and_changed_protected_paths(self):
+        self.write(".github/workflows/job.yml", "name: old\n")
+        self.write("base.py", "def f(code): return eval(code)\n")
+        base = self.commit()
+        self.write("base.py", "# existing call moved one line\ndef f(code): return eval(code)\n")
+        self.write("a.py", "import b\n")
+        self.write("b.py", "import a\n")
+        self.write(
+            "new.py",
+            "from subprocess import run as run_task\n"
+            "from builtins import exec as execute\n"
+            "def apply(job, code):\n"
+            "    run_task(job, shell=True)\n"
+            "    run_task(job, shell=False)\n"
+            "    execute(code)\n",
+        )
+        self.write("x.py", "raise RuntimeError('must never be imported')\n")
+        self.write("src/self_improve/architecture.py", "raise RuntimeError('untrusted analyzer')\n")
+        (self.repo / ".github/workflows/job.yml").unlink()
+        head = self.commit()
+        code, report = self.scan(head, base)
+        self.assertEqual(code, 1)
+        self.assertTrue(report["complete"])
+        self.assertEqual(
+            [(r["rule"], r["path"], r["severity"]) for r in report["findings"]],
+            [
+                ("dynamic-execution", "new.py", "review"),
+                ("import-cycle", "a.py", "review"),
+                ("shell-execution", "new.py", "block"),
+                ("trusted-path", ".github/workflows/job.yml", "review"),
+                ("trusted-path", "src/self_improve/architecture.py", "review"),
+            ],
+        )
+        self.assertIn("Deleted", report["findings"][-2]["detail"])
+
+    @unittest.skipIf(
+        os.name == "nt", "fixture needs a POSIX symlink and control character filename"
+    )
+    def test_scope_gaps_are_reported_without_following_links_or_printing_source(self):
+        self.write("bad\nname.py", "source payload must not appear in the report @owner !")
+        self.write("big.py", "#" * 256001)
+        (self.repo / "link.py").symlink_to(self.output)
+        (self.repo / "encoding.py").write_bytes(b"\xff")
+        head = self.commit()
+        code, report = self.scan(head)
+        self.assertEqual(code, 2)
+        self.assertFalse(report["complete"])
+        self.assertEqual(
+            [f["path"] for f in report["findings"]],
+            ["bad\\u000aname.py", "big.py", "encoding.py", "link.py"],
+        )
+        self.assertNotIn("payload", self.output.read_text())
+        self.assertNotIn("@owner", self.output.read_text())
+
+    def test_invalid_reference_and_noncommit_objects_are_technical_failures(self):
+        self.write("file.py", "pass")
+        head = self.commit()
+        for value in ["HEAD", head[:7], "a" * 40, self.git("rev-parse", "HEAD:file.py")]:
+            with self.subTest(value=value):
+                code, report = self.scan(value)
+                self.assertEqual(code, 2)
+                self.assertFalse(report["complete"])
+                self.assertEqual(report["findings"][0]["rule"], "scan-coverage")
