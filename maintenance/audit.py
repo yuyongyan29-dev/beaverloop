@@ -42,6 +42,8 @@ TRUSTED_FILES = {
         f"src/self_improve/{name}.py"
         for name in (
             "__init__",
+            "__main__",
+            "cli",
             "agent",
             "architecture",
             "delivery",

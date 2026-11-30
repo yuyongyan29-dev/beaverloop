@@ -159,6 +159,18 @@ class MaintenanceAuditTests(unittest.TestCase):
         )
         self.assertNotIn("EXAMPLE_API_KEY", self.output.read_text())
 
+    def test_changes_to_program_command_entrypoints_require_review(self):
+        self.write("readme.md", "initial")
+        base = self.commit()
+        for name in ["cli", "__main__"]:
+            self.write(f"src/self_improve/{name}.py", "value = 1")
+        code, report = self.scan(self.commit(), base)
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            [(row["path"], row["severity"]) for row in report["findings"]],
+            [("src/self_improve/__main__.py", "review"), ("src/self_improve/cli.py", "review")],
+        )
+
     def test_invalid_reference_and_noncommit_objects_are_technical_failures(self):
         self.write("file.py", "pass")
         head = self.commit()
