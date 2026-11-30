@@ -108,7 +108,7 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     unconfirmed: set[str] = set()
     failing: set[str] = set()
     if guarded:
-        with snapshot(child.worktree, set(new["tracked"])) as fresh:
+        with snapshot(child.worktree, child.snapshot_paths(new, set(new["tracked"]))) as fresh:
             for check_id in sorted(guarded):
                 if check_id not in previous or current.get(check_id) != previous[check_id]:
                     unconfirmed.add(check_id)

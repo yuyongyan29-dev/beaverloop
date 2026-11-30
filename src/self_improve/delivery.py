@@ -91,7 +91,9 @@ def _export(engine: Engine, state: State, target: Path) -> Path:
         base_time = int(git(target, "show", "-s", "--format=%ct", "HEAD"))
         settings = state["settings"]
         checks = {c["id"]: c for c in settings["checks"]}
-        with snapshot(target, set(state["tracked"])) as baseline:
+        with snapshot(
+            target, engine.snapshot_paths(state, set(state["tracked"]), root=target)
+        ) as baseline:
             required = engine.passing_checks(baseline, settings, set(checks))
         withheld = {r["check"] for r in state["rounds"] if r["status"] != "reviewed"}
         for row in rows:
@@ -117,7 +119,8 @@ def _export(engine: Engine, state: State, target: Path) -> Path:
             )
             required.add(primary)
             required.update(set(row["verified_checks"]) - withheld)
-            with snapshot(target, set(git(target, "ls-files", "-z").split("\0")) - {""}) as frozen:
+            names = set(git(target, "ls-files", "-z").split("\0")) - {""}
+            with snapshot(target, engine.snapshot_paths(state, names, root=target)) as frozen:
                 for name in sorted(required):
                     if name not in checks or not passed(
                         engine.check(frozen, checks[name], settings), checks[name]

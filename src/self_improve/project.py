@@ -45,6 +45,7 @@ def git(repo: Path, *args: str) -> str:
     result = subprocess.run(
         [
             "git",
+            "--no-replace-objects",
             "-C",
             str(repo),
             "-c",
@@ -61,6 +62,25 @@ def git(repo: Path, *args: str) -> str:
     if result.returncode:
         raise LoopError(result.stderr.decode(errors="replace").strip())
     return result.stdout.decode("utf-8")
+
+
+def committed_blobs(repo: Path, revision: str, names: set[str]) -> dict[str, tuple[str, int]]:
+    """Return the object ID and byte count of each explicitly named ordinary file."""
+    if not names:
+        return {}
+    rows = git(
+        repo, "--literal-pathspecs", "ls-tree", "--full-tree", "-lz", revision, "--", *sorted(names)
+    )
+    files = {}
+    for row in rows.split("\0"):
+        if row.startswith(("100644 blob ", "100755 blob ")):
+            metadata, name = row.split("\t", 1)
+            _, _, oid, size = metadata.split()
+            files[name] = (oid, int(size))
+    missing = names - files.keys()
+    if missing:
+        raise LoopError("Expected ordinary committed files: " + ", ".join(sorted(missing)))
+    return files
 
 
 def safe_path(root: Path, name: str) -> Path:

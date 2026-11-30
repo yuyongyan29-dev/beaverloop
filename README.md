@@ -98,7 +98,7 @@ python examples/report/run_demo.py
 | [JMESPath](https://github.com/jmespath/jmespath.py/tree/2812594e69d43098ef60f81f4efc404c071b0418) | 在该提交以结构模式启动，已有词法分析单测实际执行了目标函数的 54 行；候选改动将该函数的分支决策从 22 个降到 17 个，改前改后各通过 991 项原项目测试 |
 | [报表双路径](examples/report/config.json) | 正常路径保持安静，重复导出触发第二轮，第一轮结果持续通过 |
 | [扩展弹窗](examples/extension/README.md)与[桌面窗口](examples/platforms/README.md) | 在临时测试浏览器核对静态扩展的实际文字；在 macOS 原生窗口点击控件、读取状态和耗时 |
-| [小程序模板与手机预览](examples/devices/) | 微信开发者工具离线编译并渲染绑定数据；iOS 独立模拟器已回读本地静态页面元素。微信模拟器另有专用游客实例的计数点击验收入口 |
+| [小程序模板与手机预览](examples/devices/) | 可在指定提交上批量核对微信模板的文字和条件节点，查看逐项结果。iOS 独立模拟器已回读本地静态页面元素。微信模拟器另有专用游客实例的计数点击验收入口 |
 
 [四组对照评测](benchmarks/README.md)对同一代码、模型、权限、预算和事件流比较有效修复与代价。出厂的自动发现覆盖可识别的离线测试和静态页面入口，其他业务流程需提供验收。平台的本地试跑与 GitHub 的版本发布都可以在不接入生产数据的情况下使用。
 

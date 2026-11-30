@@ -43,6 +43,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 f"{REPO}/pull/4",
                 f"{REPO}/pull/6",
                 f"{REPO}/actions/runs/46409119810",
+                f"{REPO}/blob/v0.3.1/src/self_improve/native_checks.py",
                 f"{REPO}/actions/runs/46418216613",
             },
         )

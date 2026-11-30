@@ -29,6 +29,17 @@
           "count": 0
         }
       }
+    },
+    {
+      "id": "selection-absent",
+      "cases": ["empty-state"],
+      "platform": {
+        "kind": "wechat-template",
+        "file": "summary.wxml",
+        "id": "selection",
+        "expect_absent": true,
+        "data": {"count": 0}
+      }
     }
   ]
 }

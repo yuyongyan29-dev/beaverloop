@@ -9,6 +9,7 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from glob import has_magic
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
@@ -22,6 +23,7 @@ from .preview import comparison, render
 from .project import (
     Change,
     LoopError,
+    committed_blobs,
     config_allows,
     content_at,
     git,
@@ -533,6 +535,16 @@ class Engine:
             state["pending_write"] = []
             self.save(state)
 
+    def snapshot_paths(
+        self, state: State, names: set[str], *, root: Path | None = None
+    ) -> set[str]:
+        """Select the complete declared input set for a standalone native template trial."""
+        templates = _template_inputs(state)
+        if not templates:
+            return names
+        committed_blobs(root or self.worktree, state["base"], templates)
+        return templates
+
     def ensure_baseline(self, state: State) -> None:
         if git(self.worktree, "rev-parse", "HEAD").strip() != state["base"]:
             raise LoopError(
@@ -571,7 +583,7 @@ class Engine:
         if state.get("verifying"):
             self.ensure_baseline(state)
             names = set(state["tracked"]) | set(effective_changes(state["rounds"]))
-            with snapshot(self.worktree, names) as baseline:
+            with snapshot(self.worktree, self.snapshot_paths(state, names)) as baseline:
                 self.verify_proposal(state, baseline)
             return True
         queue = self.events(state)
@@ -607,7 +619,7 @@ class Engine:
             and ("area" not in item or item["area"] not in waiting_areas)
         ]
         names = set(state["tracked"]) | set(effective_changes(state["rounds"]))
-        with snapshot(self.worktree, names) as baseline:
+        with snapshot(self.worktree, self.snapshot_paths(state, names)) as baseline:
             for check in candidates:
                 try:
                     before = self.check(baseline, check, settings)
@@ -914,7 +926,7 @@ class Engine:
             state["feedback"].append(reject_reason[:1000])
             settings = state["settings"]
             names = set(state["tracked"]) | set(previous)
-            with snapshot(self.worktree, names) as replay:
+            with snapshot(self.worktree, self.snapshot_paths(state, names)) as replay:
                 materialize(
                     replay,
                     [
@@ -977,6 +989,19 @@ class Engine:
                 state, f"Round {number} rejected. Independent rounds replayed and verified."
             )
             self.recover(state)
+
+
+def _template_inputs(state: State) -> set[str]:
+    settings = state["settings"]
+    if state.get("auto_discovery") is not False or any(map(has_magic, settings["allow"])):
+        return set()
+    templates = set()
+    for check in settings["checks"]:
+        platform = check.get("platform", {})
+        if platform.get("kind") != "wechat-template" or "preview" in check:
+            return set()
+        templates.add(platform["file"])
+    return templates if set(settings["allow"]) <= templates else set()
 
 
 def contract_digest(settings: Settings) -> str:

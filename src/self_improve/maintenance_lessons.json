@@ -50,10 +50,10 @@
       "id": "hold-incomplete-platform-check",
       "decision": "hold",
       "kinds": ["github.ci", "ios", "ios-simulator", "ci_failure"],
-      "paths": ["src/self_improve/devices.py", "src/self_improve/ios_preview.m", "tests/test_devices.py", "examples/devices/*", ".github/workflows/checks.yml"],
+      "paths": ["src/self_improve/devices.py", "src/self_improve/ios_preview.m", "tests/test_devices.py", "examples/devices/*", ".github/workflows/checks.yml", "src/self_improve/template_verification.py", "src/self_improve/native_checks.py"],
       "when": "所需平台检查超时、跳过、未启动或只完成准备工作。主分支运行 46409119810 曾在读取 iOS 模拟器应用数据容器时超时。",
-      "evidence": ["保留未完成的步骤和对应提交，报告本次已有结果。", "在相同提交、目标平台和正常入口重新运行，读回受测应用的实际输出后再记录通过。"],
-      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46409119810", "https://github.com/yuyongyan29-dev/beaverloop/pull/3"]
+      "evidence": ["保留未完成的步骤和对应提交，报告本次已有结果。", "在相同提交、目标平台和正常入口重新运行，读回受测应用的实际输出后再记录通过。", "验证条件节点时记录同一提交在两组数据下的实际节点数。先从原始提交确认指定路径是普通文件。模板缺失、编译失败或缺少依赖时，将该项记为无法核实。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46409119810", "https://github.com/yuyongyan29-dev/beaverloop/pull/3", "https://github.com/yuyongyan29-dev/beaverloop/blob/v0.3.1/src/self_improve/native_checks.py"]
     },
     {
       "id": "hold-stale-generation",

@@ -37,6 +37,13 @@ def parser() -> argparse.ArgumentParser:
     inspect.add_argument(
         "--json", action="store_true", help="Print the complete machine-readable evidence."
     )
+    verify = commands.add_parser(
+        "verify-templates",
+        help="Check declared WeChat template states at one commit without a trial.",
+    )
+    verify.add_argument("repo", type=Path, nargs="?", default=Path("."))
+    verify.add_argument("--revision", default="HEAD")
+    verify.add_argument("--config", type=Path, required=True)
     initialize = commands.add_parser("init", help="Create a trial from a committed Git version.")
     initialize.add_argument("repo", type=Path)
     initialize.add_argument(
@@ -240,17 +247,25 @@ def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
         print(release_reviewed(engine, args.repo, args.number, args.tag, args.head))
 
 
+def _read_project(args: argparse.Namespace) -> int:
+    if args.command == "verify-templates":
+        from .template_verification import verify_templates
+
+        code, result = verify_templates(args.repo, args.revision, args.config)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return code
+    report = inspect_project(args.repo, args.revision)
+    print(
+        json.dumps(report, indent=2, ensure_ascii=False) if args.json else inspection_text(report)
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
-        if args.command == "inspect":
-            report = inspect_project(args.repo, args.revision)
-            print(
-                json.dumps(report, indent=2, ensure_ascii=False)
-                if args.json
-                else inspection_text(report)
-            )
-            return 0
+        if args.command in {"inspect", "verify-templates"}:
+            return _read_project(args)
         if sys.platform != "darwin":
             raise LoopError(
                 "Local improvement trials require macOS. Use 'beaverloop inspect' for read-only diagnosis."

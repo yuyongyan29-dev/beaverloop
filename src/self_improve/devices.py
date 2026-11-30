@@ -20,7 +20,7 @@ from subprocess import Popen
 from typing import Any, ClassVar
 
 from .engine import Engine, effective_changes
-from .project import LoopError, content_at
+from .project import LoopError, committed_blobs, content_at
 from .sandbox import SandboxError, run_probe
 
 WECHAT = Path("/Applications/wechatwebdevtools.app")
@@ -38,15 +38,24 @@ const {source, data, id} = JSON.parse(fs.readFileSync(0, "utf8"));
 wcc({files: ["./page.wxml"], contents: [source], cwd: process.cwd()}).then(code => {
   const context = vm.createContext({window: {}, dataJSON: JSON.stringify(data), selectedID: id});
   const inspect = `
+    let renderProblem = "";
+    console.warn = console.error = message => { renderProblem = String(message); };
+    console.log = message => { if (message instanceof Error) renderProblem = String(message); };
     const tree = $gwx("./page.wxml")(JSON.parse(dataJSON));
+    if (renderProblem) throw new Error(renderProblem);
+    if (!tree || tree.tag !== "wx-page" || !Array.isArray(tree.children))
+      throw new Error("未得到有效的微信页面渲染树。");
     const matches = [];
     function collect(node) {
-      if (typeof node !== "object" || node === null) return String(node);
-      const text = (node.children || []).map(collect).join("");
-      if (node.attr && node.attr.id === selectedID) matches.push(text);
+      if (typeof node === "string") return node;
+      if (!node || typeof node.tag !== "string" || !Array.isArray(node.children) ||
+          !node.attr || typeof node.attr !== "object" || Array.isArray(node.attr))
+        throw new Error("微信渲染树含有无效节点。");
+      const text = node.children.map(collect).join("");
+      if (node.attr.id === selectedID) matches.push(text);
       return text;
     }
-    collect(tree);
+    tree.children.forEach(collect);
     JSON.stringify({count: matches.length, text: matches.length === 1 ? matches[0] : ""});
   `;
   console.log(vm.runInContext(code + "\\n" + inspect, context, {timeout: 2000}));
@@ -100,7 +109,9 @@ def _fixture(engine: Engine, name: str, suffix: str) -> str:
     with engine.controller():
         state = engine.load()
         engine.ensure_baseline(state)
-        if name not in state["tracked"] and name not in effective_changes(state["rounds"]):
+        if name in state["tracked"]:
+            committed_blobs(engine.worktree, state["base"], {name})
+        elif name not in effective_changes(state["rounds"]):
             raise LoopError("所选文件不在已核验的试跑版本中。")
         value = content_at(engine.worktree, name)
         if value is None:
@@ -108,10 +119,23 @@ def _fixture(engine: Engine, name: str, suffix: str) -> str:
         return value
 
 
+def _valid_template_observation(observed: dict[str, Any]) -> bool:
+    count, text = observed.get("count"), observed.get("text")
+    return (
+        type(count) is int and count >= 0 and isinstance(text, str) and (count == 1 or text == "")
+    )
+
+
+def template_matches(observed: dict[str, Any], expected: str | None) -> bool:
+    """None requires zero rendered nodes. Text requires exactly one matching node."""
+    wanted = (0, "") if expected is None else (1, expected)
+    return _valid_template_observation(observed) and (observed["count"], observed["text"]) == wanted
+
+
 def _evidence(
-    kind: str, source: str, element: str, expected: str, observed: dict[str, Any]
+    kind: str, source: str, element: str, expected: str | None, observed: dict[str, Any]
 ) -> dict[str, object]:
-    if observed.get("count") != 1 or observed.get("text") != expected:
+    if not template_matches(observed, expected):
         raise LoopError(
             f"验收失败，元素 {element!r} 的匹配数为 {observed.get('count')}，实际文字为 {str(observed.get('text'))[:320]!r}。"
         )
@@ -120,11 +144,12 @@ def _evidence(
         "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
         "element": element,
         "actual": expected,
+        **({"count": 0} if expected is None else {}),
     }
 
 
 def wechat_template(
-    engine: Engine, file: str, element: str, expected: str, data: dict[str, Any]
+    engine: Engine, file: str, element: str, expected: str | None, data: dict[str, Any]
 ) -> dict[str, object]:
     source = _fixture(engine, file, ".wxml")
     observation = template_observation(source, element, data, 20)
@@ -134,14 +159,24 @@ def wechat_template(
 def template_observation(
     source: str, element: str, data: dict[str, Any], timeout: int
 ) -> dict[str, Any]:
+    if not source.strip() or not element.strip():
+        raise LoopError("微信模板内容和要检查的元素 id 不能为空。")
     if not NODE.is_file() or not COMPILER.is_file():
         raise LoopError("未找到微信开发者工具及其自带的模板编译器。")
     payload = json.dumps({"source": source, "id": element, "data": data}, ensure_ascii=False)
     result = run_probe(WECHAT, (str(NODE), "-e", _RENDER), payload, timeout)
     if result.returncode:
         raise LoopError("微信模板编译或渲染失败。" + result.stderr.strip()[:500])
-    observed = json.loads(result.stdout.splitlines()[-1])
-    if not isinstance(observed, dict):
+    return _parse_template_output(result.stdout)
+
+
+def _parse_template_output(output: str) -> dict[str, Any]:
+    lines = output.rstrip().splitlines()
+    try:
+        observed = json.loads(lines[-1]) if lines else None
+    except ValueError as error:
+        raise LoopError("微信编译器未返回可核对的渲染结果。") from error
+    if not isinstance(observed, dict) or not _valid_template_observation(observed):
         raise LoopError("微信编译器未返回可核对的渲染结果。")
     return observed
 
@@ -365,10 +400,13 @@ def main(argv: list[str] | None = None) -> int:
         cmd.add_argument("--state", type=Path, required=True)
         cmd.add_argument("--file", required=True)
         cmd.add_argument("--id", required=True)
-        cmd.add_argument("--expect", required=True)
         if name == "wechat-template":
+            expectation = cmd.add_mutually_exclusive_group(required=True)
+            expectation.add_argument("--expect")
+            expectation.add_argument("--absent", action="store_true", help="检查渲染树中没有该元素")
             cmd.add_argument("--data", default="{}")
         else:
+            cmd.add_argument("--expect", required=True)
             cmd.add_argument("--runtime", required=True)
             cmd.add_argument("--device-type", required=True)
     args = parser.parse_args(argv)
