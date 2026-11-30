@@ -1,0 +1,12 @@
+{
+  "name": "software-self-improvement",
+  "version": "0.1.0",
+  "description": "Run an evidence-driven local improvement loop in a separate Git worktree.",
+  "license": "MIT",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Software Self-Improvement",
+    "shortDescription": "Find, verify, and review local improvements",
+    "defaultPrompt": ["在独立工作树里启动这个项目的试跑，以可重复的检查为准。"]
+  }
+}

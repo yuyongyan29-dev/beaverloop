@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "software-self-improvement"
+version = "0.1.0"
+description = "Keep improving a project in an isolated local Git worktree."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = []
+
+[project.scripts]
+self-improve = "self_improve.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/self_improve"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/examples", "/skills", "/LICENSE", "/README.md", "/pyproject.toml"]
+
+[tool.mypy]
+strict = true
+files = "src"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

@@ -1,0 +1,18 @@
+{
+  "goal": "Keep daily CSV exports reliable and preserve the existing command-line interface.",
+  "allow": ["report.py"],
+  "checks": [
+    {
+      "id": "normal",
+      "argv": ["python3", "probe.py", "normal"],
+      "stdout": "OK\n",
+      "on": ["*"]
+    },
+    {
+      "id": "retry",
+      "argv": ["python3", "probe.py", "retry"],
+      "stdout": "OK\n",
+      "on": ["report.retry"]
+    }
+  ]
+}

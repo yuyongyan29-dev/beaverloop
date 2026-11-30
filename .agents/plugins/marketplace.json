@@ -1,0 +1,14 @@
+{
+  "name": "software-self-improvement",
+  "interface": {
+    "displayName": "Software Self-Improvement"
+  },
+  "plugins": [
+    {
+      "name": "software-self-improvement",
+      "source": { "source": "local", "path": "./" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

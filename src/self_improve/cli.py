@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+import argparse
+import json
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from .agent import codex_proposer
+from .engine import BusyError, Engine
+from .project import LoopError
+from .sandbox import SandboxError
+
+
+def parser() -> argparse.ArgumentParser:
+    cli = argparse.ArgumentParser(
+        prog="self-improve", description="Run verified local improvement rounds."
+    )
+    cli.add_argument(
+        "--state", type=Path, required=True, help="Trial directory outside the original repo."
+    )
+    commands = cli.add_subparsers(dest="command", required=True)
+    initialize = commands.add_parser("init", help="Create a trial from a committed Git version.")
+    initialize.add_argument("repo", type=Path)
+    initialize.add_argument("--config", type=Path, required=True)
+    initialize.add_argument("--revision", default="HEAD")
+    for command, help_text in {
+        "start": "Start a detached controller.",
+        "stop": "Stop after the current attempt.",
+        "watch": "Run the controller in the foreground.",
+        "run": "Drain runnable signals and exit.",
+        "status": "Show activity, budget and rounds.",
+    }.items():
+        commands.add_parser(command, help=help_text)
+    send = commands.add_parser("signal", help="Queue a new event from a project or test runner.")
+    send.add_argument("id")
+    send.add_argument("kind")
+    send.add_argument("message")
+    accept = commands.add_parser("accept", help="Mark a round reviewed, leaving its changes local.")
+    accept.add_argument("round", type=int)
+    reject = commands.add_parser(
+        "reject", help="Remove a round and re-verify later independent rounds."
+    )
+    reject.add_argument("round", type=int)
+    reject.add_argument("--reason", required=True)
+    return cli
+
+
+def watch(engine: Engine, stop: Path) -> None:
+    state = engine.load()
+    propose = codex_proposer(state["settings"]["model"])
+    with engine.controller("watcher"):
+        while not stop.exists():
+            try:
+                with engine.controller():
+                    if engine.step(propose):
+                        continue
+            except BusyError:
+                pass
+            except (LoopError, SandboxError, OSError, ValueError) as error:
+                with engine.controller():
+                    engine.activity(engine.load(), f"Controller stopped: {error}")
+                raise
+            time.sleep(1)
+
+
+def start(engine: Engine, stop: Path) -> None:
+    if engine.running():
+        raise LoopError("A background controller is already running.")
+    stop.unlink(missing_ok=True)
+    with (engine.directory / "watch.log").open("a", encoding="utf-8") as log:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "self_improve", "--state", str(engine.directory), "watch"],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+        )
+        for _ in range(30):
+            if engine.running():
+                print(f"Controller started (PID {process.pid}).")
+                return
+            if process.poll() is not None:
+                break
+            time.sleep(0.1)
+    raise LoopError(f"Controller did not start. See {engine.directory / 'watch.log'}.")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    engine = Engine(args.state)
+    stop = engine.directory / "stop.requested"
+    try:
+        if args.command == "init":
+            engine.initialize(args.repo, args.config, args.revision)
+            print(f"Trial ready: {engine.worktree}")
+        elif args.command == "status":
+            print(json.dumps(engine.status(), indent=2, ensure_ascii=False))
+        elif args.command == "signal":
+            queued = engine.signal(args.id, args.kind, args.message)
+            print("Signal queued." if queued else "Signal already recorded.")
+        elif args.command == "start":
+            start(engine, stop)
+        elif args.command == "stop":
+            engine.load()
+            stop.touch(exist_ok=True)
+            print("Stop requested. The current attempt may finish.")
+        elif args.command == "watch":
+            watch(engine, stop)
+        elif args.command == "run":
+            if engine.running():
+                raise BusyError("Stop the background controller before using run.")
+            with engine.controller():
+                propose = codex_proposer(engine.load()["settings"]["model"])
+                while engine.step(propose):
+                    pass
+        else:
+            if args.command == "reject" and not args.reason.strip():
+                raise LoopError("Give a reason for rejecting the round.")
+            engine.review(args.round, args.reason if args.command == "reject" else None)
+            print(engine.load()["activity"])
+    except KeyboardInterrupt:
+        return 128 + signal.SIGINT
+    except (LoopError, SandboxError, OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"self-improve: {error}", file=sys.stderr)
+        return 1
+    return 0
