@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "software-self-improvement"
+name = "beaverloop"
 version = "0.1.0"
 description = "Keep improving a project in an isolated local Git worktree."
 readme = "README.md"
@@ -12,13 +12,13 @@ license = "MIT"
 dependencies = []
 
 [project.scripts]
-self-improve = "self_improve.cli:main"
+beaverloop = "self_improve.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/self_improve"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/examples", "/skills", "/LICENSE", "/README.md", "/pyproject.toml"]
+include = ["/src", "/examples", "/skills", "/assets/beaverloop.png", "/LICENSE", "/README.md", "/pyproject.toml"]
 
 [tool.mypy]
 strict = true

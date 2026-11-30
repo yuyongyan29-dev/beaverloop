@@ -1,6 +1,8 @@
-# Software Self-Improvement
+# BeaverLoop
 
-让 Codex 在独立 Git 工作树里持续处理可复现的问题。你可以离开对话，回来查看每轮改了什么、原来的问题怎样复现、哪些检查已经通过。
+<img src="assets/beaverloop.png" alt="BeaverLoop 的河狸吉祥物" width="144">
+
+让软件持续自我改进。Codex 会在独立 Git 工作树里发现并处理可复现的问题。你可以离开对话，回来查看每轮改了什么、原来的问题怎样复现、哪些检查已经通过。
 
 后台程序收到信号后先运行项目检查。稳定复现失败才调用 Codex 提出源代码改动。改动在临时快照中接受原检查和前几轮的回归检查，通过才写进试跑工作树。成功的修复会进入下一轮基线。同一基线和失败证据连续两次未修好时，系统会暂停重试，有新证据再重新判断。没有可处理的信号时，后台程序等待，模型调用数保持不变。
 
@@ -11,15 +13,15 @@
 需要 macOS、Git、Python 3.11 或更新版本，以及已登录的 Codex CLI。检查依赖 macOS 的 `sandbox-exec`。
 
 ```sh
-uv tool install git+https://github.com/yuyongyan29-dev/software-self-improvement
-self-improve --help
+uv tool install git+https://github.com/yuyongyan29-dev/beaverloop
+beaverloop --help
 ```
 
 也可以在现有 Python 虚拟环境的仓库根目录执行 `python -m pip install .`。如果希望从 Codex 对话启动和查看试跑，可另外安装技能入口。
 
 ```sh
-codex plugin marketplace add yuyongyan29-dev/software-self-improvement
-codex plugin add software-self-improvement@software-self-improvement
+codex plugin marketplace add yuyongyan29-dev/beaverloop
+codex plugin add beaverloop@beaverloop
 ```
 
 ## 在自己的项目上试跑
@@ -29,15 +31,15 @@ codex plugin add software-self-improvement@software-self-improvement
 用实际任务入口验证文件、状态或输出。可在每项检查填写 `edit_paths`，将该轮的修改限制在项目 `allow` 和当前检查都允许的文件里。检查及其依赖的辅助文件应放在允许修改的范围之外，直接出现在检查命令中的源码文件也会被控制器保护。测试启动及写入使用测试数据与临时目录 `TMPDIR`。
 
 ```sh
-self-improve --state ~/trial-my-app init ~/code/my-app --config ~/my-app-trial.json
-self-improve --state ~/trial-my-app start
-self-improve --state ~/trial-my-app status
+beaverloop --state ~/trial-my-app init ~/code/my-app --config ~/my-app-trial.json
+beaverloop --state ~/trial-my-app start
+beaverloop --state ~/trial-my-app status
 ```
 
 启动会自动检查选定的 Git 版本。测试程序或应用观察到异常后，可以把事件交给已经运行的控制器。每个真实事件用一个稳定编号，重复提交同一编号会被去重。
 
 ```sh
-self-improve --state ~/trial-my-app signal export-284 report.retry '同一次重试产生了两份文件'
+beaverloop --state ~/trial-my-app signal export-284 report.retry '同一次重试产生了两份文件'
 ```
 
 `status` 会给出独立工作树地址、已核验的检查、待审轮次和模型调用数。用 `git diff` 查看工作树里的已跟踪文件差异，新文件也保留在工作树里。`accept 1` 会标记第一轮已审，`reject 1 --reason '原因'` 会移除该轮并复验可独立保留的后续轮，`stop` 会在当前尝试结束后停下。之后用 `start` 继续。
