@@ -1,11 +1,11 @@
 {
-  "name": "software-self-improvement",
+  "name": "beaverloop",
   "interface": {
-    "displayName": "Software Self-Improvement"
+    "displayName": "BeaverLoop"
   },
   "plugins": [
     {
-      "name": "software-self-improvement",
+      "name": "beaverloop",
       "source": { "source": "local", "path": "./" },
       "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
       "category": "Productivity"

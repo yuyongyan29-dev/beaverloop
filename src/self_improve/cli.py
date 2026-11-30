@@ -16,7 +16,7 @@ from .sandbox import SandboxError
 
 def parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(
-        prog="self-improve", description="Run verified local improvement rounds."
+        prog="beaverloop", description="Run verified local improvement rounds."
     )
     cli.add_argument(
         "--state", type=Path, required=True, help="Trial directory outside the original repo."
@@ -124,6 +124,6 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 128 + signal.SIGINT
     except (LoopError, SandboxError, OSError, ValueError, subprocess.SubprocessError) as error:
-        print(f"self-improve: {error}", file=sys.stderr)
+        print(f"beaverloop: {error}", file=sys.stderr)
         return 1
     return 0
