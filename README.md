@@ -94,7 +94,7 @@ python examples/report/run_demo.py
 ## 跨轮迭代与审核
 
 - `status` 展示各轮的文件、改前证据、通过的检查和验证结果。待审默认最多三轮。同一失败两次进入冷却，连续试改在重叠文件上破坏原有检查会暂停。审阅原因后可以用 `resume` 解除暂停。已返回的提案在核验中被中断时，恢复会接着核验。用 `configure --daily-calls 3 --max-pending 2` 可以调整额度和待审上限，已发生的调用仍计入当日用量。
-- 检查可用 `cases` 引用从可复跑用例整理的验收方法，包含 `retry`、`explicit-empty`、`latency`、`form-navigation`、`empty-state`。只有当前检查引用的案例才进入助手上下文。检查可用 `related` 指定同类入口的检查编号，某轮修复后会自动排查。给体验检查同时设置 `area` 和 `preview`，后者为在只读快照中生成离线 HTML 的命令。通过后用 `preview 1` 查看改前和候选方案，审核前暂停同一区域的新提案。预览支持原生 HTML 交互，禁止运行项目脚本。
+- 检查可用 `cases` 引用从可复跑用例整理的验收方法，包含 `retry`、`explicit-empty`、`latency`、`form-navigation`、`empty-state`。从当前源码安装时，还可以引用 `status-motion` 检查状态提醒的动效。只有当前检查引用的案例才进入助手上下文。检查可用 `related` 指定同类入口的检查编号，某轮修复后会自动排查。给体验检查同时设置 `area` 和 `preview`，后者为在只读快照中生成离线 HTML 的命令。通过后用 `preview 1` 查看改前和候选方案，审核前暂停同一区域的新提案。预览支持原生 HTML 交互，禁止运行项目脚本。
 - 后台监测以当前提交启动的试跑。原项目有后续提交时，新版本在另一工作树继续，继承可复验的回归、反馈和当日用量。待审轮次和手改会先保留，状态中列出处理原因。显式指定历史提交可固定起点。从项目目录查看、审阅和导出时，指向当前版本的轮次。要回看历史轮次，可以用 `--state <旧试跑目录>` 指定其预览、审阅或导出。
 - `host` 支持 `codex`（默认）和 `pi`，`model` 填已登录宿主可用的模型名。两种宿主都只返回文本编辑，控制器独立运行检查。配置中的 `max_calls_per_day` 按 UTC 日限制调用次数，`agent_timeout` 限制一次提案耗时。请使用测试数据，并缩小可发给模型的源码范围。
 - 已审轮次可用 `export <新目录>` 在独立副本生成逐轮提交。授权交付某个本人 GitHub 复刻时，`publish-pr <所有者/仓库> <新目录>` 在该复刻中创建合并请求。`issue <所有者/仓库> <编号>` 只读导入问题单。`release <所有者/仓库> <请求编号> <标签> --head <完整提交号>` 要求通过检查、匹配已审源码与交付凭据，并回读 GitHub 版本。自动正常合并要求单提交及服务器严格的最新分支保护；已正常合并的多提交请求可以核对后发布 GitHub 版本。
@@ -109,6 +109,7 @@ python examples/report/run_demo.py
 | [humanize 历史修复对照](examples/humanize/README.md) | 同一数字格式化函数的两次真实修复，公开三次完整回放及可独立复验的改动 |
 | [Mistune 开源复刻](examples/mistune/config.py) | 修复显式空参数被管道内容替换，优化普通 Markdown 的制表符处理；按固定输入重复采样 |
 | [JMESPath](https://github.com/jmespath/jmespath.py/tree/2812594e69d43098ef60f81f4efc404c071b0418) | 在该提交以结构模式启动，已有词法分析单测实际执行了目标函数的 54 行；候选改动将该函数的分支决策从 22 个降到 17 个，改前改后各通过 991 项原项目测试 |
+| [Agent 小镇的动效](examples/agent_town_motion/) | 真实界面的等待标记和通知分两轮适配系统动效偏好。可直接重放验证过的补丁，也可让 BeaverLoop 从原版重新试跑 |
 | [报表双路径](examples/report/config.json) | 正常路径保持安静，重复导出触发第二轮，第一轮结果持续通过 |
 | [扩展弹窗](examples/extension/README.md)与[桌面窗口](examples/platforms/README.md) | 在临时测试浏览器核对静态扩展的实际文字；在 macOS 原生窗口点击控件、读取状态和耗时 |
 | [小程序模板与手机预览](examples/devices/) | 微信开发者工具离线编译并渲染绑定数据；iOS 独立模拟器已回读本地静态页面元素。微信模拟器另有专用游客实例的计数点击验收入口 |

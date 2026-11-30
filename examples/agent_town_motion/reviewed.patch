@@ -1,0 +1,17 @@
+diff --git a/public/style.css b/public/style.css
+index 0d22f39..dd0a03e 100644
+--- a/public/style.css
++++ b/public/style.css
+@@ -263,3 +263,12 @@ body.nopanel .left, body.nopanel .drawer { display: none; }
+   .minimap { display: none; }
+   .tb { min-width: 44px; }
+ }
++
++@media (prefers-reduced-motion: reduce) {
++  .bubble { animation: none; }
++}
++
++@media (prefers-reduced-motion: reduce) {
++  .toast { animation: none; }
++  .toast.out { transition: none; transform: none; }
++}
