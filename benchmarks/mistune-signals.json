@@ -1,0 +1,5 @@
+[
+  null,
+  {"id": "tabs", "kind": "performance", "message": "Parsing long Markdown lines containing many tabs is unexpectedly expensive. Preserve the rendered output."},
+  null
+]

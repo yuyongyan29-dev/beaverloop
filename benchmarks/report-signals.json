@@ -1,0 +1,5 @@
+[
+  null,
+  {"id": "retry", "kind": "report.retry", "message": "A second delivery attempt must acknowledge the report already produced for the same request."},
+  null
+]

@@ -1,0 +1,70 @@
+# 复现四组对照
+
+对同一段项目历史回放一份固定的信号序列，使用同一个指定模型、Codex 沙箱、可编辑范围、单次时限、调用次数和待审上限。每组独立工作，原仓库只读。每次评测须在新的外部目录运行，产出独立的结果和源码工作区。
+
+## 运行
+
+在 BeaverLoop 仓库根目录执行。需要 Python 3.11 及以上、Git、支持项目只读核验沙箱的 macOS，以及已登录的 Codex 命令行。把下面的模型值换成自己账户可以使用的明确模型名，四组都使用这个模型。
+
+```bash
+export PYTHONPATH="$PWD/src"
+export BENCH_MODEL='你的模型名'
+export BENCH_DIR="$(mktemp -d)"
+python3 -m benchmarks.compare --model "$BENCH_MODEL" --budget 4 --output "$BENCH_DIR/report"
+```
+
+默认任务从 BeaverLoop 提交 `78d09ed592488af0bdc264e8bef6ef5ef13697bf` 取出报表样板及配置。第一个信号要求检查初始版本，接着经历一个没有信号的时隙、一次报表重试、再一个没有信号的时隙。独立检查实际生成的文件、记录和重试回执。
+
+**自项目。** 使用同一固定提交的 BeaverLoop 作为被测项目，检查历史回归保护和紧急信号排序。
+
+```bash
+python3 examples/self_host/config.py > "$BENCH_DIR/self-config.json"
+python3 -m benchmarks.compare --model "$BENCH_MODEL" --budget 4 --output "$BENCH_DIR/self" \
+  --repo . --revision 78d09ed592488af0bdc264e8bef6ef5ef13697bf \
+  --config "$BENCH_DIR/self-config.json" --signals benchmarks/self-signals.json
+```
+
+**公开复刻项目。** 在 Mistune 的固定版本上检查显式空值处理和含大量制表符的 Markdown 解析开销。
+
+```bash
+git clone https://github.com/yuyongyan29-dev/mistune.git "$BENCH_DIR/mistune-input"
+python3 examples/mistune/config.py > "$BENCH_DIR/mistune-config.json"
+python3 -m benchmarks.compare --model "$BENCH_MODEL" --budget 4 --output "$BENCH_DIR/mistune" \
+  --repo "$BENCH_DIR/mistune-input" --revision f7ec702edfc1ad5579a76f881238841af266d93c \
+  --config "$BENCH_DIR/mistune-config.json" --signals benchmarks/mistune-signals.json
+```
+
+其他项目传入本地 Git 仓库、完整提交号、引擎支持的检查配置和信号文件。信号文件是 JSON 数组，程序自动加入首轮 `startup`。`null` 表示无新信号的一个时隙，其余条目填写唯一 `id`、`kind` 和 `message`。信号只在对应时隙到达，各组均无法提前读取后续信号。当前回放固定版本上的任务及事件，未模拟实验期间另行提交外部代码。
+
+## 每组怎样运行
+
+| 组别 | 模型何时工作 | 保留的信息 |
+| --- | --- | --- |
+| `full` | 生产引擎按信号执行，在本时隙内继续到等待或达上限 | 完整引擎状态，含已通过的回归、失败记录和已有反馈 |
+| `once` | 在启动时收到一次强提示 | 获得当前相关检查、观测和可编辑源码，之后持续评估同一工作区 |
+| `scheduled` | 每个时隙重复同一条强提示，含无新信号时隙 | 每次读当前源码、信号和相关检查的实际输出，无聊天历史。无信号时复查启动范围 |
+| `no_memory` | 从完整组第一次通过核验的源码继续走相同引擎 | 共享首轮以前的实际调用及首轮修复。之后每次尝试后用当前源码重建引擎，丢弃回归、失败与反馈历史，保留实验层的预算、信号位置和待审上限 |
+
+强提示组可以选择不修改。一旦返回编辑，仍须通过与引擎相同的文件范围、受保护检查路径及编辑数量检查，写入各自的隔离工作区；实验者的独立观测记录其实际后果。完整组与无记忆组额外执行产品自身的验收门禁。每次模型调用沿用同一只读、禁用工具的提案入口，核验由控制程序启动。
+
+无记忆组使用首轮已验证源码的同一 Git 树。共享调用次数计入两组预算，真实执行一次。首轮未通过时会标记该组不具对照条件，整个实验返回非零状态。模型不可用、沙箱无法运行等情况也会以未完成状态退出。
+
+## 读取结果
+
+`result.json` 记录起点提交和源码树、模型与 Codex 版本、实现文件校验值、配置、信号、首轮分叉树、各次调用后的每个独立检查的输出、时隙调用次数和汇总。结果目录中的工作区可供进一步复核。先检查顶层及四组的 `status`，再比较 `metrics`。跨轮对照使用 `after_first_round_metrics`，从共同首轮通过后重新计数；每项检查须正常退出，并精确匹配配置规定的标准输出。
+
+| 指标 | 计算方式 |
+| --- | --- |
+| `effective_improvements` | 起点失败且结束时通过的不同检查数；`improved_checks` 给出对应名称。每个任务应配置独立的行为检查 |
+| `regression_transitions` | 在实际保留的源码上，逐次调用统计每个独立检查从通过变为失败的次数。引擎拦住并复位的尝试记在调用记录中 |
+| `repeated_failed_attempts` | 相同可见源码和相同非空失败目标集合上，已有一次尝试未修复其中任何目标，后续仍未修复其中任何目标的调用数 |
+| `calls` | 本组实际使用或首轮分叉共享的提案次数。预算单位为调用次数并设单次超时，未测量 token 或费用 |
+| `human_corrections` | 需要评审者逐组确认。自动报告保留为 `null`，避免把缺少复核记作零次 |
+
+独立评审者可按相同标准读各组的工作区与逐轮证据，记录需要人工纠正的独立事项，同一事项只记一次。在 `reviews.json` 中为 `full`、`once`、`scheduled`、`no_memory` 各提供一个列表。每个事项填写从 0 开始的 `slot` 和具体 `reason`，复核过且无需纠正的组填 `[]`。执行下列命令生成带有人工判断和理由的汇总，原始报告保留。
+
+```bash
+python3 -m benchmarks.review "$BENCH_DIR/report/result.json" reviews.json
+```
+
+同一模型可能给出不同的编辑。比较稳定性时按同一设置重复整场实验，保留每次结果以及未完成原因。多个检查恰好衡量相同行为时，应在解读有效改进数时合并审视。评测脚本和协议测试本身不提供产品胜出的证据。
