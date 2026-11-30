@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from .agent import codex_proposer
+from .agent import host_proposer
 from .engine import BusyError, Engine
 from .project import LoopError
 from .sandbox import SandboxError
@@ -24,13 +24,16 @@ def parser() -> argparse.ArgumentParser:
     commands = cli.add_subparsers(dest="command", required=True)
     initialize = commands.add_parser("init", help="Create a trial from a committed Git version.")
     initialize.add_argument("repo", type=Path)
-    initialize.add_argument("--config", type=Path, required=True)
+    initialize.add_argument(
+        "--config", type=Path, help="Override automatic discovery with frozen project checks."
+    )
     initialize.add_argument("--revision", default="HEAD")
     for command, help_text in {
         "start": "Start a detached controller.",
         "stop": "Stop after the current attempt.",
         "watch": "Run the controller in the foreground.",
         "run": "Drain runnable signals and exit.",
+        "resume": "Release a reviewed regression pause.",
         "status": "Show activity, budget and rounds.",
     }.items():
         command_parser = commands.add_parser(command, help=help_text)
@@ -42,6 +45,10 @@ def parser() -> argparse.ArgumentParser:
     send.add_argument("id")
     send.add_argument("kind")
     send.add_argument("message")
+    preview = commands.add_parser(
+        "preview", help="Save the before/after comparison for a visual round."
+    )
+    preview.add_argument("round", type=int)
     accept = commands.add_parser("accept", help="Mark a round reviewed, leaving its changes local.")
     accept.add_argument("round", type=int)
     reject = commands.add_parser(
@@ -54,7 +61,7 @@ def parser() -> argparse.ArgumentParser:
 
 def watch(engine: Engine, stop: Path, *, preserve_stop: bool = False) -> None:
     state = engine.load()
-    propose = codex_proposer(state["settings"]["model"])
+    propose = host_proposer(state["settings"].get("host", "codex"), state["settings"]["model"])
     with engine.controller("watcher"):
         if not preserve_stop:
             stop.unlink(missing_ok=True)
@@ -110,11 +117,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "init":
             engine.initialize(args.repo, args.config, args.revision)
             print(f"Trial ready: {engine.worktree}")
+        elif args.command == "preview":
+            print(engine.preview(args.round))
         elif args.command == "status":
             print(json.dumps(engine.status(), indent=2, ensure_ascii=False))
         elif args.command == "signal":
             queued = engine.signal(args.id, args.kind, args.message)
             print("Signal queued." if queued else "Signal already recorded.")
+        elif args.command == "resume":
+            engine.resume()
+            print(engine.load()["activity"])
         elif args.command == "start":
             start(engine, stop)
         elif args.command == "stop":
@@ -127,7 +139,8 @@ def main(argv: list[str] | None = None) -> int:
             if engine.running():
                 raise BusyError("Stop the background controller before using run.")
             with engine.controller():
-                propose = codex_proposer(engine.load()["settings"]["model"])
+                settings = engine.load()["settings"]
+                propose = host_proposer(settings.get("host", "codex"), settings["model"])
                 while engine.step(propose):
                     pass
         else:

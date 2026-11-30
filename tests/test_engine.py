@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from self_improve.agent import Proposal, apply_edits
-from self_improve.engine import Engine
+from self_improve.engine import Engine, contract_digest
 from self_improve.project import LoopError, git, safe_path
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "report"
@@ -161,6 +161,7 @@ class TrialTests(unittest.TestCase):
                 },
             ]
         )
+        state["contract_sha256"] = contract_digest(state["settings"])
         self.engine.save(state)
 
         def repair(context: dict[str, object], timeout: float) -> Proposal:
@@ -204,6 +205,7 @@ class TrialTests(unittest.TestCase):
             }
             for name, signal, condition in scenarios
         ]
+        state["contract_sha256"] = contract_digest(state["settings"])
         self.engine.save(state)
 
         def repair(context: dict[str, object], _timeout: float) -> Proposal:
@@ -230,6 +232,37 @@ class TrialTests(unittest.TestCase):
         )
         self.assertEqual(git(self.engine.worktree, "status", "--porcelain"), "")
         self.assert_original_untouched()
+
+    def test_two_overlapping_guard_regressions_pause_across_restart(self) -> None:
+        self.drain()
+        self.engine.signal("retry-round", "report.retry", "Retry duplicated an export")
+
+        def break_guard(context, timeout):
+            proposal = self.proposer(context, timeout)
+            proposal["files"]["report.py"] = proposal["files"]["report.py"].replace(
+                '("customer", "amount")', '("amount", "customer")'
+            )
+            return proposal
+
+        self.drain(break_guard)
+        self.assertEqual(self.requests, ["normal", "retry", "retry"])
+        self.assertTrue(self.engine.status()["pause_reason"])
+        self.engine = Engine(self.engine.directory)
+        self.drain(break_guard)
+        self.assertEqual(len(self.requests), 3)
+        self.engine.resume()
+        self.drain()
+        self.assertEqual(len(self.engine.load()["rounds"]), 2)
+        self.assertFalse(self.engine.status()["pause_reason"])
+        self.assert_original_untouched()
+
+    def test_changed_verifier_is_detected_before_running(self) -> None:
+        state = self.engine.load()
+        state["settings"]["checks"][0]["stdout"] = "accept anything"
+        self.engine.save(state)
+        with self.assertRaisesRegex(LoopError, "frozen verification"):
+            self.engine.step(self.proposer)
+        self.assertFalse(self.requests)
 
     def test_rejecting_a_round_blocks_a_dependent_trial_change(self) -> None:
         self.drain()
