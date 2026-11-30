@@ -165,19 +165,30 @@ def _imports(
                     continue
                 prefix = parts[: len(parts) + 1 - node.level]
                 base = ".".join([*prefix, base] if base else prefix)
-            for alias in node.names:
-                child = f"{base}.{alias.name}"
-                if child in known_names:
-                    # Namespace packages have no initializer and therefore no competing exports.
-                    exports = bindings.get(base, set())
-                    if exports is None:
-                        continue
-                    if alias.name in exports and base in index and index[base] != path:
-                        yield index[base]
-                    elif alias.name not in exports and child in index:
-                        yield index[child]
-                elif base in index and index[base] != path:
-                    yield index[base]
+            yield from _from_import_targets(path, node, base, index, known_names, bindings)
+
+
+def _from_import_targets(
+    path: str,
+    node: ast.ImportFrom,
+    base: str,
+    index: dict[str, str],
+    known_names: set[str],
+    bindings: dict[str, set[str] | None],
+) -> Iterator[str]:
+    for alias in node.names:
+        child = f"{base}.{alias.name}"
+        if child in known_names:
+            # Namespace packages have no initializer and therefore no competing exports.
+            exports = bindings.get(base, set())
+            if exports is None:
+                continue
+            if alias.name in exports and base in index and index[base] != path:
+                yield index[base]
+            elif alias.name not in exports and child in index:
+                yield index[child]
+        elif base in index and index[base] != path:
+            yield index[base]
 
 
 def _cycles(edges: dict[str, set[str]]) -> list[list[str]]:
