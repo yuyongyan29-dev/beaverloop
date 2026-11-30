@@ -25,7 +25,10 @@
         NSData *data = [NSJSONSerialization dataWithJSONObject:receipt options:0 error:nil];
         NSURL *directory = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory
             inDomains:NSUserDomainMask] firstObject];
-        [data writeToURL:[directory URLByAppendingPathComponent:@"receipt.json"] atomically:YES];
+        NSString *token = [[NSUserDefaults standardUserDefaults] stringForKey:@"BeaverLoopReceipt"];
+        if (!token.length) return;
+        NSString *name = [NSString stringWithFormat:@"beaverloop-%@.json", token];
+        [data writeToURL:[directory URLByAppendingPathComponent:name] atomically:YES];
     }];
 }
 @end

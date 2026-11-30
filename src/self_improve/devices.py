@@ -272,17 +272,34 @@ def build_preview_app(folder: Path, markup: str, element: str) -> Path:
     return app
 
 
-def _launch_and_read(device_set: Path, identifier: str, receipt: Path) -> dict[str, Any]:
+def _launch_and_read(device_set: Path, identifier: str) -> dict[str, Any]:
     # On a cold simulator the launch command can outlive the app's first render.
     # The atomically written receipt from this fresh app container is the evidence.
-    command = [str(XCRUN), "simctl", "--set", str(device_set), "launch", identifier, BUNDLE_ID]
+    root = device_set / identifier / "data/Containers/Data/Application"
+    token = uuid.uuid4().hex
+    command = [
+        str(XCRUN),
+        "simctl",
+        "--set",
+        str(device_set),
+        "launch",
+        identifier,
+        BUNDLE_ID,
+        "-BeaverLoopReceipt",
+        token,
+    ]
     with (
         tempfile.TemporaryFile() as diagnostics,
         Popen(command, stdout=subprocess.DEVNULL, stderr=diagnostics) as launch,
     ):
         try:
             deadline = time.monotonic() + 360
-            while not receipt.is_file():
+            while True:
+                receipts = list(root.glob(f"*/Documents/beaverloop-{token}.json"))
+                if len(receipts) > 1:
+                    raise LoopError("同次模拟器启动出现多份页面验收结果。")
+                if receipts:
+                    break
                 status = launch.poll()
                 if status is not None and status != 0:
                     diagnostics.seek(0)
@@ -292,7 +309,7 @@ def _launch_and_read(device_set: Path, identifier: str, receipt: Path) -> dict[s
                 if time.monotonic() >= deadline:
                     raise LoopError("模拟器未在六分钟内返回页面元素。")
                 time.sleep(0.25)
-            data = json.loads(receipt.read_text(encoding="utf-8"))
+            data = json.loads(receipts[0].read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 raise LoopError("模拟器返回了无效的页面验收结果。")
             return data
@@ -329,11 +346,7 @@ def ios_preview(
         try:
             _simctl([*args, "bootstatus", identifier, "-b"], timeout=480)
             _simctl([*args, "install", identifier, str(app)], timeout=180)
-            container = Path(
-                _simctl([*args, "get_app_container", identifier, BUNDLE_ID, "data"], timeout=60)
-            )
-            receipt = container / "Documents" / "receipt.json"
-            observed = _launch_and_read(device_set, identifier, receipt)
+            observed = _launch_and_read(device_set, identifier)
             return {
                 **_evidence("ios-simulator-webkit", source, element, expected, observed),
                 "runtime": runtime,
