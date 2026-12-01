@@ -39,21 +39,45 @@ export PLAYWRIGHT_BROWSERS_PATH="$trial/browsers"
 在支持本地试跑的 macOS 上，沿用上面的临时目录与浏览器。正式版 v0.3.2 可以运行这份配置。它先冻结原样式，核对新增规则只作用于减少动效时的指定控件。浏览器再独立读取真正运行的控件。
 
 ```bash
+loop=beaverloop
+state="$trial/state"
 python3 "$example/config.py" > "$trial/config.json"
-beaverloop --state "$trial/state" init "$trial/town" --config "$trial/config.json"
-beaverloop --state "$trial/state" run
-beaverloop --state "$trial/state" status --summary
-"$trial/browser/bin/python" "$example/replay.py" "$trial/town" "$trial/state/worktree/public/style.css" --round 1
+"$loop" --state "$state" init "$trial/town" --config "$trial/config.json"
+```
+
+初始化后运行第一轮并验收。
+
+```bash
+"$loop" --state "$state" run
+"$loop" --state "$state" status --summary
+"$trial/browser/bin/python" "$example/replay.py" "$trial/town" "$state/worktree/public/style.css" --round 1
 ```
 
 第一轮有待审修复且浏览器验证通过后，采纳这一轮，再提交已复现的通知反馈。
 
 ```bash
-beaverloop --state "$trial/state" accept 1
-beaverloop --state "$trial/state" signal replay-motion feedback '回放通知在减少动态效果模式下仍会滑动，请保留内容与清除时机。'
-beaverloop --state "$trial/state" run
-beaverloop --state "$trial/state" status --summary
-"$trial/browser/bin/python" "$example/replay.py" "$trial/town" "$trial/state/worktree/public/style.css" --round 2
+"$loop" --state "$state" accept 1
+"$loop" --state "$state" signal replay-motion feedback '回放通知在减少动态效果模式下仍会滑动，请保留内容与清除时机。'
+"$loop" --state "$state" run
+"$loop" --state "$state" status --summary
+"$trial/browser/bin/python" "$example/replay.py" "$trial/town" "$state/worktree/public/style.css" --round 2
 ```
 
-两轮都有各自的离线对照页，运行 `beaverloop --state "$trial/state" preview 2` 后，可在浏览器打开输出的文件。模型重新生成的候选取决于当次提案，采纳时以实际轮次和浏览器结果为准。
+两轮都有各自的离线对照页，运行 `"$loop" --state "$state" preview 2` 后，可在浏览器打开输出的文件。模型重新生成的候选取决于当次提案，采纳时以实际轮次和浏览器结果为准。
+
+## 在源码试跑中使用这条经验
+
+源代码安装包包含 `status-motion`。选用它时，BeaverLoop 会在两项动效提案里附上实际触发提醒、验证两种系统偏好和复查上一轮的做法。原来的判断标准仍来自试跑配置和浏览器验收。
+
+在 BeaverLoop 仓库根目录运行以下命令。正式发布的 v0.3.2 使用上节的默认配置即可。
+
+```bash
+python3 -m venv "$trial/beaverloop-source"
+"$trial/beaverloop-source/bin/python" -m pip install .
+python3 "$example/config.py" --status-motion > "$trial/config-with-case.json"
+loop="$trial/beaverloop-source/bin/beaverloop"
+state="$trial/state-with-case"
+"$loop" --state "$state" init "$trial/town" --config "$trial/config-with-case.json"
+```
+
+初始化后，从上节「初始化后运行第一轮并验收」继续。两条路径使用各自的试跑目录，源码试跑始终使用刚安装的命令。
