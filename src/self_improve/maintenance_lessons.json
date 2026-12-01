@@ -2,6 +2,15 @@
   "version": 1,
   "lessons": [
     {
+      "id": "hold-repeated-cleanup",
+      "decision": "hold",
+      "kinds": ["periodic-cleanup"],
+      "paths": ["maintenance/cleanup.py", "maintenance/cleanup_history.py", "maintenance/deliver_cleanup.py"],
+      "when": "主线更新后，巡检再次选中了同一文件上已经提过的清理补丁。",
+      "evidence": ["核对本仓库自动清理请求的实际提交和完整补丁，引用已有请求并继续检查下一文件。", "分别记录待处理、关闭未合并和曾经合并。候选内容变化后，在新基线独立验证。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/10", "https://github.com/yuyongyan29-dev/beaverloop/pull/11", "https://github.com/yuyongyan29-dev/beaverloop/pull/14", "https://github.com/yuyongyan29-dev/beaverloop/pull/43", "https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46566227483"]
+    },
+    {
       "id": "hold-hidden-fragment-destination",
       "decision": "hold",
       "kinds": ["form-navigation"],
@@ -16,7 +25,7 @@
       "kinds": ["maintenance", "release", "workflow"],
       "paths": [".github/workflows/maintenance.yml", "maintenance/deliver_cleanup.py"],
       "when": "作业显示成功，但非空补丁缺少验证通过并实际创建或复用 PR 的回执。",
-      "evidence": ["使用正式安装的包运行候选验证，保留子进程真实退出状态。", "按原始补丁摘要核对 GitHub 上的 PR 编号、提交和分支。只有空补丁可以正常结束且不创建 PR。"],
+      "evidence": ["使用正式安装的包运行候选验证，保留子进程真实退出状态。", "按原始补丁摘要核对 GitHub 上的 PR 编号、提交和分支。相同补丁已有请求时，回执须关联对应记录。"],
       "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46418216613"]
     },
     {
@@ -61,8 +70,8 @@
       "kinds": ["github.ci", "ios", "ios-simulator", "ci_failure"],
       "paths": ["src/self_improve/devices.py", "src/self_improve/ios_preview.m", "tests/test_devices.py", "examples/devices/*", ".github/workflows/checks.yml"],
       "when": "所需平台检查超时、跳过、未启动或只完成准备工作。主分支运行 46409119810 曾在读取 iOS 模拟器应用数据容器时超时。",
-      "evidence": ["保留未完成的步骤和对应提交，报告本次已有结果。", "在相同提交、目标平台和正常入口重新运行，读回受测应用的实际输出后再记录通过。"],
-      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46409119810", "https://github.com/yuyongyan29-dev/beaverloop/pull/3"]
+      "evidence": ["保留未完成的步骤和对应提交，报告本次已有结果。", "在相同提交、目标平台和正常入口重新运行，读回受测应用的实际输出后再记录通过。", "自动创建的请求仍可能在等待运行批准。回读同一请求的运行记录与作业数，交付成功时也保留待验状态。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46409119810", "https://github.com/yuyongyan29-dev/beaverloop/pull/3", "https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46566438227"]
     },
     {
       "id": "hold-stale-generation",

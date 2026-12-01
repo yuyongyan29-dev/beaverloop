@@ -49,11 +49,15 @@ class CleanupWorkflowTests(unittest.TestCase):
         self.assertFalse((self.directory / "summary").exists())
 
     def test_success_preserves_exact_receipt(self):
-        self.executable("python", """echo '{"status":"open","pr":"fixture","head":"abc"}'""")
+        self.executable("python", """echo '{"status":"open","pr":"fixture","head":"abc","summary":"已验证第二个文件。"}'""")
         self.assertEqual(self.run_delivery(), 0)
         receipt = (self.directory / "delivery.json").read_text()
         self.assertEqual(json.loads(receipt)["head"], "abc")
-        self.assertEqual((self.directory / "summary").read_text(), receipt)
+        self.assertEqual((self.directory / "summary").read_text(), "已验证第二个文件。\n")
+
+    def test_missing_delivery_summary_cannot_report_success(self):
+        self.executable("python", """echo '{"status":"open"}'""")
+        self.assertNotEqual(self.run_delivery(), 0)
 
     def test_job_installs_the_trusted_project_before_testing_source(self):
         commands = workflow_step("Install verification tools")

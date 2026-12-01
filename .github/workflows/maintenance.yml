@@ -33,6 +33,8 @@ jobs:
           "$RUNNER_TEMP/tools/bin/pip" install --only-binary=:all: --require-hashes -r maintenance/requirements-cleanup.txt
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
       - name: Prepare one independently reviewable cleanup in a fresh clone
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 -I maintenance/cleanup.py --output "$RUNNER_TEMP/maintenance"
       - name: Preserve maintenance evidence
         if: ${{ always() }}
@@ -70,7 +72,7 @@ jobs:
           export PATH="$RUNNER_TEMP/verifier/bin:$PATH"
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "maintenance-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --dir "$RUNNER_TEMP/report"
           python -I maintenance/deliver_cleanup.py --repo-dir . --report-dir "$RUNNER_TEMP/report" --publish > "$RUNNER_TEMP/delivery.json"
-          cat "$RUNNER_TEMP/delivery.json" >> "$GITHUB_STEP_SUMMARY"
+          jq -er '.summary | select(type == "string" and length > 0)' "$RUNNER_TEMP/delivery.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve the verified pull request or empty cleanup receipt
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

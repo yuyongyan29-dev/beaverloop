@@ -153,4 +153,4 @@ python -m ruff check
 python -m unittest discover -s tests -v
 ```
 
-BeaverLoop uses its own maintenance loop to check code debt and review evidence. For a local trial of this repository with its GitHub origin configured, use `beaverloop start --github yuyongyan29-dev/beaverloop`. Stop a running local trial before restarting it with GitHub polling enabled. [Maintenance guide](maintenance/README.md) · [Product requirements](PRD.md) · [MIT license](LICENSE)
+BeaverLoop uses its own maintenance loop to check code debt and review evidence. A repeated cleanup links to the original request in the maintenance summary and the run moves on to the next candidate. For a local trial of this repository with its GitHub origin configured, use `beaverloop start --github yuyongyan29-dev/beaverloop`. Stop a running local trial before restarting it with GitHub polling enabled. [Maintenance guide](maintenance/README.md) · [Product requirements](PRD.md) · [MIT license](LICENSE)

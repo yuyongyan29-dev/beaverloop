@@ -11,7 +11,19 @@ import runpy
 import subprocess
 import sys
 import tempfile
+from html import escape
 from pathlib import Path, PurePosixPath
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cleanup import previous_proposals
+from cleanup_history import (
+    CLEANUP_EMAIL,
+    CLEANUP_NAME,
+    cleanup_branch,
+    cleanup_status,
+    cleanup_title,
+    read_history,
+)
 
 REPOSITORY = "yuyongyan29-dev/beaverloop"
 API_ROOT = f"repos/{REPOSITORY}"
@@ -80,7 +92,11 @@ def check_execution(run, attempt):
 
 def read_files(folder):
     contents = {}
-    for name in REPORT_FILES:
+    history = folder / "cleanup-history.json"
+    names = list(REPORT_FILES)
+    if history.exists() or history.is_symlink():
+        names.append(history.name)
+    for name in names:
         path = folder / name
         require(path.is_file() and not path.is_symlink(), f"Missing regular artifact file {name}.")
         require(path.stat().st_size <= 8_000_000, f"Artifact file {name} is too large.")
@@ -128,7 +144,11 @@ def verify_metadata(contents, repo):
     require(meta["base"] == review["head"] == head == main_sha(), "Stale cleanup baseline.")
     patch = contents["cleanup.patch"]
     require(hashlib.sha256(patch).hexdigest() == meta["sha256"], "Patch digest mismatch.")
-    expected = "candidate" if patch else "no-safe-fix"
+    if "skipped" in meta:
+        require("cleanup-history.json" in contents, "Missing the frozen cleanup history.")
+    expected = "candidate"
+    if not patch:
+        expected = "no-new-cleanup" if meta.get("skipped") else "no-safe-fix"
     require(meta["status"] == expected, "Cleanup status does not match the patch.")
     return review, meta
 
@@ -148,13 +168,20 @@ def apply_candidate(repo, meta, patch):
     git(repo, "diff", "--cached", "--check")
 
 
-def reproduce(repo, temp, meta, patch):
+def reproduce(repo, temp, meta, patch, history=None):
     pin = (repo / "maintenance/requirements-cleanup.txt").read_text().split()[0]
     require(re.fullmatch(r"ruff==[0-9.]+", pin), "Unsupported cleanup tool pin.")
     version = output("ruff", "--version").decode().strip()
     require(version == pin.replace("==", " "), f"The cleanup requires {pin}.")
-    candidate = runpy.run_path(str(repo / "maintenance/cleanup.py"))["candidate"]
-    fresh = candidate(repo, meta["base"], temp)
+    selector = runpy.run_path(str(repo / "maintenance/cleanup.py"))
+    args = (repo, meta["base"], temp)
+    if history is None and "skipped" not in meta:
+        fresh = selector["candidate"](*args)
+    else:
+        require(isinstance(history, dict), "Expected a frozen lookup for each cleanup digest.")
+        fresh = selector["capture_candidate"](*args, history.__getitem__)
+        replayed = json.loads((temp / "cleanup-history.json").read_bytes())
+        require(replayed == history, "Recomputed cleanup history queries differ.")
     require(fresh == meta, "Recomputed cleanup metadata differs.")
     require((temp / "cleanup.patch").read_bytes() == patch, "Recomputed patch differs.")
 
@@ -198,14 +225,41 @@ def make_commit(repo, base, path):
     for role in ("AUTHOR", "COMMITTER"):
         env.update(
             {
-                f"GIT_{role}_NAME": "BeaverLoop",
-                f"GIT_{role}_EMAIL": "beaverloop@users.noreply.github.com",
+                f"GIT_{role}_NAME": CLEANUP_NAME,
+                f"GIT_{role}_EMAIL": CLEANUP_EMAIL,
                 f"GIT_{role}_DATE": date,
             }
         )
-    title = f"清理 {path} 中已验证的冗余写法"
+    title = cleanup_title(path)
     tree = git(repo, "write-tree").decode().strip()
     return git(repo, "commit-tree", tree, "-p", base, "-m", title, env=env).decode().strip()
+
+
+def matches_cleanup_checks(run, branch, commit, number):
+    identity = (run["event"], run["head_branch"], run["head_sha"])
+    repository = (run.get("head_repository") or {}).get("full_name")
+    return (
+        identity == ("pull_request", branch, commit)
+        and repository == REPOSITORY
+        and any(pr["number"] == number for pr in run["pull_requests"])
+    )
+
+
+def platform_checks(branch, commit, number):
+    endpoint = f"actions/workflows/checks.yml/runs?event=pull_request&head_sha={commit}&per_page=30"
+    try:
+        payload = api(endpoint)
+        runs = payload["workflow_runs"]
+        if payload["total_count"] != len(runs):
+            return {"state": "unconfirmed"}
+        matching = [run for run in runs if matches_cleanup_checks(run, branch, commit, number)]
+        if not matching:
+            return {"state": "not-observed"}
+        latest = max(matching, key=lambda run: (run["id"], run["run_attempt"]))
+        state = "approval-required" if latest["conclusion"] == "action_required" else "observed"
+        return {"state": state, "run": int(latest["id"])}
+    except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
+        return {"state": "unconfirmed"}
 
 
 def existing_pr(branch, commit):
@@ -216,10 +270,18 @@ def existing_pr(branch, commit):
     require(len(records) == 1, "Ambiguous cleanup PR history.")
     pr = records[0]
     require(
-        pr["head"]["repo"]["full_name"] == REPOSITORY and pr["head"]["sha"] == commit,
+        cleanup_branch(REPOSITORY, pr)
+        and pr["head"]["ref"] == branch
+        and pr["head"]["sha"] == commit,
         "An unrelated pull request already owns the delivery branch.",
     )
-    return {"status": pr["state"], "pr": pr["html_url"], "head": commit}
+    status = cleanup_status(pr)
+    if status == "closed-unmerged":
+        status = "closed"
+    receipt = {"status": status, "pr": pr["html_url"], "head": commit}
+    if status == "open":
+        receipt["platform_checks"] = platform_checks(branch, commit, pr["number"])
+    return receipt
 
 
 def ensure_branch(repo, branch, commit):
@@ -265,11 +327,15 @@ def publish(repo, meta, review):
     seen = existing_pr(branch, commit)
     if seen:
         return seen
+    rows = read_history(REPOSITORY, only_digest=meta["sha256"])
+    previous = previous_proposals(rows, meta["path"], meta["sha256"])
     require(main_sha() == base, "Main changed before branch publication.")
+    if previous:
+        return {"status": "already-proposed", "skipped": previous}
     ensure_branch(repo, branch, commit)
     require(main_sha() == base, "Main changed before pull request creation.")
     body = {
-        "title": f"清理 {meta['path']} 中已验证的冗余写法",
+        "title": cleanup_title(meta["path"]),
         "head": branch,
         "base": "main",
         "body": (
@@ -299,14 +365,67 @@ def deliver(report_dir, repo, publish_changes=False):
         clone = temp / "candidate"
         git(repo, "clone", "--quiet", "--no-local", "--no-checkout", "--", str(repo), str(clone))
         git(clone, "checkout", "--quiet", "--detach", meta["base"])
-        reproduce(clone, temp / "recomputed", meta, patch)
-        if not patch:
-            return {"status": "no-safe-fix", "base": meta["base"]}
-        apply_candidate(clone, meta, patch)
-        validate(clone, temp)
-        if publish_changes:
-            return publish(clone, meta, review)
-        return {"status": "verified", "base": meta["base"], "path": meta["path"]}
+        history = contents.get("cleanup-history.json")
+        frozen = json.loads(history) if history is not None else None
+        reproduce(clone, temp / "recomputed", meta, patch, frozen)
+        result = {"status": meta["status"]}
+        if patch:
+            apply_candidate(clone, meta, patch)
+            validate(clone, temp)
+            result = publish(clone, meta, review) if publish_changes else {"status": "verified"}
+        return {
+            **result,
+            "base": meta["base"],
+            "path": meta["path"],
+            "skipped": [*meta.get("skipped", []), *result.get("skipped", [])],
+        }
+
+
+def platform_check_summary(receipt):
+    checks = receipt.get("platform_checks")
+    if not checks:
+        return []
+    messages = {
+        "approval-required": "平台检查仍待批准。",
+        "observed": "已读到平台检查的运行记录，合并仍须核对实际结果。",
+        "not-observed": "暂未读到平台检查，仍待验。",
+        "unconfirmed": "本次无法确认平台检查状态。",
+    }
+    lines = [messages[checks["state"]]]
+    if run := checks.get("run"):
+        lines.append(f"[查看平台检查](https://github.com/{REPOSITORY}/actions/runs/{run})")
+    return lines
+
+
+def delivery_summary(receipt):
+    outcomes = {
+        "open": "已创建或复用通过本轮验证的清理请求",
+        "closed": "这份清理已经有关闭的请求",
+        "merged": "这份清理的请求此前已合并",
+        "already-proposed": "交付前发现相同的清理已有请求，本轮已关联原请求，下次巡检将继续选择",
+        "verified": "候选清理已通过独立复验",
+        "no-new-cleanup": "本轮所有可安全清理的改动都已有请求",
+        "no-safe-fix": "本轮没有发现可安全清理的改动",
+    }
+    lines = [outcomes[receipt["status"]] + "。"]
+    if receipt["path"]:
+        lines.append(f"文件 <code>{escape(receipt['path'])}</code>。")
+    if receipt.get("pr"):
+        lines.append(f"[查看清理请求]({receipt['pr']})")
+    lines.extend(platform_check_summary(receipt))
+    states = {"open": "仍待处理", "closed-unmerged": "已关闭且未合并", "merged": "曾经合并"}
+    for row in receipt["skipped"][:30]:
+        number = row["pr"]
+        state = states[row["status"]]
+        if row["status"] == "open" and row["base"] != receipt["base"]:
+            state += "，主线已前进"
+        lines.append(
+            f"- <code>{escape(row['path'])}</code> 的相同补丁见 "
+            f"[#{number}](https://github.com/{REPOSITORY}/pull/{number})（{state}）。"
+        )
+    if len(receipt["skipped"]) > 30:
+        lines.append("完整历史记录见本次运行的 delivery.json。")
+    return "\n\n".join(lines)
 
 
 if __name__ == "__main__":
@@ -316,11 +435,7 @@ if __name__ == "__main__":
     parser.add_argument("--publish", action="store_true")
     options = parser.parse_args()
     try:
-        print(
-            json.dumps(
-                deliver(options.report_dir, options.repo_dir.resolve(), options.publish),
-                ensure_ascii=False,
-            )
-        )
-    except (KeyError, ValueError, OSError, subprocess.SubprocessError) as error:
+        result = deliver(options.report_dir, options.repo_dir.resolve(), options.publish)
+        print(json.dumps({**result, "summary": delivery_summary(result)}, ensure_ascii=False))
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")

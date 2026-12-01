@@ -43,8 +43,14 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 f"{REPO}/pull/3",
                 f"{REPO}/pull/4",
                 f"{REPO}/pull/6",
+                f"{REPO}/pull/10",
+                f"{REPO}/pull/11",
+                f"{REPO}/pull/14",
+                f"{REPO}/pull/43",
                 f"{REPO}/actions/runs/46409119810",
                 f"{REPO}/actions/runs/46418216613",
+                f"{REPO}/actions/runs/46566227483",
+                f"{REPO}/actions/runs/46566438227",
             },
         )
         self.assertLess(len(json.dumps(lessons, ensure_ascii=False).encode()), 10_000)
@@ -55,6 +61,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
 
         self.assertEqual(ids(["app.py"], "scheduled"), {"merge-preserved-behavior"})
         cases = [
+            (["maintenance/cleanup.py"], "scheduled", "hold-repeated-cleanup"),
             ([".github/workflows/checks.yml"], "scheduled", "review-automation-authority"),
             (
                 ["src/self_improve/maintenance_lessons.json"],
