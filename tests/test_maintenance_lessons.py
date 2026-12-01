@@ -45,6 +45,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 f"{REPO}/pull/6",
                 f"{REPO}/actions/runs/46409119810",
                 f"{REPO}/actions/runs/46418216613",
+                f"{REPO}/actions/runs/46570581275/job/142380434274",
             },
         )
         self.assertLess(len(json.dumps(lessons, ensure_ascii=False).encode()), 10_000)
@@ -64,6 +65,8 @@ class MaintenanceLessonsTests(unittest.TestCase):
             (["src/self_improve/web_entry.py"], "scheduled", "hold-hidden-fragment-destination"),
             ([], "permissions", "review-external-instructions"),
             (["tests/test_devices.py"], "scheduled", "hold-incomplete-platform-check"),
+            (["src/self_improve/sandbox.py"], "scheduled", "hold-unconfirmed-probe-cleanup"),
+            (["tests/test_sandbox.py"], "scheduled", "hold-unconfirmed-probe-cleanup"),
             ([], "github.ci", "hold-incomplete-platform-check"),
             ([], "revision", "hold-stale-generation"),
             (["src/self_improve/updates.py"], "scheduled", "hold-stale-generation"),

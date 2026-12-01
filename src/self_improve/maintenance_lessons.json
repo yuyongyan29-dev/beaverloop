@@ -65,6 +65,15 @@
       "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46409119810", "https://github.com/yuyongyan29-dev/beaverloop/pull/3"]
     },
     {
+      "id": "hold-unconfirmed-probe-cleanup",
+      "decision": "hold",
+      "kinds": [],
+      "paths": ["src/self_improve/sandbox.py", "tests/test_sandbox.py"],
+      "when": "验收进程的输出处理报错，随后进程组清理也报错，原始失败可能被后一个异常覆盖。",
+      "evidence": ["分别验收原始检查失败和检查输出成功两种情况。清理失败时两种情况均须报告验收失败，并保留已有的原始诊断。参见 test_sandbox.py 中的两条清理权限错误回归。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46570581275/job/142380434274"]
+    },
+    {
       "id": "hold-stale-generation",
       "decision": "hold",
       "kinds": ["revision", "worktree", "handoff", "replay"],

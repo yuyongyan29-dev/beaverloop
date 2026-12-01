@@ -116,6 +116,23 @@ class ProbeSandboxTests(unittest.TestCase):
                 str(OUTPUT_LIMIT + 1),
             )
 
+    def test_cleanup_permission_error_keeps_the_output_limit_failure(self) -> None:
+        with (
+            patch("self_improve.sandbox.os.killpg", side_effect=PermissionError("denied")),
+            self.assertRaisesRegex(SandboxError, "output limit.*cleanup"),
+        ):
+            self.probe(
+                "import sys; sys.stderr.write('a' * int(sys.argv[1]))",
+                str(OUTPUT_LIMIT + 1),
+            )
+
+    def test_cleanup_permission_error_cannot_pass_a_successful_probe(self) -> None:
+        with (
+            patch("self_improve.sandbox.os.killpg", side_effect=PermissionError("denied")),
+            self.assertRaisesRegex(SandboxError, "process group cleanup"),
+        ):
+            self.probe("print('OK')")
+
     def test_missing_command_or_mutable_repository_never_runs(self) -> None:
         with self.assertRaisesRegex(SandboxError, "unavailable"):
             run_probe(self.snapshot, ("unknown-verification-command",), "", 2)
