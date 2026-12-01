@@ -259,6 +259,8 @@ class Engine:
         self.worktree = self.directory / "worktree"
         self.state_path = self.directory / "state.json"
         self.inbox = self.directory / "signals"
+        self._budget_wait: dict[str, str] = {}
+        self._budget_state: dict[str, object] = {}
 
     def initialize(
         self,
@@ -582,14 +584,10 @@ class Engine:
         if sum(row["status"] == "pending" for row in state["rounds"]) >= settings["max_pending"]:
             self.activity(state, "Waiting for review; the local review queue is full.")
             return False
-        day = now()[:10]
-        if state["budget_day"] != day:
-            state["budget_day"], state["calls_today"] = day, 0
-        if state["calls_today"] >= settings["max_calls_per_day"]:
-            self.activity(state, "Waiting for the daily model call budget to reset.")
+        event = self._ready_event(state, queue)
+        if event is None:
             return False
         self.ensure_baseline(state)
-        event = queue[0]
         rejected = {row["check"] for row in state["rounds"] if row["status"] == "rejected"}
         rejected.update(state.get("rejected_checks", []))
         waiting_areas = {
@@ -637,6 +635,10 @@ class Engine:
                 repeated = self.check(baseline, check, settings)
                 if before != repeated:
                     continue
+                if state["calls_today"] >= settings["max_calls_per_day"]:
+                    self._budget_wait[event["id"]] = check["id"]
+                    self.activity(state, self._budget_wait_message())
+                    return self._unblocked_event(queue) is not None
                 self.attempt(state, event, check, before, sources, baseline, failure_key, propose)
                 return True
         pending_areas = {row.get("area") for row in state["rounds"] if row["status"] == "pending"}
@@ -645,14 +647,51 @@ class Engine:
                 deferred = state.setdefault("deferred", {}).setdefault(item["area"], [])
                 if event["id"] not in deferred:
                     deferred.append(event["id"])
-        state["processed"].append(event["id"])
+        return self._finish_checked_signal(state, event["id"])
+
+    def _finish_checked_signal(self, state: State, event_id: str) -> bool:
+        state["processed"].append(event_id)
         self.activity(
             state,
-            "Waiting for runnable verification; see inconclusive_checks."
-            if state.get("inconclusive")
-            else "Signal checked; waiting for new evidence.",
+            self._budget_wait_message()
+            or (
+                "Waiting for runnable verification; see inconclusive_checks."
+                if state.get("inconclusive")
+                else "Signal checked; waiting for new evidence."
+            ),
         )
-        return bool(self.events(state))
+        return self._unblocked_event(self.events(state)) is not None
+
+    def _unblocked_event(self, queue: list[Event]) -> Event | None:
+        return next((event for event in queue if event["id"] not in self._budget_wait), None)
+
+    def _ready_event(self, state: State, queue: list[Event]) -> Event | None:
+        day = now()[:10]
+        if state["budget_day"] != day:
+            state["budget_day"], state["calls_today"] = day, 0
+        # Finishing an independent check does not invalidate a failure already observed.
+        basis = {
+            key: value for key, value in state.items()
+            if key not in {"processed", "activity", "inconclusive"}
+        }
+        if basis != self._budget_state:
+            self._budget_state = basis
+            self._budget_wait.clear()
+        pending = {event["id"] for event in queue}
+        self._budget_wait = {
+            event_id: check for event_id, check in self._budget_wait.items()
+            if event_id in pending
+        }
+        return self._unblocked_event(queue)
+
+    def _budget_wait_message(self) -> str:
+        if not self._budget_wait:
+            return ""
+        event_id, check = next(iter(self._budget_wait.items()))
+        return (
+            f"Confirmed failure in {check} for signal {event_id}. "
+            "Waiting for the daily model call budget to reset."
+        )
 
     def activity(self, state: State, text: str) -> None:
         if state["activity"] == text and text == "Waiting for a new signal.":

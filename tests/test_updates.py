@@ -92,7 +92,7 @@ class RevisionTests(unittest.TestCase):
     def test_observation_transfers_to_committed_snapshot_once_with_existing_limits(self):
         self.assertIsNone(observe_revision(self.engine))
         self.previous_round()
-        self.engine.signal("entered", "feedback", "Actual feedback")
+        self.engine.signal("entered", "example", "Actual feedback")
         (self.repo / "value").write_text("fixed")
         new_base = self.commit("original project adopted result")
         (self.repo / "value").write_text("uncommitted user changes")
@@ -113,7 +113,7 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(git(self.engine.worktree, "rev-parse", "HEAD").strip(), self.base)
         self.assertEqual((self.engine.worktree / "value").read_text(), "fixed")
         self.assertTrue((next_trial.inbox / "entered.json").is_file())
-        self.assertTrue(self.engine.signal("late", "feedback", "Arrived during handoff"))
+        self.assertTrue(self.engine.signal("late", "example", "Arrived during handoff"))
         self.assertTrue((next_trial.inbox / "late.json").is_file())
         self.assertFalse(self.engine.signal("late", "feedback", "Replay"))
 
@@ -121,7 +121,14 @@ class RevisionTests(unittest.TestCase):
         self.assertIsNone(observe_revision(next_trial))
         self.assertEqual(self.probes, ["fixed"])
         self.assertFalse(self.engine.step(lambda *_: self.fail("retired trial spent tokens")))
-        self.assertFalse(next_trial.step(lambda *_: self.fail("daily call budget was reset")))
+        while next_trial.step(lambda *_: self.fail("daily call budget was reset")):
+            pass
+        self.assertEqual(self.probes, ["fixed", "fixed", "fixed"])
+        self.assertEqual(
+            set(next_trial.load()["processed"]),
+            {"startup", "entered", "late", f"revision-{new_base}"},
+        )
+        self.assertEqual(next_trial.status()["agent_calls_today"], 5)
 
     def project_command(self, *args):
         with (
