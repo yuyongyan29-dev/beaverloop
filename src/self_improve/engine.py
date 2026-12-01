@@ -26,7 +26,8 @@ from .check_evidence import (
 from .discovery import discover_config, project_map
 from .frontend_context import frontend_context, reference_target, validate_references
 from .lessons import lessons_for
-from .maintenance_feed import prior_decisions
+from .maintenance_delivery import prior_cleanup
+from .maintenance_feed import prior_decisions, prior_scan_coverage
 from .native_checks import check_platform, platform_contract
 from .preview import comparison, render
 from .project import (
@@ -539,6 +540,7 @@ class Engine:
             "worktree_write_pending": bool(state.get("pending_write")),
             "inconclusive_checks": unconfirmed_checks(evidence),
             "last_processed_signal": next(reversed(state["processed"]), None),
+            "repository_scan_coverage": prior_scan_coverage(self.directory),
             "project_map": self.map_with_changes(state),
             "feedback": state["feedback"],
             "budget_limit": state["settings"]["max_calls_per_day"],
@@ -957,6 +959,8 @@ class Engine:
                     "failed_check": check,
                     "experience_cases": case_context(check.get("cases", [])),
                     "repository_decisions": prior_decisions(self.directory),
+                    "repository_cleanup": prior_cleanup(self.directory),
+                    "repository_scan_coverage": prior_scan_coverage(self.directory),
                     "maintenance_lessons": lessons_for(
                         list(sources),
                         event["kind"],

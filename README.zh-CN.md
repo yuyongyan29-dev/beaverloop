@@ -15,7 +15,7 @@
 **先列出能查什么。** 在要检查的项目目录运行下面的完整命令，再决定哪些测试能跑。它在临时环境中使用正式发布的 BeaverLoop，可在 macOS、Linux 和 Windows 上运行，需要 Git、Python 3.11 或更新版本和 uv。
 
 ```sh
-uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.3/beaverloop-0.3.3-py3-none-any.whl beaverloop inspect . --json
+uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.4/beaverloop-0.3.4-py3-none-any.whl beaverloop inspect . --json
 ```
 
 这条命令读取项目已提交的版本。报告列出识别到的入口、测试文件、候选检查和 Python 结构问题。此时跑过的项目测试为零。
@@ -76,7 +76,7 @@ BeaverLoop 帮你把现有软件里能复现的问题变成可以审阅的改动
 在 macOS 或 Linux 上登录 Codex CLI 或 Pi，进入自己的 Git 项目目录，再运行安装和启动命令。只安装了 Pi 时会自动选用它；两个助手都安装时，可在首次启动时指定 `beaverloop start --host pi`。
 
 ```sh
-uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.3/beaverloop-0.3.3-py3-none-any.whl
+uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.4/beaverloop-0.3.4-py3-none-any.whl
 uv tool run --offline beaverloop start
 uv tool run --offline beaverloop status --summary
 ```

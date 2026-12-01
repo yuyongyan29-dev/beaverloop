@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import cast
 
 from .engine import Check, Engine, Event, State, contract_digest, now, verifier_paths
+from .maintenance_delivery import inherit_cleanup
+from .maintenance_feed import inherit_decisions
 from .project import LoopError, config_allows, content_at, git, read_json, snapshot, write_json
 from .sandbox import SandboxError
 from .structure import structure_regression
@@ -120,7 +122,9 @@ def _inherit_schedule(engine: Engine, old: State, new: State) -> None:
 
 
 def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
+    inherit_decisions(engine.directory, child.directory)
     _inherit_appended_checks(old, new)
+    inherit_cleanup(engine.directory, child.directory)
     new["predecessor"] = str(engine.directory)
     _inherit_schedule(engine, old, new)
     new["follow_head"] = old.get("follow_head", True)

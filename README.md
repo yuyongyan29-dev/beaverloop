@@ -15,7 +15,7 @@ Give your coding assistant [this section of the homepage](https://github.com/yuy
 **Start with the inventory.** Run this full command in the project you want to check before running its tests. It uses the published BeaverLoop release in a temporary environment on macOS, Linux, and Windows. You need Git, Python 3.11 or later, and uv.
 
 ```sh
-uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.3/beaverloop-0.3.3-py3-none-any.whl beaverloop inspect . --json
+uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.4/beaverloop-0.3.4-py3-none-any.whl beaverloop inspect . --json
 ```
 
 The inventory reads the committed version. It lists entry points, test files, candidate checks, and Python architecture findings. At this point zero project tests have run.
@@ -76,7 +76,7 @@ The scheduled prompt also called the model in slots with no new signal. The comp
 On macOS or Linux, sign in to Codex CLI or Pi and run these commands from the Git project you want to improve.
 
 ```sh
-uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.3/beaverloop-0.3.3-py3-none-any.whl
+uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.4/beaverloop-0.3.4-py3-none-any.whl
 uv tool run --offline beaverloop start
 uv tool run --offline beaverloop status --summary
 ```

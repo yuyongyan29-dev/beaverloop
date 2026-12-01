@@ -65,6 +65,9 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 f"{AGENT_TOWN}/server/store.js#L127-L135",
                 f"{REPO}/actions/runs/46566227483",
                 f"{REPO}/actions/runs/46566438227",
+                f"{REPO}/actions/runs/46427885118",
+                f"{REPO}/actions/runs/46564512859/attempts/2",
+                f"{REPO}/actions/runs/46570581275/job/142380434274",
             },
         )
 
@@ -106,13 +109,18 @@ class MaintenanceLessonsTests(unittest.TestCase):
             ([], "permissions", "review-external-instructions"),
             (["tests/test_devices.py"], "scheduled", "hold-incomplete-platform-check"),
             (["tests/test_sandbox.py"], "scheduled", "hold-incomplete-platform-check"),
+            (["src/self_improve/sandbox.py"], "scheduled", "hold-unconfirmed-probe-cleanup"),
+            (["tests/test_sandbox.py"], "scheduled", "hold-unconfirmed-probe-cleanup"),
             ([], "github.ci", "hold-incomplete-platform-check"),
+            ([], "maintenance", "hold-incomplete-platform-check"),
             ([], "revision", "hold-stale-generation"),
             (["src/self_improve/updates.py"], "scheduled", "hold-stale-generation"),
             ([], "pull_request", "merge-reviewed-head"),
             ([], "pull_request", "hold-unplanned-pr-backlog"),
             ([], "release", "hold-unplanned-pr-backlog"),
             (["maintenance/README.md"], "scheduled", "hold-unplanned-pr-backlog"),
+            (["src/self_improve/maintenance_feed.py"], "scheduled",
+             "hold-invalid-local-maintenance-evidence"),
         ]
         for paths, kind, expected in cases:
             with self.subTest(paths=paths, kind=kind):
@@ -166,8 +174,23 @@ class MaintenanceLessonsTests(unittest.TestCase):
         engine.signal("issue-7", "github.issue", fake)
         from self_improve.maintenance_feed import FILE
 
-        decision = {"pr": 7, "decision": "hold", "lesson_id": "hold-incomplete-platform-check"}
-        (engine.directory / FILE).write_text(json.dumps({"decisions": [decision]}))
+        decision = {
+            "pr": 7,
+            "head": engine.load()["base"],
+            "decision": "hold",
+            "lesson_id": "hold-incomplete-platform-check",
+            "outcome": "merged",
+            "checks_at_decision": "unconfirmed",
+            "missing_checks": ["macos"],
+            "missing_receipts": [],
+            "source": f"{REPO}/pull/7",
+        }
+        (engine.directory / FILE).write_text(json.dumps({
+            "signal": "github-maintenance-42-1",
+            "source_revision": engine.load()["base"],
+            "schema": 1,
+            "decisions": [decision],
+        }))
         contexts = []
 
         def propose(context, timeout):

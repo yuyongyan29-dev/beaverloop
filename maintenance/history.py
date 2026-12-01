@@ -6,7 +6,7 @@ import json
 import re
 import subprocess
 from collections import Counter
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import cache
 
 INSPECTION = (
@@ -185,13 +185,25 @@ def _required_steps(name, job, linux_required):
     return required
 
 
+def missing_job_receipt(job, start, end):
+    if not job.get("runner_id"):
+        return "completed job on a runner"
+    if completed_within(job, start, end):
+        return None
+    if job.get("conclusion") == "success" and completed_within(
+        job, datetime.min.replace(tzinfo=UTC), start
+    ):
+        return "successful receipt from an earlier attempt"
+    return "completed job on a runner"
+
+
 def missing_steps(name, jobs, start, end, linux_required):
     matches = [job for job in jobs if job["name"] == name]
     if len(matches) != 1:
         return [f"{name}: unique job receipt"]
     job = matches[0]
-    if not job.get("runner_id") or not completed_within(job, start, end):
-        return [f"{name}: completed job on a runner"]
+    if gap := missing_job_receipt(job, start, end):
+        return [f"{name}: {gap}"]
     required = _required_steps(name, job, linux_required)
     successes = successful_steps(job, required)
     return [f"{name}: {step}" for step in required if step not in successes]

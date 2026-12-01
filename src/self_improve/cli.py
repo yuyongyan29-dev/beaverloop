@@ -222,6 +222,7 @@ def watch(
                             engine = successor
                             state = engine.load()
                             local_stop = engine.directory / "stop.requested"
+                            next_github_read = 0.0
                             continue
                     _queue_daily_check(engine)
                 if github and time.monotonic() >= next_github_read:
@@ -371,6 +372,13 @@ def _print_status_summary(engine: Engine) -> None:
         f"Next proposal model: {status['model'] or 'host default'} ({status['host']})."
     )
     _pytest_summary(state)
+    if coverage := status["repository_scan_coverage"]:
+        print(
+            f"Repository scan {coverage['source_revision'][:12]}: "
+            f"{coverage['python_scanned']}/{coverage['python_entries']} Python files scanned, "
+            f"{coverage['python_gaps']} unconfirmed, "
+            f"{coverage['other_entries']} entries outside Python scanning."
+        )
     if checks := Engine.revision_notice(state).get("changed_or_unconfirmed_checks"):
         print(f"Recheck prior evidence for {checks} on this revision.")
     print(f"Trial revision: {status['base'][:12]}")

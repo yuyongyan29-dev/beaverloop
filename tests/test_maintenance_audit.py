@@ -51,7 +51,7 @@ class MaintenanceAuditTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"")
         self.assertEqual(result.stderr, b"")
         report = json.loads(self.output.read_text())
-        self.assertEqual(set(report), {"base", "head", "findings", "complete"})
+        self.assertEqual(set(report), {"base", "head", "findings", "complete", "coverage"})
         self.assertEqual((report["base"], report["head"]), (base, head))
         for finding in report["findings"]:
             self.assertEqual(set(finding), {"rule", "path", "symbol", "detail", "severity"})
@@ -66,6 +66,9 @@ class MaintenanceAuditTests(unittest.TestCase):
         code, report = self.scan(base)
         self.assertEqual(code, 0)
         self.assertTrue(report["complete"])
+        self.assertEqual(report["coverage"], {"head": {
+            "python_entries": 3, "python_scanned": 3, "python_gaps": 0, "other_entries": 0,
+        }})
         self.assertEqual(
             [(r["rule"], r["severity"]) for r in report["findings"]],
             [("complex-function", "debt"), ("import-cycle", "debt")],
@@ -135,6 +138,9 @@ class MaintenanceAuditTests(unittest.TestCase):
         code, report = self.scan(head)
         self.assertEqual(code, 2)
         self.assertFalse(report["complete"])
+        self.assertEqual(report["coverage"]["head"], {
+            "python_entries": 4, "python_scanned": 0, "python_gaps": 4, "other_entries": 0,
+        })
         self.assertEqual(
             [f["path"] for f in report["findings"]],
             ["bad\\u000aname.py", "big.py", "encoding.py", "link.py"],
@@ -200,6 +206,27 @@ class MaintenanceAuditTests(unittest.TestCase):
             [(row["path"], row["severity"]) for row in report["findings"]],
             [("src/self_improve/__main__.py", "review"), ("src/self_improve/cli.py", "review")],
         )
+
+    def test_removing_an_executable_mode_still_requires_review(self):
+        self.write("entry", "fixture\n")
+        self.git("add", "--chmod=+x", "entry")
+        self.git("commit", "-qm", "executable entry")
+        base = self.git("rev-parse", "HEAD")
+        self.git("add", "--chmod=-x", "entry")
+        self.git("commit", "-qm", "remove executable mode")
+        head = self.git("rev-parse", "HEAD")
+        for revision, previous in ((head, base), (base, head)):
+            with self.subTest(revision=revision):
+                code, report = self.scan(revision, previous)
+                self.assertEqual(code, 1)
+                self.assertEqual(report["coverage"], {
+                    side: {"python_entries": 0, "python_scanned": 0, "python_gaps": 0, "other_entries": 1}
+                    for side in ("head", "base")
+                })
+                self.assertEqual(
+                    [(row["path"], row["rule"], row["severity"]) for row in report["findings"]],
+                    [("entry", "trusted-path", "review")],
+                )
 
     def test_invalid_reference_and_noncommit_objects_are_technical_failures(self):
         self.write("file.py", "pass")

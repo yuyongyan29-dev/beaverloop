@@ -59,9 +59,9 @@
       "id": "hold-missing-delivery-receipt",
       "decision": "hold",
       "kinds": ["maintenance", "release", "workflow"],
-      "paths": [".github/workflows/maintenance.yml", "maintenance/deliver_cleanup.py"],
+      "paths": [".github/workflows/maintenance.yml", "maintenance/deliver_cleanup.py", "src/self_improve/maintenance_delivery.py"],
       "when": "作业显示成功，但非空补丁缺少验证通过并实际创建或复用 PR 的回执。",
-      "evidence": ["使用正式安装的包运行候选验证，保留子进程真实退出状态。", "按原始补丁摘要核对 GitHub 上的 PR 编号、提交和分支。相同补丁已有请求时，回执须关联对应记录。"],
+      "evidence": ["使用正式安装的包运行候选验证，保留子进程真实退出状态。", "按原始补丁摘要核对 GitHub 上的 PR 编号、提交和分支。把交付提交与当前提交分别记录。相同补丁已有请求时关联对应记录。回归时验证字段齐全但与来源不一致的本地摘要不会被继承，合并前单独复核检查。"],
       "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46418216613"]
     },
     {
@@ -72,6 +72,15 @@
       "when": "长任务持续创建重叠 PR，已有请求没有明确的交付归属或收尾结果。",
       "evidence": ["新开请求前查现有 PR，优先续做同一交付。按可独立验收的版本记录原请求、依赖及待处理原因。", "从主线回读实际合入的内容，再关闭被覆盖的请求并保留关联。确切重复可提前关闭，独有改动和验证证据必须保留。只为已核实合入的版本打标签。"],
       "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/43", "https://github.com/yuyongyan29-dev/beaverloop/pull/66"]
+    },
+    {
+      "id": "hold-invalid-local-maintenance-evidence",
+      "decision": "hold",
+      "kinds": [],
+      "paths": ["src/self_improve/maintenance_feed.py", "tests/test_maintenance_feed.py"],
+      "when": "本地保存的巡检回执无法解析、决定字段不符合校验，或与 GitHub 公布的运行身份不一致。",
+      "evidence": ["继续处理本地验收。复验时加入字段齐全但来源、决定或检查值错误的本地副本，确认这些决定不会进入提案。", "从对应的 GitHub 运行重新下载回执，核对尝试编号与提交。重放时仍按原事件编号去重。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46566227483"]
     },
     {
       "id": "review-checks-without-policy",
@@ -121,11 +130,11 @@
     {
       "id": "hold-incomplete-platform-check",
       "decision": "hold",
-      "kinds": ["github.ci", "ios", "ios-simulator", "ci_failure"],
+      "kinds": ["github.ci", "ios", "ios-simulator", "ci_failure", "maintenance"],
       "paths": ["src/self_improve/devices.py", "src/self_improve/ios_preview.m", "tests/test_devices.py", "src/self_improve/sandbox.py", "tests/test_sandbox.py", "examples/devices/*", ".github/workflows/checks.yml"],
-      "when": "所需平台检查超时、跳过、未启动或只完成准备工作。",
-      "evidence": ["保留未完成步骤、对应提交和已有结果。源记录中的 iOS 模拟器数据容器读取超时。", "在相同提交、平台和入口复跑，读回实际输出后才记通过。确认 Linux 具名试跑使用普通账户。同一解释器用正常对照确认业务检查启动。", "自动创建的请求仍可能在等待运行批准。回读同一请求的运行记录与作业数，已建请求仍可处于待验状态。"],
-      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46409119810", "https://github.com/yuyongyan29-dev/beaverloop/pull/3", "https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46455787764/job/141978285454", "https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46566438227"]
+      "when": "所需平台检查超时、跳过、未启动、只完成准备工作，或检查回执无法唯一对应当时的 PR 与提交，或汇总沿用了更早尝试的作业。主分支运行 46409119810 曾在读取 iOS 模拟器应用数据容器时超时。",
+      "evidence": ["保留未完成步骤、对应提交和已有结果。源记录中的 iOS 模拟器数据容器读取超时。", "在相同提交、平台和入口复跑，读回实际输出后才记通过。确认 Linux 具名试跑使用普通账户。同一解释器用正常对照确认业务检查启动。", "自动创建的请求仍可能在等待运行批准。回读同一请求的运行记录与作业数，已建请求仍可处于待验状态。", "保留未完成的步骤和对应提交，报告本次已有结果。", "缺少 PR 对应关系时，核对最终提交、请求编号及当时运行的检查回执。", "平台验证未完成时，在相同提交和平台重跑正常入口，读回受测应用的实际输出。", "部分重跑沿用旧作业时，重新跑整套检查并核对同次尝试的作业时间。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46409119810", "https://github.com/yuyongyan29-dev/beaverloop/pull/3", "https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46455787764/job/141978285454", "https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46566438227", "https://github.com/yuyongyan29-dev/beaverloop/pull/10", "https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46427885118", "https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46564512859/attempts/2"]
     },
     {
       "id": "hold-unavailable-hook-controller",
@@ -135,6 +144,15 @@
       "when": "助手会话的命令搜索顺序和启动试跑的环境不同，原安装可能缺失或排在别的安装之后。",
       "evidence": ["用 test_missing_launcher_leaves_pending_work_for_the_original_checkout 验证队列保留及恢复，再用 test_resuming_uses_the_recorded_installation_from_available_commands 验证只选原安装。", "升级旧试跑时，用 test_legacy_watch_records_the_explicit_installation_after_a_busy_start 验证原项目补记、并发重试和原状态保留。"],
       "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/3"]
+    },
+    {
+      "id": "hold-unconfirmed-probe-cleanup",
+      "decision": "hold",
+      "kinds": [],
+      "paths": ["src/self_improve/sandbox.py", "tests/test_sandbox.py"],
+      "when": "验收进程的输出处理报错，随后进程组清理也报错，原始失败可能被后一个异常覆盖。",
+      "evidence": ["分别验收原始检查失败和检查输出成功两种情况。清理失败时两种情况均须报告验收失败，并保留已有的原始诊断。参见 test_sandbox.py 中的两条清理权限错误回归。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46570581275/job/142380434274"]
     },
     {
       "id": "hold-stale-generation",
