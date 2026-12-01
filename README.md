@@ -18,6 +18,8 @@ uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/dow
 
 Inspection reads committed source and reports recognized entry points, test files, candidate checks, and Python architecture findings. Candidates still need to run before they count as verified. Add `--json` for output a tool or assistant can read.
 
+When running BeaverLoop from this source checkout, inspection also lists TypeScript suites and type-test files, plus explicit file targets in the root and nested `package.json` files. It reports committed targets, including files named by conditional exports. To run a TypeScript suite, [configure the project's own test command](#use-your-own-checks).
+
 **Replay two rounds without a model.** From a fresh checkout of this repository, run the report sample. Use `py -3` if that is your Python launcher on Windows.
 
 ```sh

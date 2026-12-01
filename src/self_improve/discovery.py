@@ -15,6 +15,8 @@ from .project import LoopError, git
 from .web_entry import static_checks
 
 _JS = {".js", ".mjs", ".cjs"}
+_TS = {".ts", ".tsx", ".mts", ".cts"}
+_JS_INVENTORY = _JS | _TS | {".jsx"}
 _EXCLUDED = {"node_modules", "vendor", "dist", "build", "coverage", "__pycache__"}
 _PROTECTED = {
     "test",
@@ -192,15 +194,25 @@ def _visible(name: str) -> bool:
     return not any(p.startswith(".") or p in _EXCLUDED for p in PurePosixPath(name).parts)
 
 
-def _test_file(name: str) -> bool:
+def _test_file(name: str, *, js_suffixes: set[str] = _JS) -> bool:
     path = PurePosixPath(name)
     if path.suffix == ".py":
         return path.stem.startswith("test_") or path.stem.endswith("_test") or path.stem == "test"
-    return path.suffix in _JS and (
+    return path.suffix in js_suffixes and (
         path.stem.endswith((".test", ".spec"))
         or path.stem in {"test", "spec"}
         or any(part in {"test", "tests", "__tests__"} for part in path.parts[:-1])
     )
+
+
+def _inventory_test_file(name: str) -> bool:
+    path = PurePosixPath(name)
+    if path.suffix in _TS:
+        if path.name.endswith((".d.ts", ".d.mts", ".d.cts")):
+            return False
+        if path.stem.endswith((".test-d", ".spec-d")) or "test-d" in path.parts[:-1]:
+            return True
+    return _test_file(name, js_suffixes=_JS_INVENTORY)
 
 
 def _source(name: str) -> bool:
@@ -224,6 +236,62 @@ def _module_paths(module: str) -> list[str]:
     ]
 
 
+def _package_exports(value: object) -> set[str]:
+    paths: set[str] = set()
+    pending = [value]
+    while pending:
+        target = pending.pop()
+        if isinstance(target, dict):
+            pending.extend(target.values())
+        elif isinstance(target, list):
+            pending.extend(target)
+        elif isinstance(target, str) and target.startswith("./") and "*" not in target:
+            paths.add(target)
+    return paths
+
+
+def _manifest_entry_paths(data: dict[str, object], directory: PurePosixPath) -> set[str]:
+    bins = data.get("bin")
+    legacy = list(bins.values()) if isinstance(bins, dict) else [bins]
+    legacy.append(data.get("main"))
+    targets = _package_exports(data.get("exports"))
+    targets.update(path for path in legacy if isinstance(path, str))
+    return {
+        path.as_posix()
+        for path in map(directory.joinpath, targets)
+        if not path.is_absolute() and ".." not in path.parts and path.name != "package.json"
+    }
+
+
+def _package_entries(
+    repo: Path, base: str, names: set[str], files: dict[str, tuple[str, int]]
+) -> tuple[set[str], int]:
+    manifests = sorted(
+        (name for name in names if PurePosixPath(name).name == "package.json"),
+        key=lambda name: (name != "package.json", name),
+    )
+    entries: set[str] = set()
+    omitted = max(0, len(manifests) - _MAP_LIMIT)
+    total = 0
+    for manifest in manifests[:_MAP_LIMIT]:
+        size = files[manifest][1]
+        if size > _MAX_CONTEXT or total + size > _MAX_SCAN_BYTES:
+            omitted += 1
+            continue
+        total += size
+        try:
+            data = json.loads(git(repo, "cat-file", "blob", f"{base}:{manifest}"))
+        except (ValueError, RecursionError):
+            omitted += 1
+            continue
+        if not isinstance(data, dict):
+            omitted += 1
+            continue
+        directory = PurePosixPath(manifest).parent
+        entries.update(names.intersection(_manifest_entry_paths(data, directory)))
+    return entries, omitted
+
+
 def project_map(repo: Path, revision: str) -> dict[str, object]:
     base, files = _tree(repo, revision)
     names = {n for n, (mode, _) in files.items() if _ordinary(mode) and _visible(n)}
@@ -233,20 +301,8 @@ def project_map(repo: Path, revision: str) -> dict[str, object]:
         for n in names
         if PurePosixPath(n).name in {"index.html", "index.htm"} and len(PurePosixPath(n).parts) <= 2
     )
-    if "package.json" in names and files["package.json"][1] <= _MAX_CONTEXT:
-        try:
-            data = json.loads(git(repo, "cat-file", "blob", f"{base}:package.json"))
-            if isinstance(data, dict):
-                bins = data.get("bin", {})
-                paths = list(bins.values()) if isinstance(bins, dict) else [bins]
-                paths.append(data.get("main"))
-                entries.update(
-                    p.removeprefix("./")
-                    for p in paths
-                    if isinstance(p, str) and p.removeprefix("./") in names
-                )
-        except (ValueError, RecursionError):
-            pass
+    package_entries, omitted_manifests = _package_entries(repo, base, names, files)
+    entries.update(package_entries)
     if "pyproject.toml" in names and files["pyproject.toml"][1] <= _MAX_CONTEXT:
         try:
             project = tomllib.loads(git(repo, "cat-file", "blob", f"{base}:pyproject.toml")).get(
@@ -259,13 +315,14 @@ def project_map(repo: Path, revision: str) -> dict[str, object]:
                         entries.update(names.intersection(_module_paths(target.partition(":")[0])))
         except ValueError:
             pass
-    tests = sorted(n for n in names if _test_file(n))
+    tests = sorted(n for n in names if _inventory_test_file(n))
     return {
         "revision": base,
         "entrypoints": sorted(entries)[:_MAP_LIMIT],
         "test_files": tests[:_MAP_LIMIT],
         "entrypoint_count": len(entries),
         "test_file_count": len(tests),
+        "omitted_package_manifests": omitted_manifests,
         "truncated": max(len(entries), len(tests)) > _MAP_LIMIT,
     }
 

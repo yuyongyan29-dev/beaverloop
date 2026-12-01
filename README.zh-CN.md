@@ -18,6 +18,8 @@ uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/dow
 
 诊断读取已提交的源码，列出识别到的入口、测试文件、候选检查和 Python 结构问题。候选检查实际运行后才能记为已验证。加上 `--json` 可供工具或助手读取分析范围及结果。
 
+从本仓库源码运行 BeaverLoop 时，诊断还会列出 TypeScript 测试和类型测试，以及根目录和子包的 `package.json` 中明确指向的文件入口，包括条件导出指向的已提交文件。实际运行 TypeScript 测试时，可[配置项目自己的测试命令](#指定自己的验收方式)。
+
 **离线看两轮改动。** 克隆本仓库后，在仓库根目录运行报表重放。Windows 上也可用 `py -3`。
 
 ```sh

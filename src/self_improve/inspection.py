@@ -78,6 +78,10 @@ def inspection_text(report: dict[str, Any]) -> str:
     ]
     if report["discovery_note"]:
         lines.append(report["discovery_note"])
+    if report["omitted_package_manifests"]:
+        lines.append(
+            f"Package manifests omitted by count, size or format: {report['omitted_package_manifests']}."
+        )
     lines.append(
         f"Python implementation modules parsed: {py['modules_analyzed']}. "
         f"Unparsed: {len(py['unparsed'])}. Omitted by size, encoding or scan limit: {py['omitted_files']}."
