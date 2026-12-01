@@ -1,0 +1,58 @@
+{
+  "revision": "b2f685a9bdbc32ba70f3405b249ef8e268497d34",
+  "frontend_references": [
+    "public/js/hud.js",
+    "README.md"
+  ],
+  "same_reference_excerpts": true,
+  "rounds": [
+    {
+      "model": "gpt-6.2-sol",
+      "check": "differentiate-load-error",
+      "browser": [
+        {
+          "width": 390,
+          "motion": "reduce",
+          "title": "回放加载失败",
+          "body": "请再次选择「回放」重试。",
+          "animation": "toastIn",
+          "dismissal": "0.3s",
+          "keyboard_retry": true
+        },
+        {
+          "width": 1280,
+          "motion": "no-preference",
+          "title": "回放加载失败",
+          "body": "请再次选择「回放」重试。",
+          "animation": "toastIn",
+          "dismissal": "0.3s",
+          "keyboard_retry": true
+        }
+      ]
+    },
+    {
+      "model": "gpt-6.1-sol",
+      "check": "reduce-notice-motion",
+      "browser": [
+        {
+          "width": 390,
+          "motion": "reduce",
+          "title": "回放加载失败",
+          "body": "请再次选择「回放」重试。",
+          "animation": "none",
+          "dismissal": "0s",
+          "keyboard_retry": true
+        },
+        {
+          "width": 1280,
+          "motion": "no-preference",
+          "title": "回放加载失败",
+          "body": "请再次选择「回放」重试。",
+          "animation": "toastIn",
+          "dismissal": "0.3s",
+          "keyboard_retry": true
+        }
+      ]
+    }
+  ]
+}
