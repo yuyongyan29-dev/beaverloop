@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .agent import host_proposer
 from .delivery import check_signal_repo, export_reviewed, poll_github, publish_reviewed, queue_issue
-from .engine import BusyError, Engine
+from .engine import BusyError, Engine, State
 from .inspection import default_state, inspect_project, inspection_text
 from .project import LoopError
 from .release import release_reviewed
@@ -240,6 +240,16 @@ def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
         print(release_reviewed(engine, args.repo, args.number, args.tag, args.head))
 
 
+def _print_trial_notes(state: State) -> None:
+    if inspection := state.get("inspection_only"):
+        print(inspection)
+    if structure := state.get("structure_note"):
+        print(structure)
+    notice = Engine.revision_notice(state)
+    if checks := notice.get("changed_or_unconfirmed_checks"):
+        print(f"Recheck prior evidence for {checks} on this revision.")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
@@ -287,10 +297,7 @@ def main(argv: list[str] | None = None) -> int:
                     f"Unconfirmed checks: {len(state.get('inconclusive', {}))}. "
                     f"Model calls today: {status['agent_calls_today']}/{status['budget_limit']}."
                 )
-                if status["inspection_only"]:
-                    print(status["inspection_only"])
-                if status["structure_note"]:
-                    print(status["structure_note"])
+                _print_trial_notes(state)
                 print(f"Rounds to review: {len(pending)}")
                 for row in pending:
                     summary = " ".join(row["summary"].split())

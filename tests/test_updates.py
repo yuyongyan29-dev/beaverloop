@@ -202,6 +202,104 @@ class RevisionTests(unittest.TestCase):
         child = observe_revision(self.engine).load()
         self.assertEqual(child["inherited_guards"], [])
         self.assertIn("value", child["revision_notice"]["changed_or_unconfirmed_checks"])
+        self.assertIn(
+            "Recheck prior evidence for value on this revision.",
+            self.project_command("status", "--summary"),
+        )
+
+    def test_revision_recheck_protects_current_passes_without_reusing_old_evidence(self):
+        (self.repo / "secondary").write_text("retained")
+        self.commit("Add another verified output")
+        settings = self.engine.load()["settings"]
+        settings["allow"].append("secondary")
+        settings["checks"].append(
+            {**settings["checks"][0], "id": "secondary", "stdout": "retained"}
+        )
+        config = self.root / "two-checks.json"
+        config.write_text(json.dumps(settings))
+        self.engine = Engine(self.root / "two-checks")
+        self.engine.initialize(self.repo, config, "HEAD")
+        self.previous_round()
+        state = self.engine.load()
+        state["rounds"][0]["verified_checks"].append("secondary")
+        state["calls_today"] = 1
+        self.engine.save(state)
+
+        (self.repo / "guard.py").write_text("# verifier changed in the new commit")
+        self.commit("Change the acceptance contract")
+        child = observe_revision(self.engine)
+        self.assertEqual(child.load()["inherited_guards"], [])
+
+        def propose(context, _):
+            self.assertEqual(context["prior_checks_needing_fresh_evidence"], "secondary, value")
+            self.assertEqual(context["protected_checks"], ["secondary"])
+            return {
+                "summary": "Fix one output but break the other",
+                "files": {"value": "fixed", "secondary": "broken"},
+            }
+
+        def verify(snapshot, check, _settings):
+            return ProbeResult(0, (snapshot / check["id"]).read_text(), "")
+
+        with patch.object(Engine, "check", side_effect=verify):
+            self.assertTrue(child.step(propose))
+        self.assertEqual(child.load()["rounds"], [])
+        self.assertIn("Independent check failed: secondary", child.status()["latest_attempts"][0])
+        self.assertEqual((child.worktree / "secondary").read_text(), "retained")
+
+    def test_passed_revision_recheck_protects_the_next_unrelated_change(self):
+        (self.repo / "secondary").write_text("base")
+        self.commit("Add a separate output")
+        settings = self.engine.load()["settings"]
+        settings["allow"].append("secondary")
+        settings["checks"].append({
+            **settings["checks"][0], "id": "secondary", "on": ["separate"],
+        })
+        config = self.root / "separate-checks.json"
+        config.write_text(json.dumps(settings))
+        self.engine = Engine(self.root / "separate-checks")
+        self.engine.initialize(self.repo, config, "HEAD")
+        self.previous_round()
+        state = self.engine.load()
+        state["calls_today"] = 0
+        self.engine.save(state)
+
+        (self.repo / "guard.py").write_text("# New committed evidence input")
+        (self.repo / "value").write_text("fixed")
+        self.commit("Update the source and the evidence input")
+        child = observe_revision(self.engine)
+        self.assertIsNotNone(child)
+        self.assertIn(
+            "Recheck prior evidence for value on this revision.",
+            self.project_command("status", "--summary"),
+        )
+
+        def verified(snapshot, check, _settings):
+            return ProbeResult(0, (snapshot / check["id"]).read_text(), "")
+
+        with patch.object(Engine, "check", side_effect=verified):
+            while child.step(lambda *_: self.fail("A passing recheck does not need a proposal")):
+                pass
+            self.assertEqual(child.load()["calls_today"], 0)
+            self.assertEqual(Engine.guards(child.load()), {"value"})
+            self.assertNotIn(
+                "changed_or_unconfirmed_checks", child.status()["revision_notice"]
+            )
+            self.assertNotIn("Recheck prior evidence", self.project_command("status", "--summary"))
+            child.signal("separate-failure", "separate", "The separate output is wrong.")
+
+            def regress(context, _timeout):
+                self.assertEqual(context["protected_checks"], ["value"])
+                self.assertIsNone(context["prior_checks_needing_fresh_evidence"])
+                return {
+                    "summary": "Fix the separate output but break the previous one",
+                    "files": {"secondary": "fixed", "value": "broken"},
+                }
+
+            self.assertTrue(child.step(regress))
+        self.assertIn("Independent check failed: value", child.status()["latest_attempts"][0])
+        self.assertEqual((child.worktree / "value").read_text(), "fixed")
+        self.assertEqual((child.worktree / "secondary").read_text(), "base")
 
     def test_pending_and_manual_changes_survive_and_can_unblock(self):
         self.previous_round("pending")

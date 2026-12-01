@@ -435,7 +435,7 @@ class Engine:
             "worktree": str(self.worktree),
             "successor": state.get("successor"),
             "predecessor": state.get("predecessor"),
-            "revision_notice": state.get("revision_notice", {}),
+            "revision_notice": self.revision_notice(state),
             "base": state["base"],
             "activity": state["activity"],
             "background_running": self.running(),
@@ -625,6 +625,7 @@ class Engine:
                     continue
                 state.get("inconclusive", {}).pop(check["id"], None)
                 if passed(before, check):
+                    self.remember_revision_pass(state, event, check["id"])
                     continue
                 sources = self.sources(baseline, names, settings, check)
                 source_version = hashlib.sha256(
@@ -675,6 +676,24 @@ class Engine:
             for check_id in row["verified_checks"]
         }
 
+    @staticmethod
+    def remember_revision_pass(state: State, event: Event, check_id: str) -> None:
+        if "checks" not in event or event["id"] != f"recheck-{state['base']}":
+            return
+        # Only a pass on the committed baseline survives the rejection of any later edit.
+        if effective_changes(state["rounds"]):
+            return
+        state["inherited_guards"] = sorted({*state.get("inherited_guards", []), check_id})
+
+    @staticmethod
+    def revision_notice(state: State) -> dict[str, str]:
+        notice = dict(state.get("revision_notice", {}))
+        awaiting = notice.pop("changed_or_unconfirmed_checks", "")
+        guarded = Engine.guards(state)
+        if remaining := ", ".join(name for name in awaiting.split(", ") if name not in guarded):
+            notice["changed_or_unconfirmed_checks"] = remaining
+        return notice
+
     def passing_checks(self, root: Path, settings: Settings, candidates: set[str]) -> set[str]:
         passing = set()
         for check in settings["checks"]:
@@ -720,6 +739,7 @@ class Engine:
         settings = state["settings"]
         protected = self.guards(state)
         applicable = {item["id"] for item in settings["checks"] if applies_to(item, event["kind"])}
+        applicable.update(event.get("checks", []))
         protected.update(
             self.passing_checks(baseline, settings, applicable - protected - {check["id"]})
         )
@@ -740,6 +760,9 @@ class Engine:
                     ),
                     "observed": observed(before),
                     "protected_checks": sorted(protected),
+                    "prior_checks_needing_fresh_evidence": self.revision_notice(state).get(
+                        "changed_or_unconfirmed_checks"
+                    ),
                     "allowed_paths": check.get("edit_paths", settings["allow"]),
                     "project_edit_limit": settings["allow"],
                     "sources": sources,

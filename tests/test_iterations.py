@@ -71,23 +71,28 @@ class IterationContracts(unittest.TestCase):
             "stdout": "True\n",
             "on": ["startup"],
             "edit_paths": ["page.html"],
-            "related": ["other"],
+            "related": ["other", "preserved"],
             "preview": ["cat", "page.html"],
             "area": "details",
         }
         other = {
             "id": "other",
-            "argv": ["python3", "-c", "print(open('helper.txt').read(), end='')"],
-            "stdout": "yes",
+            "argv": ["python3", "-c", "print('yes' in open('helper.txt').read().splitlines())"],
+            "stdout": "True\n",
             "on": ["other-event"],
             "edit_paths": ["helper.txt"],
+        }
+        preserved = {
+            **other,
+            "id": "preserved",
+            "argv": ["python3", "-c", "print('no' in open('helper.txt').read().splitlines())"],
         }
         self.config.write_text(
             json.dumps(
                 {
                     "goal": "usable details",
                     "allow": ["page.html", "helper.txt"],
-                    "checks": [main, other],
+                    "checks": [main, other, preserved],
                 }
             )
         )
@@ -101,9 +106,22 @@ class IterationContracts(unittest.TestCase):
                 "summary": name,
                 "files": {"page.html": "<details><summary>Summary</summary>Detail</details>"}
                 if name == "summary"
-                else {"helper.txt": "yes"},
+                else {"helper.txt": "no\nyes"},
             }
 
+        self.assertTrue(self.engine.step(propose))
+
+        def regress(context, _timeout):
+            self.assertEqual(context["signal"]["kind"], "related")
+            self.assertEqual(context["failed_check"]["id"], "other")
+            self.assertEqual(context["protected_checks"], ["preserved", "summary"])
+            return {"summary": "Repair the missing line", "files": {"helper.txt": "yes"}}
+
+        self.assertTrue(self.engine.step(regress))
+        self.assertEqual((self.engine.worktree / "helper.txt").read_text(), "no")
+        self.assertIn(
+            "Independent check failed: preserved", self.engine.status()["latest_attempts"][0]
+        )
         while self.engine.step(propose):
             pass
         self.assertEqual(calls, ["summary", "other"])
@@ -111,7 +129,9 @@ class IterationContracts(unittest.TestCase):
         self.assertIn("改动前", page)
         self.assertIn("本轮方案", page)
         self.assertEqual(page.count("<iframe sandbox"), 2)
-        self.assertEqual(self.engine.load()["rounds"][1]["verified_checks"], ["other", "summary"])
+        self.assertEqual(
+            self.engine.load()["rounds"][1]["verified_checks"], ["other", "preserved", "summary"]
+        )
         self.engine.review(1, "Keep the layout.")
         self.assertEqual(self.engine.load()["rounds"][0]["status"], "rejected")
         self.assertIn("Keep the layout.", self.engine.status()["feedback"])
