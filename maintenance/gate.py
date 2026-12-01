@@ -19,6 +19,7 @@ from history import JOBS, api, checks_at_decision
 
 REPO = "yuyongyan29-dev/beaverloop"
 ROOT = f"repos/{REPO}"
+OWNER = REPO.partition("/")[0].casefold()
 STRUCTURE = {"complex-function", "import-cycle"}
 REVIEWABLE = {
     "dynamic-execution",
@@ -45,6 +46,7 @@ class Receipt:
     tree: str
     review_needed: bool
     run_url: str
+    owner_authorized: bool = False
 
 
 def run(*args, cwd=HERE):
@@ -189,8 +191,21 @@ def maintainer(login, vote):
 
 def check_votes(pr, receipt):
     approved = approval(pr, receipt.head)
-    if receipt.review_needed and not approved:
+    if receipt.owner_authorized:
+        check_solo_owner(pr)
+    elif receipt.review_needed and not approved:
         raise NeedReview("An independent maintainer must approve the exact proposed head.")
+
+
+def check_solo_owner(pr):
+    if pr["user"]["login"].casefold() != OWNER or api("user")["login"].casefold() != OWNER:
+        raise Hold("Owner authorization requires both an owner-authored PR and the owner account.")
+    collaborators = api(f"{ROOT}/collaborators?affiliation=all&per_page=100")
+    if len(collaborators) >= 100:
+        raise Hold("The complete repository collaborator list could not be verified.")
+    writers = {person["login"].casefold() for person in collaborators if person["permissions"]["push"]}
+    if writers != {OWNER}:
+        raise Hold("Owner authorization is available only while the owner is the sole writer.")
 
 
 def passed(item):
@@ -234,14 +249,16 @@ def verified_ci(pr):
     return ci["run"]
 
 
-def assess(number, head):
+def assess(number, head, owner_authorized=False):
     if number < 1 or not valid_sha(head):
         raise Hold("A positive PR number and a full commit ID are required.")
     pr = pull(number)
     check_open(pr, number, head)
     base = pr["base"]["sha"]
     tree, review_needed = inspect_proposal(number, base, head)
-    receipt = Receipt(number, base, head, tree, review_needed, verified_ci(pr))
+    if owner_authorized and not review_needed:
+        raise Hold("Use the ordinary gate for a change that does not require maintainer review.")
+    receipt = Receipt(number, base, head, tree, review_needed, verified_ci(pr), owner_authorized)
     check_votes(pr, receipt)
     check_clean(pull(number), receipt)
     return receipt
@@ -288,7 +305,7 @@ def strict_protection(receipt):
             "Strict main protection is unverified. Only the read-only decision is available."
         ) from exc
     check_status_protection(rules)
-    if receipt.review_needed:
+    if receipt.review_needed and not receipt.owner_authorized:
         review_protection(rules)
 
 
@@ -332,6 +349,7 @@ def merge(receipt):
     strict_protection(receipt)
     check_votes(pr, receipt)
     verify_base(receipt)
+    message = owner_merge_message(receipt)
     try:
         run(
             "gh",
@@ -343,6 +361,7 @@ def merge(receipt):
             "--squash",
             "--match-head-commit",
             receipt.head,
+            *message,
         )
     except subprocess.SubprocessError:
         # A timed-out client can follow a successful server write. Never issue a second merge.
@@ -350,9 +369,19 @@ def merge(receipt):
     return read_squash(receipt)
 
 
-def verdict(number, head, write=False):
+def owner_merge_message(receipt):
+    if not receipt.owner_authorized:
+        return ()
+    body = (
+        f"Repository-owner authorization for PR #{receipt.number}, head {receipt.head}, "
+        f"base {receipt.base}. Required automated verification passed."
+    )
+    return "--body", body
+
+
+def verdict(number, head, write=False, owner_authorized=False):
     try:
-        receipt = assess(number, head)
+        receipt = assess(number, head, owner_authorized)
         return "merge", merge(receipt) if write else receipt.run_url
     except NeedReview as exc:
         return "review", str(exc)
@@ -369,8 +398,12 @@ def main():
     parser.add_argument(
         "--merge", action="store_true", help="Perform the verified ordinary squash."
     )
+    parser.add_argument(
+        "--owner-authorized", action="store_true",
+        help="Use explicit repository-owner authorization for this exact owner-authored head.",
+    )
     args = parser.parse_args()
-    decision, reason = verdict(args.number, args.head, args.merge)
+    decision, reason = verdict(args.number, args.head, args.merge, args.owner_authorized)
     print(json.dumps({"decision": decision, "reason": reason, "head": args.head}))
     return int(decision != "merge")
 
