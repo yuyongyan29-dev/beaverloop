@@ -1,0 +1,51 @@
+diff --git a/bookmarks/services/bookmarks.py b/bookmarks/services/bookmarks.py
+index 162e632..8f60fb0 100644
+--- a/bookmarks/services/bookmarks.py
++++ b/bookmarks/services/bookmarks.py
+@@ -88,7 +88 @@ def archive_bookmark(bookmark: Bookmark):
+-    if bookmark.is_archived:
+-        return bookmark
+-
+-    bookmark.is_archived = True
+-    bookmark.date_modified = timezone.now()
+-    bookmark.save()
+-    return bookmark
++    return _set_bookmark_archived(bookmark, True)
+@@ -98,5 +92 @@ def archive_bookmarks(bookmark_ids: [int | str], current_user: User):
+-    sanitized_bookmark_ids = _sanitize_id_list(bookmark_ids)
+-
+-    Bookmark.objects.filter(owner=current_user, id__in=sanitized_bookmark_ids).update(
+-        is_archived=True, date_modified=timezone.now()
+-    )
++    _set_bookmarks_archived(bookmark_ids, current_user, True)
+@@ -106,7 +96 @@ def unarchive_bookmark(bookmark: Bookmark):
+-    if not bookmark.is_archived:
+-        return bookmark
+-
+-    bookmark.is_archived = False
+-    bookmark.date_modified = timezone.now()
+-    bookmark.save()
+-    return bookmark
++    return _set_bookmark_archived(bookmark, False)
+@@ -115,0 +100,14 @@ def unarchive_bookmarks(bookmark_ids: [int | str], current_user: User):
++    _set_bookmarks_archived(bookmark_ids, current_user, False)
++
++
++def _set_bookmark_archived(bookmark: Bookmark, is_archived: bool):
++    if bookmark.is_archived != is_archived:
++        bookmark.is_archived = is_archived
++        bookmark.date_modified = timezone.now()
++        bookmark.save()
++    return bookmark
++
++
++def _set_bookmarks_archived(
++    bookmark_ids: [int | str], current_user: User, is_archived: bool
++):
+@@ -118,3 +116,3 @@ def unarchive_bookmarks(bookmark_ids: [int | str], current_user: User):
+-    Bookmark.objects.filter(owner=current_user, id__in=sanitized_bookmark_ids).update(
+-        is_archived=False, date_modified=timezone.now()
+-    )
++    Bookmark.objects.filter(
++        owner=current_user, id__in=sanitized_bookmark_ids, is_archived=not is_archived
++    ).update(is_archived=is_archived, date_modified=timezone.now())
