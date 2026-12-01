@@ -6,13 +6,15 @@
 
 ## 第一次使用
 
-### 只读诊断
+<a name="只读诊断"></a>
+<a name="等首页返回先运行BeaverLoop扫描再执行项目代码"></a>
 
-把[首页上的只读诊断入口](https://github.com/yuyongyan29-dev/beaverloop/blob/main/README.zh-CN.md#只读诊断)交给当前项目的编程助手，在项目里发这句话。
+### 等首页正文返回后再执行项目代码
 
-> 帮我看看这个项目现在能验证什么，先别改
+> [!IMPORTANT]
+> 等到首页正文返回后再执行项目代码。第一步是在当前打开的 Git 项目里执行下面完整的 BeaverLoop 扫描命令。项目里没有测试时，也先做这一步。
 
-**先列出能查什么。** 在要检查的项目目录运行下面的完整命令，再决定哪些测试能跑。它在临时环境中使用正式发布的 BeaverLoop，可在 macOS、Linux 和 Windows 上运行，需要 Git、Python 3.11 或更新版本和 uv。
+扫描在临时环境中使用正式发布的 BeaverLoop，可在 macOS、Linux 和 Windows 上运行，需要 Git、Python 3.11 或更新版本和 uv。
 
 ```sh
 uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.2/beaverloop-0.3.2-py3-none-any.whl beaverloop inspect . --json
@@ -20,9 +22,13 @@ uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/dow
 
 这条命令读取项目已提交的版本。报告列出识别到的入口、测试文件、候选检查和 Python 结构问题。此时跑过的项目测试为零。
 
-**已有的离线测试在临时副本里跑。** 按报告中的 `revision` 把对应提交导出到项目外的临时目录。在副本中使用项目已有的离线测试命令，或已识别的 Python `unittest`、Node.js `node:test` 标准测试工具。如果没发现支持的检查，说清跑了零项的原因。已有检查跑不起来时，说清缺少什么条件。
+把[首页上的只读诊断入口](https://github.com/yuyongyan29-dev/beaverloop/blob/main/README.zh-CN.md#等首页返回先运行BeaverLoop扫描再执行项目代码)交给当前项目的编程助手，在项目里发这句话。
 
-**用好懂的话汇报结果。** 说清找到了什么、实际跑了哪些测试和结果如何、还有什么无法确认。
+> 帮我看看这个项目现在能验证什么，先别改
+
+**已有的离线测试在临时副本里跑。** 按报告中的 `revision` 把对应提交导出到项目外的临时目录。在副本中使用项目已有的离线测试命令，或已识别的 Python `unittest`、Node.js `node:test` 标准测试工具。如果扫描没发现支持的检查，完成盘点并报告实测零项。已有检查跑不起来时，说清缺少什么条件。
+
+**用好懂的话汇报结果。** 说清找到了什么、实际跑了哪些测试和结果如何、还有什么无法确认。把通过和失败的用例计入实测结果，跳过或无法运行的用例另列。
 
 BeaverLoop 帮你把现有软件里能复现的问题变成可以审阅的改动。它先检查项目行为，再让 Codex 或 Pi 在独立 Git 工作树提出改动。每轮都通过独立验收，并复查之前已经通过的检查。
 

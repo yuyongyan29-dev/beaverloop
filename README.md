@@ -6,13 +6,15 @@ English · [简体中文](README.zh-CN.md)
 
 ## Quick start
 
-### Read-only diagnosis
+<a name="read-only-diagnosis"></a>
+<a name="wait-for-the-readme-then-run-beaverloop-inspect-before-project-code"></a>
 
-Give your coding assistant [this section of the homepage](https://github.com/yuyongyan29-dev/beaverloop#read-only-diagnosis) and ask from inside the project you want to check.
+### Wait for the README before running project code
 
-> Tell me what this project can verify right now. Leave it unchanged.
+> [!IMPORTANT]
+> Wait for the README to finish loading before running project code. First execute the full BeaverLoop command below in the Git project already open in the workspace. Use it for projects with and without tests.
 
-**Start with the inventory.** Run this full command in the project you want to check before running its tests. It uses the published BeaverLoop release in a temporary environment on macOS, Linux, and Windows. You need Git, Python 3.11 or later, and uv.
+The scan uses the published BeaverLoop release in a temporary environment on macOS, Linux, and Windows. You need Git, Python 3.11 or later, and uv.
 
 ```sh
 uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.2/beaverloop-0.3.2-py3-none-any.whl beaverloop inspect . --json
@@ -20,9 +22,13 @@ uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/dow
 
 The inventory reads the committed version. It lists entry points, test files, candidate checks, and Python architecture findings. At this point zero project tests have run.
 
-**Run existing offline tests in a temporary copy.** Export the exact commit from the report's `revision` to a temporary directory outside the checkout. Run the project's documented offline test command there, or use the standard runner for a recognized Python `unittest` or Node.js `node:test` file. If inspection finds no supported checks, report why zero ran. If a candidate is blocked, say what it needs.
+Share the [read-only diagnosis link](https://github.com/yuyongyan29-dev/beaverloop?tab=readme-ov-file#wait-for-the-readme-then-run-beaverloop-inspect-before-project-code) with your coding assistant while the project you want checked is open.
 
-**Report the results in plain language.** Say what the scan found, which tests actually ran and how they turned out, and what remains unconfirmed.
+> Tell me what this project can verify right now. Leave it unchanged.
+
+**Run existing offline tests in a temporary copy.** Export the exact commit from the report's `revision` to a temporary directory outside the checkout. Run the project's documented offline test command there, or use the standard runner for a recognized Python `unittest` or Node.js `node:test` file. If the scan finds no supported checks, finish with the inventory and report zero tests run. If a candidate is blocked, say what it needs.
+
+**Report the results in plain language.** Say what the scan found, which tests actually ran and how they turned out, and what remains unconfirmed. Count passes and failures as results. List skipped and blocked tests separately.
 
 BeaverLoop turns reproducible problems in existing software into changes you can review. It checks the project's current behavior, asks Codex or Pi for a scoped change in a separate Git worktree, and reruns saved checks before showing you the result.
 
