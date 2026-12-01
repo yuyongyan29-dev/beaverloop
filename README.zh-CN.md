@@ -4,31 +4,29 @@
 
 [English](README.md) · 简体中文
 
-BeaverLoop 帮你把现有软件里能复现的问题变成可以审阅的改动。它先检查项目行为，再让 Codex 或 Pi 在独立 Git 工作树提出改动。每轮都通过独立验收，并复查之前已经通过的检查。
-
-[只读诊断](#第一次使用) · [实测前后对比](#实测前后对比) · [编程助手接入](#在编程助手里使用) · [跨轮迭代与审核](#跨轮迭代与审核) · [参与贡献](#开发)
-
 ## 第一次使用
 
-**“帮我看看这个项目现在能验证什么，先别改”。** 把本页给编程助手，在要检查的项目里对它说这句话。有 Git、Python 3.11 或更新版本和 uv 时，在该项目目录运行下面的完整命令。它在临时环境中使用正式发布的版本，可在 macOS、Linux 和 Windows 上运行，无需安装助手插件。
+### 只读诊断
+
+把[首页上的只读诊断入口](https://github.com/yuyongyan29-dev/beaverloop/blob/main/README.zh-CN.md#只读诊断)交给当前项目的编程助手，在项目里发这句话。
+
+> 帮我看看这个项目现在能验证什么，先别改
+
+**先列出能查什么。** 在要检查的项目目录运行下面的完整命令，再决定哪些测试能跑。它在临时环境中使用正式发布的 BeaverLoop，可在 macOS、Linux 和 Windows 上运行，需要 Git、Python 3.11 或更新版本和 uv。
 
 ```sh
 uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.2/beaverloop-0.3.2-py3-none-any.whl beaverloop inspect . --json
 ```
 
-这条命令读取项目已提交的版本，列出识别到的入口、测试文件、候选检查和 Python 结构问题。此时跑过的项目测试为零。
+这条命令读取项目已提交的版本。报告列出识别到的入口、测试文件、候选检查和 Python 结构问题。此时跑过的项目测试为零。
 
-需要实际验证时，按项目已有的测试说明，或用已识别的 Python `unittest`、Node.js `node:test` 标准测试工具，只在这次诊断所用提交的临时副本里跑已有的离线测试。如果诊断没找到支持的检查，就汇报目前找到的内容和跑了零项的原因。已有检查在临时副本里跑不起来时，说清缺少什么条件。用好懂的话告诉用户找到了什么、实际跑了什么和结果如何、还有什么无法确认。下面的报表重放用于演示 BeaverLoop 本身。
+**已有的离线测试在临时副本里跑。** 按报告中的 `revision` 把对应提交导出到项目外的临时目录。在副本中使用项目已有的离线测试命令，或已识别的 Python `unittest`、Node.js `node:test` 标准测试工具。如果没发现支持的检查，说清跑了零项的原因。已有检查跑不起来时，说清缺少什么条件。
 
-**离线看两轮改动。** 克隆本仓库后，在仓库根目录运行报表重放。Windows 上也可用 `py -3`。
+**用好懂的话汇报结果。** 说清找到了什么、实际跑了哪些测试和结果如何、还有什么无法确认。
 
-```sh
-git clone https://github.com/yuyongyan29-dev/beaverloop.git
-cd beaverloop
-python3 examples/report/replay.py
-```
+BeaverLoop 帮你把现有软件里能复现的问题变成可以审阅的改动。它先检查项目行为，再让 Codex 或 Pi 在独立 Git 工作树提出改动。每轮都通过独立验收，并复查之前已经通过的检查。
 
-[开始本地试跑](#让项目持续改进) · [用自己应用的验收方式](#指定自己的验收方式)
+[离线复跑报表](#复跑双路径样板) · [实测前后对比](#实测前后对比) · [编程助手接入](#在编程助手里使用) · [开始本地试跑](#让项目持续改进) · [指定自己的验收方式](#指定自己的验收方式) · [跨轮迭代与审核](#跨轮迭代与审核) · [参与贡献](#开发)
 
 ## 实测前后对比
 
@@ -145,7 +143,15 @@ beaverloop --state ~/trial-my-app signal export-284 report.retry '同一次重�
 
 ## 复跑双路径样板
 
-**离线重放。** 在仓库根目录运行 `python3 examples/report/replay.py`。脚本把样板复制到临时目录，逐轮应用之前试跑生成的两份补丁，每次都调用实际的报表命令，检查输出和文件。原版会报表头顺序错误。第一轮正常导出通过，重复请求仍生成两份文件。第二轮正常导出依然通过，重复请求只返回首份报表且不重写。脚本结束会清理临时目录。重放不调用模型，适合先核对这两轮证据。 [原试跑记录](https://github.com/yuyongyan29-dev/beaverloop/pull/36)
+克隆 BeaverLoop 仓库，在根目录运行离线报表重放。Windows 上也可用 `py -3`。
+
+```sh
+git clone https://github.com/yuyongyan29-dev/beaverloop.git
+cd beaverloop
+python3 examples/report/replay.py
+```
+
+脚本在临时目录逐轮重放两份已保存的改动，每次都调用实际的报表命令，检查输出和文件。第一轮修正表头，第二轮在正常导出继续通过的前提下，确认重试只返回首份报表且保持文件原样。 [原试跑记录](https://github.com/yuyongyan29-dev/beaverloop/pull/36)
 
 **从头运行。** 让 BeaverLoop 复现错误、调用模型并重新生成两轮提案。
 
