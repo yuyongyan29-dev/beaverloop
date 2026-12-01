@@ -32,6 +32,11 @@ CASES: dict[str, ExperienceCase] = {
         "verification": "Keep the original controls and navigation reachable, check field names and whether a reader can reach each navigation target, and present the rendered difference for review.",
         "example": "tests/test_web_entry.py",
     },
+    "status-motion": {
+        "task": "A waiting indicator or temporary notice still moves when the user requests reduced motion.",
+        "verification": "Trigger the real status and notice under both motion preferences. Check their message, animation and dismissal. Recheck the waiting indicator when improving the notice.",
+        "example": "examples/agent_town_motion/README.md",
+    },
     "empty-state": {
         "task": "A user needs to distinguish an empty selection from a populated one.",
         "verification": "Render the empty and non-empty states with more than one nonzero input. Read the visible text of the intended element.",
