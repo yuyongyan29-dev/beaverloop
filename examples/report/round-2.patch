@@ -1,0 +1,11 @@
+--- a/report.py
++++ b/report.py
+@@ -10,5 +10,7 @@
+ def export_report(destination: Path, request_id: str, attempt: int) -> Path:
+     destination.mkdir(parents=True, exist_ok=True)
+-    artifact = destination / f"{request_id}-{attempt}.csv"
++    artifact = destination / f"{request_id}-1.csv"
++    if artifact.is_file():
++        return artifact
+     with artifact.open("w", encoding="utf-8", newline="") as stream:
+         report = csv.writer(stream)

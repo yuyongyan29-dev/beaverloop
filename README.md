@@ -6,6 +6,8 @@ BeaverLoop 帮你从现有项目中找出值得改的问题。打开项目目录
 
 ## 第一次使用
 
+想先看看一轮改动怎么影响下一轮，可以在克隆本仓库后运行 `python3 examples/report/replay.py`，Windows 可用 `py -3 examples/report/replay.py`。只需 Git 和 Python 3.11 或更新版本。[离线重放与完整试跑](#复跑双路径样板)
+
 已有 Git、Python 3.11 或更新版本和 uv 时，在想检查的 Git 项目目录运行下面两行。安装包来自 GitHub 正式版本。只读诊断可在 macOS、Linux 和 Windows 上使用，无需模型账户。它读取已提交的代码，显示入口、候选检查、Python 模块的循环导入与复杂函数。
 
 ```sh
@@ -84,6 +86,10 @@ beaverloop --state ~/trial-my-app signal export-284 report.retry '同一次重�
 `status` 会给出独立工作树地址、已核验的检查、待审轮次和模型调用数。用 `git diff` 查看工作树里的已跟踪文件差异，新文件也保留在工作树里。`accept 1` 会标记第一轮已审，`reject 1 --reason '原因'` 会移除该轮并在重放时保护当时适用、在新基线上仍通过的检查。`stop` 会在当前尝试结束后停下，你可以用 `start` 在后台恢复，或用 `watch` 在前台恢复。升级时可继续使用原来的试跑状态目录。
 
 ## 复跑双路径样板
+
+**离线重放。** 在仓库根目录运行 `python3 examples/report/replay.py`。脚本把样板复制到临时目录，逐轮应用之前试跑生成的两份补丁，每次都调用实际的报表命令，检查输出和文件。原版会报表头顺序错误。第一轮正常导出通过，重复请求仍生成两份文件。第二轮正常导出依然通过，重复请求只返回首份报表且不重写。脚本结束会清理临时目录。重放不调用模型，适合先核对这两轮证据。 [原试跑记录](https://github.com/yuyongyan29-dev/beaverloop/pull/36)
+
+**从头运行。** 让 BeaverLoop 复现错误、调用模型并重新生成两轮提案。
 
 在 macOS 上登录 Codex CLI 或 Pi 后，克隆本仓库，在仓库根目录运行下面这条命令。
 
