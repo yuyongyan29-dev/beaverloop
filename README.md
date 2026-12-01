@@ -6,17 +6,19 @@ English · [简体中文](README.zh-CN.md)
 
 BeaverLoop turns reproducible problems in existing software into changes you can review. It checks the project's current behavior, asks Codex or Pi for a scoped change in a separate Git worktree, and reruns saved checks before showing you the result.
 
-[Quick start](#quick-start) · [Before and after](#before-and-after) · [Assistant setup](#use-with-your-assistant) · [Review and continue](#review-and-continue) · [Contribute](#contributing)
+[Read-only diagnosis](#quick-start) · [Before and after](#before-and-after) · [Assistant setup](#use-with-your-assistant) · [Review and continue](#review-and-continue) · [Contribute](#contributing)
 
 ## Quick start
 
-**Inspect your own project.** With Git, Python 3.11 or later, and uv installed, run this in a Git checkout on macOS, Linux, or Windows. It uses the published release in an isolated environment and requires no model account.
+**“Tell me what this project can verify right now. Leave it unchanged.”** Give your assistant this page and ask from inside the project you want to check. With Git, Python 3.11 or later, and uv, run the full command below in that project. It uses the published release in a temporary environment on macOS, Linux, and Windows without installing an assistant plugin.
 
 ```sh
-uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.2/beaverloop-0.3.2-py3-none-any.whl beaverloop inspect .
+uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.2/beaverloop-0.3.2-py3-none-any.whl beaverloop inspect . --json
 ```
 
-Inspection reads committed source and reports recognized entry points, test files, candidate checks, and Python architecture findings. Candidates still need to run before they count as verified. Add `--json` for output a tool or assistant can read.
+This command reads the project's committed version and reports recognized entry points, test files, candidate checks, and Python architecture findings. It runs zero project tests.
+
+For a read-only diagnosis, run any identifiable existing offline tests only in a temporary copy of the commit reported by inspection. Use the project's test instructions or the standard runner for a recognized Python `unittest` or Node.js `node:test` file. If inspection finds no supported checks, finish with its findings and the reason zero checks ran. If a recognized check cannot run in the temporary copy, report what blocked it. Tell the user in plain language what you found, which checks actually ran and their results, and what remains unconfirmed. The report replay below demonstrates BeaverLoop itself.
 
 **Replay two rounds without a model.** From a fresh checkout of this repository, run the report sample. Use `py -3` if that is your Python launcher on Windows.
 
@@ -82,7 +84,7 @@ For Python complexity work, start a fresh trial with `beaverloop start --focus s
 
 ## Use with your assistant
 
-Install BeaverLoop first. The [portable skill](skills/beaverloop/SKILL.md) installer uses Node.js 22.20.0 or later and npm. Replace `pi` with `claude-code` or `cursor` for those assistants.
+For a one-time diagnosis, follow [Quick start](#quick-start). For ongoing improvement trials, install BeaverLoop first. The [portable skill](skills/beaverloop/SKILL.md) installer uses Node.js 22.20.0 or later and npm. Replace `pi` with `claude-code` or `cursor` for those assistants.
 
 ```sh
 # Use in this project
@@ -92,7 +94,7 @@ npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent
 npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent pi --global --yes
 ```
 
-Open a new assistant session in the project and ask it to inspect with BeaverLoop and say which checks ran. To continue, ask it to start an improvement trial in a separate worktree. Assistants with a shell can also use the inspection command directly with `--json`.
+To begin an improvement trial, open a new assistant session in the project and ask it to start a trial in a separate worktree.
 
 For Codex, you can install the optional plugin and review and enable its session hooks in Codex Hooks settings.
 

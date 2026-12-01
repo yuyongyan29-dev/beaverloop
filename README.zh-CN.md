@@ -6,17 +6,19 @@
 
 BeaverLoop 帮你把现有软件里能复现的问题变成可以审阅的改动。它先检查项目行为，再让 Codex 或 Pi 在独立 Git 工作树提出改动。每轮都通过独立验收，并复查之前已经通过的检查。
 
-[第一次使用](#第一次使用) · [实测前后对比](#实测前后对比) · [编程助手接入](#在编程助手里使用) · [跨轮迭代与审核](#跨轮迭代与审核) · [参与贡献](#开发)
+[只读诊断](#第一次使用) · [实测前后对比](#实测前后对比) · [编程助手接入](#在编程助手里使用) · [跨轮迭代与审核](#跨轮迭代与审核) · [参与贡献](#开发)
 
 ## 第一次使用
 
-**检查自己的项目。** 安装 Git、Python 3.11 或更新版本和 uv 后，在想检查的 Git 项目目录运行下面的命令。它在独立环境中使用正式发布的版本，可在 macOS、Linux 和 Windows 上运行，无需模型账户。
+**“帮我看看这个项目现在能验证什么，先别改”。** 把本页给编程助手，在要检查的项目里对它说这句话。有 Git、Python 3.11 或更新版本和 uv 时，在该项目目录运行下面的完整命令。它在临时环境中使用正式发布的版本，可在 macOS、Linux 和 Windows 上运行，无需安装助手插件。
 
 ```sh
-uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.2/beaverloop-0.3.2-py3-none-any.whl beaverloop inspect .
+uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.2/beaverloop-0.3.2-py3-none-any.whl beaverloop inspect . --json
 ```
 
-诊断读取已提交的源码，列出识别到的入口、测试文件、候选检查和 Python 结构问题。候选检查实际运行后才能记为已验证。加上 `--json` 可供工具或助手读取分析范围及结果。
+这条命令读取项目已提交的版本，列出识别到的入口、测试文件、候选检查和 Python 结构问题。此时跑过的项目测试为零。
+
+需要实际验证时，按项目已有的测试说明，或用已识别的 Python `unittest`、Node.js `node:test` 标准测试工具，只在这次诊断所用提交的临时副本里跑已有的离线测试。如果诊断没找到支持的检查，就汇报目前找到的内容和跑了零项的原因。已有检查在临时副本里跑不起来时，说清缺少什么条件。用好懂的话告诉用户找到了什么、实际跑了什么和结果如何、还有什么无法确认。下面的报表重放用于演示 BeaverLoop 本身。
 
 **离线看两轮改动。** 克隆本仓库后，在仓库根目录运行报表重放。Windows 上也可用 `py -3`。
 
@@ -82,7 +84,7 @@ uv tool run --offline beaverloop status --summary
 
 ## 在编程助手里使用
 
-先按[持续试跑的安装方式](#让项目持续改进)安装 BeaverLoop。[通用技能](skills/beaverloop/SKILL.md)的安装工具需要 Node.js 22.20.0 或更新版本和 npm。以下命令以 Pi 为例，使用 Claude Code 或 Cursor 时，把 `--agent pi` 改为 `--agent claude-code` 或 `--agent cursor`。
+只做一次诊断，直接用[第一次使用](#第一次使用)的命令。要持续试跑，再按[安装方式](#让项目持续改进)安装 BeaverLoop。[通用技能](skills/beaverloop/SKILL.md)的安装工具需要 Node.js 22.20.0 或更新版本和 npm。以下命令以 Pi 为例，使用 Claude Code 或 Cursor 时，把 `--agent pi` 改为 `--agent claude-code` 或 `--agent cursor`。
 
 **个人安装**
 
@@ -100,9 +102,7 @@ npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent
 npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent pi --yes
 ```
 
-安装结果列出 `beaverloop` 后，到要检查的项目里新开所选助手的会话，说「用 BeaverLoop 检查这个项目，告诉我发现了哪些测试，哪些已经跑过」。首次只读诊断会列出候选检查。想让它实际运行检查并持续改进时，再说「在独立工作树里开始持续改进」。后台试跑由 Codex CLI 或 Pi 执行，所需环境见下节。
-
-其他能运行本地命令的助手也可以沿用[只读诊断](#第一次使用)的命令并加上 `--json`。
+安装结果列出 `beaverloop` 后，到要试跑的项目里新开助手会话，说「在独立工作树里开始持续改进」。后台试跑由 Codex CLI 或 Pi 执行。
 
 使用 Codex 时也可以安装对话插件。要让会话钩子生效，请在 Codex 的 Hooks 设置中审阅并启用。
 
