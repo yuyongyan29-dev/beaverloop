@@ -1,0 +1,10 @@
+diff --git a/public/style.css b/public/style.css
+index 0d22f39..02ed29d 100644
+--- a/public/style.css
++++ b/public/style.css
+@@ -265,0 +266,5 @@ body.nopanel .left, body.nopanel .drawer { display: none; }
++
++@media (prefers-reduced-motion: reduce) {
++  .toast { animation: none; }
++  .toast.out { transition: none; transform: none; }
++}

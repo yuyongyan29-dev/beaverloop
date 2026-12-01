@@ -29,6 +29,27 @@ done
 
 浏览器检查打开真实页面，用键盘触发回放。失败响应由本地测试控制，空响应和恢复后的数据来自同一个本机后端。两组显示条件覆盖 390 像素的减少动效模式及 1280 像素的普通模式。浏览器脚本会核对错误提示、空状态、恢复、开始和退出回放，以及延迟响应时的请求次数。
 
+## 复跑回放提示和减少动效的两轮交接
+
+另一次试跑由 GPT‑6.2 Sol 修复回放失败提示，浏览器确认键盘可以重试后才采纳。GPT‑6.1 Sol 接着只改通知样式。两轮都使用来自同一版本的工具栏组件和项目说明，第二轮再次通过第一轮的提示和空态检查。 [实测记录](evidence/sol-notice-results.json)
+
+从 BeaverLoop 仓库根目录先执行[动效案例的环境准备](../agent_town_motion/README.md#直接重放已验证的结果)中的第一个命令块，再在同一终端执行下面的命令。第一个包含回放修复，第二个同时包含回放修复和通知动效改进。
+
+```bash
+replay="$PWD/examples/agent_town_replay"
+export PLAYWRIGHT_BROWSERS_PATH="$trial/browsers"
+revision=b2f685a9bdbc32ba70f3405b249ef8e268497d34
+for phase in notice-first notice-second; do
+  git -C "$trial/source" worktree add --detach "$trial/$phase" "$revision"
+  git -C "$trial/$phase" apply --unidiff-zero "$replay/evidence/sol-notice-error.patch"
+done
+git -C "$trial/notice-second" apply --unidiff-zero "$replay/evidence/sol-notice-motion.patch"
+"$trial/browser/bin/python" "$replay/notice_motion.py" "$trial/town" "$trial/notice-first" 1 &&
+"$trial/browser/bin/python" "$replay/notice_motion.py" "$trial/town" "$trial/notice-second" 2
+```
+
+两轮都会在实际页面用键盘触发失败通知，等待通知消失并重试读回空态。第二轮在 390 像素的减少动效模式中无入场动画、退出过渡为零，在 1280 像素的普通模式中保留原有 0.3 秒过渡。复跑无需模型账户。 [Agent 小镇许可证](evidence/LICENSE-agent-town.txt)
+
 ## 重跑其中一组并换模型
 
 在 macOS 已登录 Codex 的环境中，选用自己能调用的两个模型。运行 `config.py` 时可加 `--design`。每组使用不同试跑目录。
@@ -48,7 +69,7 @@ revision=b2f685a9bdbc32ba70f3405b249ef8e268497d34
 第一轮通过后，用同一状态目录交接。第二轮若发现重复请求已得到控制，会保留原候选。
 
 ```bash
-"$trial/browser/bin/python" "$replay/switch.py" "$state" --model gpt-6.2-astra
+"$trial/browser/bin/python" "$replay/switch.py" "$state" --model gpt-6.1-sol
 "$loop" --state "$state" status --summary
 "$trial/browser/bin/python" "$replay/browser.py" "$trial/town" "$state/worktree/public/js/main.js" 2
 ```
