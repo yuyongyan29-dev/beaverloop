@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 from self_improve.agent import Proposal, apply_edits
 from self_improve.engine import Engine, contract_digest
-from self_improve.project import LoopError, git, safe_path
+from self_improve.project import LoopError, git, safe_path, snapshot
+from self_improve.sandbox import run_probe
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "report"
 
@@ -94,6 +95,33 @@ class TrialTests(unittest.TestCase):
         self.engine.signal("retry-again", "report.retry", "repeat after the fix")
         self.drain()
         self.assertEqual(self.requests, ["normal", "retry"])
+        self.assert_original_untouched()
+
+    def test_second_round_rejects_one_report_that_overwrites_the_first_write(self) -> None:
+        self.drain()
+        report = self.engine.worktree / "report.py"
+        first_round = report.read_text()
+        overwrites_report = first_round.replace(
+            'f"{request_id}-{attempt}.csv"', 'f"{request_id}.csv"'
+        )
+        with snapshot(self.engine.worktree, {"report.py", "probe.py"}) as baseline:
+            (baseline / "report.py").write_text(overwrites_report)
+            observation = run_probe(baseline, ("python3", "probe.py", "observe-retry"), "", 20)
+        self.assertEqual(observation.returncode, 0, observation.stderr)
+        self.assertIn("Retry rewrote the report already saved", json.loads(observation.stdout)["message"])
+
+        self.engine.signal("overwrite", "report.retry", "Retry must preserve the first written report.")
+        self.assertTrue(self.engine.step(lambda *_: {
+            "summary": "Use one filename but write twice",
+            "files": {"report.py": overwrites_report},
+        }))
+        status = self.engine.status()
+        self.assertEqual(len(status["rounds"]), 1)
+        self.assertIn("retry overwrote the report already saved", status["latest_attempts"][0])
+        self.assertEqual(report.read_text(), first_round)
+
+        self.drain()
+        self.assertEqual(self.engine.load()["rounds"][1]["verified_checks"], ["normal", "retry"])
         self.assert_original_untouched()
 
     def test_verifier_write_is_rejected_and_the_candidate_cools_down(self) -> None:
