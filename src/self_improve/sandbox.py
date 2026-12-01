@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 from dataclasses import dataclass
@@ -131,7 +132,54 @@ def _execute(
         raise SandboxError("verification command output must be UTF-8") from error
 
 
-def run_probe(root: Path, argv: tuple[str, ...], stdin: str, timeout: float) -> ProbeResult:
+_PYTHON_PROFILE = """
+(allow process-exec file-read* (literal (param "PYTHON")) (literal (param "PYTHONAPP")))
+(allow file-read* (literal (param "PYLIB")) (literal (param "PYFRAMEWORK")))
+(allow file-read* (require-all (subpath (param "STDLIB"))
+                  (require-not (subpath (param "SITES")))
+                  (require-not (subpath (param "DISTPACKAGES")))))
+"""
+
+
+def _python_parameters() -> list[str]:
+    stdlib = Path(sysconfig.get_path("stdlib")).resolve(strict=True)
+    if not stdlib.name.startswith(f"python{sys.version_info.major}.{sys.version_info.minor}"):
+        raise SandboxError("Could not locate the installed Python standard library in isolation.")
+    libdir = Path(sysconfig.get_config_var("LIBDIR") or sys.base_prefix)
+    executable = Path(sys.executable).resolve(strict=True)
+    # macOS framework launchers hand off to this executable before Python can start.
+    app = Path(sys.base_prefix) / "Resources/Python.app/Contents/MacOS/Python"
+    parameters = {
+        "PYTHON": executable,
+        "PYTHONAPP": (
+            app.resolve()
+            if sysconfig.get_config_var("PYTHONFRAMEWORK") and app.is_file()
+            else executable
+        ),
+        "STDLIB": stdlib,
+        "SITES": stdlib / "site-packages",
+        "DISTPACKAGES": stdlib / "dist-packages",
+        "PYLIB": (libdir / (sysconfig.get_config_var("LDLIBRARY") or "libpython.dylib")).resolve(),
+        "PYFRAMEWORK": (Path(sys.base_prefix) / "Python").resolve(),
+    }
+    return [item for key, value in parameters.items() for item in ("-D", f"{key}={value}")]
+
+
+def _executable(snapshot: Path, name: str) -> str:
+    if "/" in name:
+        target = (snapshot / name).resolve(strict=True)
+        if not target.is_file() or not os.access(target, os.X_OK):
+            raise SandboxError(f"Verification command is not executable: {name}")
+        return str(target)
+    detected = shutil.which(name, path=_PATH)
+    if detected is None:
+        raise SandboxError(f"verification command is unavailable: {name}")
+    return detected
+
+
+def run_probe(
+    root: Path, argv: tuple[str, ...], stdin: str, timeout: float, *, installed_python: bool = False
+) -> ProbeResult:
     """Run a UTF-8 probe on macOS using an isolated scratch directory."""
 
     if sys.platform != "darwin" or not _SANDBOX_EXEC.is_file():
@@ -145,17 +193,14 @@ def run_probe(root: Path, argv: tuple[str, ...], stdin: str, timeout: float) -> 
         snapshot = root.resolve(strict=True)
         if snapshot == Path("/") or not snapshot.is_dir() or (snapshot / ".git").exists():
             raise SandboxError("verification requires an independent source snapshot")
-        executable = argv[0]
-        if "/" in executable:
-            target = snapshot / executable
-            executable = str(target.resolve(strict=True))
-            if not target.is_file() or not os.access(target, os.X_OK):
-                raise SandboxError(f"verification command is not executable: {argv[0]}")
+        parameters: list[str] = []
+        profile = _MACOS_PROFILE
+        if installed_python:
+            parameters = _python_parameters()
+            profile += _PYTHON_PROFILE
+            executable = str(Path(sys.executable).resolve(strict=True))
         else:
-            detected = shutil.which(executable, path=_PATH)
-            if detected is None:
-                raise SandboxError(f"verification command is unavailable: {argv[0]}")
-            executable = detected
+            executable = _executable(snapshot, argv[0])
         with tempfile.TemporaryDirectory(prefix="self-improve-probe-", dir="/private/tmp") as path:
             scratch = Path(path)
             command = [
@@ -164,8 +209,9 @@ def run_probe(root: Path, argv: tuple[str, ...], stdin: str, timeout: float) -> 
                 f"ROOT={snapshot}",
                 "-D",
                 f"SCRATCH={scratch}",
+                *parameters,
                 "-p",
-                _MACOS_PROFILE,
+                profile,
                 executable,
                 *argv[1:],
             ]

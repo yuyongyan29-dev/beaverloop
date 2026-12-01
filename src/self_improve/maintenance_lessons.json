@@ -2,6 +2,15 @@
   "version": 1,
   "lessons": [
     {
+      "id": "hold-incomplete-pytest-cases",
+      "decision": "hold",
+      "kinds": ["pytest"],
+      "paths": ["src/self_improve/_pytest_probe.py", "src/self_improve/pytest_checks.py", "src/self_improve/sandbox.py"],
+      "when": "发现了 pytest 文件，但检查未能证明同一批用例都实际执行完毕。",
+      "evidence": ["保存基线参数化用例的数量和编号摘要，候选方案逐项核对准备、执行和收尾。", "跳过、预期失败、缺依赖、收集缩水或提前退出时保留具体原因。用可重复的业务断言触发修复。", "改动解释器启动方式时，用普通安装和 macOS 框架安装分别执行真实用例，核对工作区外的私人文件仍不可读。"],
+      "sources": ["https://docs.pytest.org/en/stable/reference/reference.html#pytest.hookspec.pytest_runtest_protocol", "https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46483954842/job/142078395967"]
+    },
+    {
       "id": "hold-hidden-fragment-destination",
       "decision": "hold",
       "kinds": ["form-navigation"],

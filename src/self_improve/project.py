@@ -9,7 +9,7 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
-from typing import Any, TypedDict
+from typing import Any, BinaryIO, TypedDict
 
 
 class LoopError(RuntimeError):
@@ -39,9 +39,13 @@ def write_json(path: Path, value: object) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def git(repo: Path, *args: str) -> str:
+def _git_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def git(repo: Path, *args: str) -> str:
     result = subprocess.run(
         [
             "git",
@@ -53,7 +57,7 @@ def git(repo: Path, *args: str) -> str:
             "core.fsmonitor=false",
             *args,
         ],
-        env=env,
+        env=_git_env(),
         capture_output=True,
         timeout=60,
         check=False,
@@ -129,6 +133,60 @@ def tracked(repo: Path, revision: str) -> list[str]:
         for name in git(repo, "ls-tree", "-r", "--name-only", "-z", revision).split("\0")
         if name
     ]
+
+
+def _copy_blob(stream: BinaryIO, target: Path, oid: str) -> None:
+    header = stream.readline(150).split()
+    if len(header) != 3 or header[:2] != [oid.encode(), b"blob"]:
+        raise LoopError("The committed verification input is missing.")
+    remaining = int(header[2])
+    with target.open("xb") as out:
+        while remaining:
+            block = stream.read(min(1024 * 1024, remaining))
+            if not block:
+                raise LoopError("Incomplete committed verification input.")
+            out.write(block)
+            remaining -= len(block)
+    if stream.read(1) != b"\n":
+        raise LoopError("Invalid committed verification input.")
+
+
+@contextmanager
+def committed_snapshot(repo: Path, base: str) -> Iterator[Path]:
+    """Read the chosen Git objects without checkout filters or persistent worktree registration."""
+    entries = []
+    for row in git(repo, "ls-tree", "--full-tree", "-rz", base).split("\0")[:-1]:
+        header, name = row.split("\t", 1)
+        mode, kind, oid = header.split()
+        if mode not in {"100644", "100755"} or kind != "blob":
+            raise LoopError("Verification requires ordinary committed files.")
+        entries.append((name, mode, oid))
+    with (
+        tempfile.TemporaryDirectory(prefix="self-improve-baseline-") as folder,
+        tempfile.TemporaryFile() as objects,
+        tempfile.TemporaryFile() as blobs,
+    ):
+        root = Path(folder).resolve()
+        objects.writelines((oid + "\n").encode() for _, _, oid in entries)
+        objects.seek(0)
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "cat-file", "--batch"],
+            stdin=objects,
+            stdout=blobs,
+            stderr=subprocess.PIPE,
+            env=_git_env(),
+            timeout=60,
+            check=False,
+        )
+        if proc.returncode:
+            raise LoopError("Git could not read the committed verification inputs.")
+        blobs.seek(0)
+        for name, mode, oid in entries:
+            target = safe_path(root, name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _copy_blob(blobs, target, oid)
+            target.chmod(int(mode, 8) & 0o777)
+        yield root
 
 
 @contextmanager

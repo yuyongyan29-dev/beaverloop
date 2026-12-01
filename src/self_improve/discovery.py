@@ -8,12 +8,15 @@ import json
 import posixpath
 import re
 import tomllib
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 from .project import LoopError, git
+from .pytest_discovery import PytestLayout, layout
 from .web_entry import static_checks
 
+_DEFAULT_PYTEST = PytestLayout()
 _JS = {".js", ".mjs", ".cjs"}
 _EXCLUDED = {"node_modules", "vendor", "dist", "build", "coverage", "__pycache__"}
 _PROTECTED = {
@@ -105,6 +108,13 @@ def run():
 
 try:
     status, message = run()
+except ModuleNotFoundError as exc:
+    name = exc.name
+    status, message = 77, "UNCONFIRMED test setup: ModuleNotFoundError"
+    if isinstance(name, str) and len(name) <= 200 and all(
+        part.isidentifier() for part in name.split(".")
+    ):
+        message = "UNCONFIRMED missing Python module: " + name
 except (Exception, SystemExit) as exc:
     status, message = 77, "UNCONFIRMED test setup: " + type(exc).__name__
 print(message.replace(str(root) + "/", ""))
@@ -224,6 +234,25 @@ def _module_paths(module: str) -> list[str]:
     ]
 
 
+def _config_at(repo: Path, base: str, files: dict[str, tuple[str, int]], path: str) -> str:
+    if files[path][1] > _MAX_CONTEXT:
+        raise LoopError("Pytest configuration exceeds the discovery reading budget.")
+    try:
+        return git(repo, "cat-file", "blob", f"{base}:{path}")
+    except UnicodeDecodeError as error:
+        raise LoopError(f"Could not read {path} as UTF-8.") from error
+
+
+def _mapped_tests(
+    repo: Path, base: str, files: dict[str, tuple[str, int]], names: set[str]
+) -> list[str]:
+    try:
+        selection = layout(names, lambda path: _config_at(repo, base, files, path))
+    except LoopError:
+        selection = PytestLayout()
+    return sorted(n for n in names if _test_file(n) or selection.selected(n))
+
+
 def project_map(repo: Path, revision: str) -> dict[str, object]:
     base, files = _tree(repo, revision)
     names = {n for n, (mode, _) in files.items() if _ordinary(mode) and _visible(n)}
@@ -259,7 +288,7 @@ def project_map(repo: Path, revision: str) -> dict[str, object]:
                         entries.update(names.intersection(_module_paths(target.partition(":")[0])))
         except ValueError:
             pass
-    tests = sorted(n for n in names if _test_file(n))
+    tests = _mapped_tests(repo, base, files, names)
     return {
         "revision": base,
         "entrypoints": sorted(entries)[:_MAP_LIMIT],
@@ -318,9 +347,143 @@ def _python_modules(source: str, path: str = "") -> tuple[set[str], bool, bool]:
     )
 
 
+_UNITTEST_CASE_NAMES = {"TestCase", "IsolatedAsyncioTestCase", "FunctionTestCase"}
+
+
+def _unittest_module_aliases(node: ast.Import) -> set[str]:
+    modules = {
+        alias.asname or alias.name
+        for alias in node.names
+        if alias.name == "unittest" or alias.name.endswith(".unittest")
+    }
+    if any(alias.name.startswith("unittest.") and alias.asname is None for alias in node.names):
+        modules.add("unittest")
+    return modules
+
+
+def _unittest_from_aliases(node: ast.ImportFrom) -> tuple[set[str], set[str]]:
+    imported = {alias.name: alias.asname or alias.name for alias in node.names}
+    modules = {imported["unittest"]} if "unittest" in imported else set()
+    cases: set[str] = set()
+    if node.module in {"unittest", "unittest.case", "unittest.async_case"}:
+        cases.update(imported[name] for name in _UNITTEST_CASE_NAMES.intersection(imported))
+    return modules, cases
+
+
+def _unittest_bases(tree: ast.Module) -> set[str]:
+    modules: set[str] = set()
+    cases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(_unittest_module_aliases(node))
+        elif isinstance(node, ast.ImportFrom):
+            module_aliases, case_aliases = _unittest_from_aliases(node)
+            modules.update(module_aliases)
+            cases.update(case_aliases)
+    return cases | {f"{module}.{name}" for module in modules for name in _UNITTEST_CASE_NAMES}
+
+
+def _base_name(node: ast.expr) -> str:
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return ""
+
+
+def _is_test_function(node: ast.stmt) -> bool:
+    return isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(
+        "test"
+    )
+
+
+def _is_pytest_class(node: ast.ClassDef, test_classes: set[str]) -> bool:
+    return node.name.startswith("Test") and (not node.bases or node.name in test_classes)
+
+
+def _has_pytest_class(tree: ast.Module) -> bool:
+    unittest_bases = _unittest_bases(tree)
+    test_classes: set[str] = set()
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        bases = {_base_name(base) for base in node.bases}
+        if bases & unittest_bases:
+            unittest_bases.add(node.name)
+            continue
+        if bases & test_classes or any(map(_is_test_function, node.body)):
+            test_classes.add(node.name)
+        if _is_pytest_class(node, test_classes):
+            return True
+    return False
+
+
+def _pytest_cases(source: str) -> bool:
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    return any(map(_is_test_function, tree.body)) or _has_pytest_class(tree)
+
+
+def _test_sources(
+    imports: set[str], files: dict[str, tuple[str, int]], read: Callable[[str], str]
+) -> set[str]:
+    return {
+        path
+        for module in imports
+        for path in _module_paths(module)
+        if path in files and _source(path) and _python_modules(read(path))[2]
+    }
+
+
+def _python_trial(
+    name: str,
+    source: str,
+    files: dict[str, tuple[str, int]],
+    read: Callable[[str], str],
+    selection: PytestLayout = _DEFAULT_PYTEST,
+) -> tuple[str, set[str], dict[str, object]] | None:
+    imports, is_unittest, _ = _python_modules(source, name)
+    if selection.applies(name, files) or "pytest" in imports:
+        if not selection.selected(name):
+            return None
+        return (
+            "pytest",
+            _test_sources(imports, files, read),
+            {"platform": {"kind": "pytest", "test": name}},
+        )
+    pytest_cases = _pytest_cases(source)
+    if not is_unittest and not pytest_cases:
+        return None
+    sources = _test_sources(imports, files, read)
+    if is_unittest and not pytest_cases:
+        return (
+            "unittest",
+            sources,
+            {"argv": ["python3", "-I", "-S", "-B", "-c", _PYTHON_RUNNER, name]},
+        )
+    return "pytest", sources, {"platform": {"kind": "pytest", "test": name}}
+
+
 def _js_paths(name: str, module: str) -> list[str]:
     stem = posixpath.normpath(posixpath.join(posixpath.dirname(name), module))
     return [stem, *(stem + ext for ext in sorted(_JS)), *(f"{stem}/index{e}" for e in sorted(_JS))]
+
+
+def _candidate_file(name: str, files: dict[str, tuple[str, int]], selection: PytestLayout) -> bool:
+    if not _visible(name):
+        return False
+    if name.endswith(".py") and selection.applies(name, files):
+        return selection.selected(name)
+    return _test_file(name)
+
+
+def _candidates(files: dict[str, tuple[str, int]], selection: PytestLayout) -> list[str]:
+    return sorted(n for n in files if _candidate_file(n, files, selection))
 
 
 def discover_config(repo: Path, revision: str) -> dict[str, object]:
@@ -328,11 +491,6 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
     if any(not _ordinary(mode) for mode, _ in files.values()):
         raise LoopError(
             "Automatic discovery requires an ordinary-file snapshot without links or submodules."
-        )
-    tests = sorted(n for n in files if _visible(n) and _test_file(n))
-    if len(tests) > _MAX_CHECKS:
-        raise LoopError(
-            f"Found {len(tests)} test files; supply --config to select at most {_MAX_CHECKS} automatic checks."
         )
     cache: dict[str, str] = {}
     total = 0
@@ -354,22 +512,18 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
                 ) from error
         return cache[name]
 
+    selection = layout(files, read)
+    tests = _candidates(files, selection)
     checks: list[dict[str, object]] = []
     allowed: set[str] = set()
     for name in tests:
         test_source = read(name)
+        contract: dict[str, object]
         if name.endswith(".py"):
-            imports, is_unittest, _ = _python_modules(test_source, name)
-            if not is_unittest:
+            python = _python_trial(name, test_source, files, read, selection)
+            if python is None:
                 continue
-            sources = {
-                path
-                for module in imports
-                for path in _module_paths(module)
-                if path in files and _source(path) and _python_modules(read(path))[2]
-            }
-            runner = ["python3", "-I", "-S", "-B", "-c", _PYTHON_RUNNER, name]
-            framework = "unittest"
+            framework, sources, contract = python
         else:
             modules = _JS_IMPORT.findall(test_source)
             if "node:test" not in modules or _JS_ENVIRONMENT.search(test_source):
@@ -398,7 +552,7 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
             if not offline:
                 continue
             reporter = "--test-reporter=data:text/javascript," + quote(_NODE_REPORTER, safe="")
-            runner = ["node", "--test", reporter, "./" + name]
+            contract = {"argv": ["node", "--test", reporter, "./" + name]}
             framework = "node-test"
         if not sources:
             continue
@@ -411,12 +565,17 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
         checks.append(
             {
                 "id": f"auto-{framework}-{label}-{digest}",
-                "argv": runner,
+                **contract,
                 "stdout": "PASS\n",
                 "edit_paths": sorted(sources),
                 "inconclusive_exit": 77,
             }
         )
+        if len(checks) > _MAX_CHECKS:
+            raise LoopError(
+                f"Found more than {_MAX_CHECKS} supported automatic test checks. "
+                "Select the checks for this trial with beaverloop init <project> --config <file>."
+            )
         allowed.update(sources)
     for page in static_checks(repo, base, set(files)):
         if len(checks) >= _MAX_CHECKS:
@@ -428,7 +587,7 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
     if not checks:
         raise LoopError(
             "No supported offline test with directly imported implementation source was found. "
-            "Automatic discovery supports Python unittest, self-contained node:test suites, and static HTML entries with forms or links. "
+            "Automatic discovery supports Python unittest and pytest, self-contained node:test suites, and static HTML entries with forms or links. "
             "Supply --config for other runners, layouts or service dependencies."
         )
     return {

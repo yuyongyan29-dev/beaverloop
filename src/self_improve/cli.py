@@ -12,12 +12,24 @@ from pathlib import Path
 
 from .agent import host_proposer
 from .delivery import check_signal_repo, export_reviewed, poll_github, publish_reviewed, queue_issue
-from .engine import BusyError, Engine
+from .engine import BusyError, Engine, State
 from .inspection import default_state, inspect_project, inspection_text
 from .project import LoopError
 from .release import release_reviewed
 from .sandbox import SandboxError
 from .updates import active_trial, observe_revision, refresh_trial
+
+
+def _pytest_summary(state: State) -> None:
+    if results := state.get("pytest_baseline"):
+        totals = {
+            key: sum(r["outcome"] == key for r in results.values())
+            for key in ("pass", "fail", "unknown")
+        }
+        print(
+            f"Pytest files at {state['base'][:12]}: {totals['pass']} passed, "
+            f"{totals['fail']} failed, {totals['unknown']} unconfirmed."
+        )
 
 
 def parser() -> argparse.ArgumentParser:
@@ -287,6 +299,7 @@ def main(argv: list[str] | None = None) -> int:
                     f"Unconfirmed checks: {len(state.get('inconclusive', {}))}. "
                     f"Model calls today: {status['agent_calls_today']}/{status['budget_limit']}."
                 )
+                _pytest_summary(state)
                 if status["inspection_only"]:
                     print(status["inspection_only"])
                 if status["structure_note"]:

@@ -39,6 +39,7 @@ python3 examples/report/replay.py
 | Agent 小镇减少动效 | 开启减少动效后，等待标记仍每 0.9 秒跳动，通知仍滑动 0.3 秒。 | 标记静止，通知直接出现和消失。第二轮重查了标记，普通模式保留原动效。 | [浏览器重放](examples/agent_town_motion/README.md) |
 | Linkding 书签归档与恢复 | 重复请求刷新时间戳，导致增量同步再次取得同一书签。 | 单条和批量操作只更新实际改变状态的记录，同时复验旧 SQLite 库升级和备份恢复。 | [三阶段重放](examples/linkding_archive/README.md) |
 | JMESPath 词法分析 | 目标函数有 22 个分支决策。 | 候选降到 17 个。改前改后各有 991 项上游测试通过，均跳过同一项。 | [固定源码](https://github.com/jmespath/jmespath.py/tree/2812594e69d43098ef60f81f4efc404c071b0418) · [试跑记录](https://github.com/yuyongyan29-dev/beaverloop/pull/4) |
+| sqlparse 语句解析 | 语句分组和事务语句共有 3 项上游断言失败。 | 两轮后，480 项常规测试全部通过。第二轮重跑了首轮的分组检查。 | [用上游 pytest 测试重放](examples/sqlparse/README.md) |
 | BeaverLoop 自身 | 后续事件可能漏查已通过的回归，例行巡检可能排在运行错误之前。 | 已保存的试跑同时通过历史回归和紧急信号排序检查。 | [冻结检查](examples/self_host/config.py) · [逐组结果](benchmarks/reference-results.json) |
 | Mistune 命令行 | 显式传入空内容时可能改用管道文本。普通 Markdown 的制表符处理超过测试上限。 | 显式空输入保持为空，制表符处理通过了相同输入的耗时检查，最后两项检查同时通过。 | [冻结检查](examples/mistune/config.py) · [复跑说明](benchmarks/README.md) |
 | humanize 分数格式 | 原版在 25 项上游分数用例中失败 7 项。 | 三次重放中，完整循环各做完两项修复，最终 25 项全通过。 | [三次记录与离线复核](examples/humanize/README.md) |
@@ -78,7 +79,7 @@ uv tool run --offline beaverloop status --summary
 
 首次启动会为当前项目创建独立工作树，并在项目外保存进度。再次从项目或其子目录启动会找到同一个试跑。摘要显示正在做什么、哪些检查无法确认、还有哪些轮次等你审阅。使用 `beaverloop stop` 暂停后台，`beaverloop start` 恢复。默认试跑在本机运行，生成的修改保留在独立工作树里。
 
-如果重点是拆解难维护的 Python 函数，可在**第一次启动**时运行 `beaverloop start --focus structure`。工具从已提交源码寻找分支较多的函数，先用现有标准库单测核对具体执行到的源码行，再选择一项改进。验收会复核原测试、函数签名、周边定义和新增辅助函数的分支数。缺少可验证的用例时会给出原因。分支决策数统计条件、循环、短路表达式和异常分支，8 个决策起列入候选；只记录实际跑到目标函数的测试。已有试跑时可用 `beaverloop --state ~/trial-structure init . --focus structure` 新建独立试验，再用相同的状态目录启动。
+如果重点是拆解难维护的 Python 函数，可在**第一次启动**时运行 `beaverloop start --focus structure`。工具从已提交源码寻找分支较多的函数，先用通过的测试核对具体执行到的源码行，再选择一项改进。从源码安装后，可使用 unittest 或 pytest 核对执行范围。验收会复核原测试、函数签名、周边定义和新增辅助函数的分支数。缺少可验证的用例时会给出原因。分支决策数统计条件、循环、短路表达式和异常分支，8 个决策起列入候选；只记录实际跑到目标函数的测试。已有试跑时可用 `beaverloop --state ~/trial-structure init . --focus structure` 新建独立试验，再用相同的状态目录启动。
 
 ## 在编程助手里使用
 
@@ -114,6 +115,8 @@ codex plugin add beaverloop@beaverloop
 ## 指定自己的验收方式
 
 自动发现支持离线 Python 标准库单测、独立 Node 内置测试，以及带表单和页内链接的静态 HTML 项目。页内链接的检查会核对目标及其外层是否隐藏。需要浏览器计算样式才能确定的情形会跳过，已冻结的旧试跑继续使用原检查。其他项目可提供自己的验收配置。
+
+从源码安装还可接入常见的离线 pytest 测试。`inspect` 列出候选，启动试跑后才在只读快照内运行测试准备代码和参数化用例。`beaverloop status` 的 `pytest_baseline` 按文件记录收集的用例数和结果。之后每轮都必须跑完同一批用例，并保留基线实际读取的测试输入。跳过、缺依赖和执行中断会记录具体原因。32 条上限按支持的检查计算。项目需要自有环境或缩小验收范围时，可使用下方的配置。
 
 自定义流程可从 [报表配置](examples/report/config.json) 复制一份配置到项目外。设置任务目标 `goal`、允许改动的路径 `allow`，再填写 `checks`。一个检查包含独立运行的命令、预期的标准输出和可触发它的事件类型。退出码为零且标准输出与预期一致才算通过。`on` 写 `"*"` 时会在启动和后续事件上运行，目标检查通过后也会用于验证后续改动。
 

@@ -39,6 +39,8 @@ class MaintenanceLessonsTests(unittest.TestCase):
             sources,
             {
                 "https://html.spec.whatwg.org/multipage/interaction.html#the-hidden-attribute",
+                "https://docs.pytest.org/en/stable/reference/reference.html#pytest.hookspec.pytest_runtest_protocol",
+                f"{REPO}/actions/runs/46483954842/job/142078395967",
                 f"{REPO}/pull/2",
                 f"{REPO}/pull/3",
                 f"{REPO}/pull/4",
@@ -55,6 +57,8 @@ class MaintenanceLessonsTests(unittest.TestCase):
 
         self.assertEqual(ids(["app.py"], "scheduled"), {"merge-preserved-behavior"})
         cases = [
+            (["src/self_improve/pytest_checks.py"], "scheduled", "hold-incomplete-pytest-cases"),
+            (["src/self_improve/sandbox.py"], "scheduled", "hold-incomplete-pytest-cases"),
             ([".github/workflows/checks.yml"], "scheduled", "review-automation-authority"),
             (
                 ["src/self_improve/maintenance_lessons.json"],

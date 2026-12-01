@@ -9,7 +9,7 @@ description = "Keep improving a project in an isolated local Git worktree."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
-dependencies = []
+dependencies = ["pytest>=9,<10"]
 
 [project.scripts]
 beaverloop = "self_improve.cli:main"

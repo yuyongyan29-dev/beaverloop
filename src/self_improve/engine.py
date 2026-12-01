@@ -22,6 +22,7 @@ from .preview import comparison, render
 from .project import (
     Change,
     LoopError,
+    committed_snapshot,
     config_allows,
     content_at,
     git,
@@ -108,6 +109,7 @@ class State(TypedDict):
     calls_today: int
     feedback: list[str]
     activity: str
+    pytest_baseline: NotRequired[dict[str, dict[str, Any]]]
     project_map: NotRequired[dict[str, object]]
     contract_sha256: NotRequired[str]
     guard_collisions: NotRequired[list[dict[str, str]]]
@@ -305,20 +307,17 @@ class Engine:
             settings["host"] = "pi"
         names = tracked(root, base)
         mapping = project_map(root, base)
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=False)
-        self.inbox.mkdir(mode=0o700)
-        try:
-            git(root, "worktree", "add", "--detach", str(self.worktree), base)
-        except LoopError:
-            self.inbox.rmdir()
-            self.directory.rmdir()
-            raise
+        if self.directory.exists():
+            raise FileExistsError(self.directory)
+        from .pytest_checks import freeze_pytest
+
+        pytest_baseline = freeze_pytest(root, base, names, settings, automatic=config is None)
         structure_note = ""
         if focus == "structure" and not inspection_only:
             from .structure import select_structure
 
             try:
-                with snapshot(self.worktree, set(names)) as baseline:
+                with committed_snapshot(root, base) as baseline:
                     contract, structure_note = select_structure(baseline, settings["checks"])
                 if contract:
                     settings = validate_settings(
@@ -339,6 +338,7 @@ class Engine:
             "tracked": names,
             "settings": settings,
             "project_map": mapping,
+            "pytest_baseline": pytest_baseline,
             "inspection_only": inspection_only,
             "auto_discovery": config is None,
             "follow_head": revision == "HEAD",
@@ -353,8 +353,19 @@ class Engine:
             "feedback": [],
             "activity": "Ready; the initial signal is queued.",
         }
+        self._create_worktree(root, base)
         self.save(state)
         self.signal("startup", "startup", "Check the project from its initial version.")
+
+    def _create_worktree(self, root: Path, base: str) -> None:
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+        self.inbox.mkdir(mode=0o700)
+        try:
+            git(root, "worktree", "add", "--detach", str(self.worktree), base)
+        except LoopError:
+            self.inbox.rmdir()
+            self.directory.rmdir()
+            raise
 
     def load(self) -> State:
         if not self.state_path.is_file():
@@ -445,6 +456,7 @@ class Engine:
             "agent_calls_today": state["calls_today"] if state["budget_day"] == now()[:10] else 0,
             "host": state["settings"].get("host", "codex"),
             "pause_reason": state.get("pause_reason"),
+            "pytest_baseline": state.get("pytest_baseline", {}),
             "inspection_only": state.get("inspection_only", ""),
             "inconclusive_checks": state.get("inconclusive", {}),
             "project_map": self.map_with_changes(state),
@@ -740,7 +752,9 @@ class Engine:
                     ),
                     "observed": observed(before),
                     "protected_checks": sorted(protected),
-                    "allowed_paths": check.get("edit_paths", settings["allow"]),
+                    "allowed_paths": check.get("platform", {}).get(
+                        "implementation", check.get("edit_paths", settings["allow"])
+                    ),
                     "project_edit_limit": settings["allow"],
                     "sources": sources,
                     "attempts_at_this_version": state["failures"].get(failure_key, 0),
@@ -992,8 +1006,9 @@ def check_source(name: str, settings: Settings) -> bool:
     for check in settings["checks"]:
         verifier_files = list(check["argv"])
         platform = check.get("platform", {})
-        if platform.get("kind") == "python-structure":
+        if platform.get("kind") in {"python-structure", "pytest"}:
             verifier_files.append(platform["test"])
+            verifier_files.extend(platform.get("inputs", {}))
         preview = check.get("preview", [])
         if preview[:1] != ["cat"]:
             verifier_files.extend(preview)
@@ -1013,7 +1028,7 @@ def passed(result: ProbeResult, check: Check) -> bool:
 
 
 def editable(name: str, settings: Settings, check: Check) -> bool:
-    scope = check.get("edit_paths")
+    scope = check.get("platform", {}).get("implementation", check.get("edit_paths"))
     return (
         config_allows(name, settings["allow"])
         and not check_source(name, settings)

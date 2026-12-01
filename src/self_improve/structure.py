@@ -50,15 +50,43 @@ def shape(source: str, target: str, original: set[str]) -> str:
     return hashlib.sha256(ast.dump(tree).encode()).hexdigest()
 
 
+def _observe(
+    root: Path, test: str, path: str, name: str, timeout: int, pytest: dict[str, Any] | None
+) -> ProbeResult:
+    if pytest is not None:
+        from .pytest_checks import verify_pytest
+
+        return verify_pytest(root, pytest, timeout, (path, name))
+    return observe_test(root, test, path, name, timeout)
+
+
+def _witness_path(check: Any, pytest_witnesses: dict[str, Any]) -> str | None:
+    spec = check.get("platform", {})
+    if spec.get("kind") == "pytest" and "inventory" in spec:
+        test = str(spec["test"])
+        pytest_witnesses[test] = spec
+        return test
+    if check["id"].startswith("auto-unittest-"):
+        return str(check["argv"][-1])
+    return None
+
+
+def _witness_files(checks: list[Any]) -> tuple[dict[str, list[str]], dict[str, Any]]:
+    by_file: dict[str, list[str]] = {}
+    pytest_witnesses: dict[str, Any] = {}
+    for check in checks:
+        test = _witness_path(check, pytest_witnesses)
+        if test is None:
+            continue
+        for name in check.get("edit_paths", []):
+            if name.endswith(".py"):
+                by_file.setdefault(name, []).append(test)
+    return by_file, pytest_witnesses
+
+
 def select_structure(root: Path, checks: list[Any]) -> tuple[dict[str, Any] | None, str]:
     observations = []
-    by_file: dict[str, list[str]] = {}
-    for check in checks:
-        if check["id"].startswith("auto-unittest-"):
-            test = check["argv"][-1]
-            for name in check.get("edit_paths", []):
-                if name.endswith(".py"):
-                    by_file.setdefault(name, []).append(test)
+    by_file, pytest_witnesses = _witness_files(checks)
     test_texts: dict[str, str] = {}
     for path, tests in by_file.items():
         source = content_at(root, path)
@@ -78,8 +106,8 @@ def select_structure(root: Path, checks: list[Any]) -> tuple[dict[str, Any] | No
         if remaining < 1:
             break
         try:
-            result = observe_test(root, test, path, name, min(remaining, 4))
-        except (SandboxError, OSError):
+            result = _observe(root, test, path, name, min(remaining, 4), pytest_witnesses.get(test))
+        except (SandboxError, LoopError, OSError):
             continue
         if result.returncode:
             continue
@@ -106,6 +134,8 @@ def select_structure(root: Path, checks: list[Any]) -> tuple[dict[str, Any] | No
             "observed_calls": receipt["calls"],
             "observed_lines": receipt["lines"],
         }
+        if test in pytest_witnesses:
+            spec["pytest"] = pytest_witnesses[test]
         key = hashlib.sha256(f"{path}:{name}".encode()).hexdigest()[:16]
         return {"id": "structure-" + key, "edit_paths": [path], "platform": spec, "on": ["*"]}, (
             f"{test} exercised {name} in {path} on {len(receipt['lines'])} lines."
@@ -136,7 +166,7 @@ def verify_structure(root: Path, spec: dict[str, Any], timeout: int) -> ProbeRes
     counts = function_decisions(path, source)
     limit = spec["limit"]
     new_counts = [count for key, count in counts.items() if key not in spec["original"]]
-    behavior = observe_test(root, test, path, name, timeout)
+    behavior = _observe(root, test, path, name, timeout, spec.get("pytest"))
     if behavior.returncode:
         return behavior
     if (
@@ -152,11 +182,26 @@ def verify_structure(root: Path, spec: dict[str, Any], timeout: int) -> ProbeRes
     return ProbeResult(0, "PASS\n", "")
 
 
+def _validate_witness(spec: dict[str, Any]) -> None:
+    if "pytest" in spec:
+        from .pytest_checks import validate_pytest
+
+        witness = spec["pytest"]
+        if (
+            not isinstance(witness, dict)
+            or witness.get("kind") != "pytest"
+            or witness.get("test") != spec.get("test")
+            or "inventory" not in validate_pytest(witness)
+        ):
+            raise LoopError("Invalid frozen pytest structure witness.")
+
+
 def validate_structure(spec: dict[str, Any]) -> dict[str, Any]:
     strings = ("file", "function", "test", "shape")
     numbers = ("before", "limit", "total", "observed_calls")
+    _validate_witness(spec)
     if (
-        set(spec) != {"kind", *strings, *numbers, "original", "observed_lines"}
+        set(spec) - {"pytest"} != {"kind", *strings, *numbers, "original", "observed_lines"}
         or not all(isinstance(spec[k], str) and spec[k] for k in strings)
         or not all(type(spec[k]) is int and spec[k] > 0 for k in numbers)
         or not isinstance(spec["original"], list)
