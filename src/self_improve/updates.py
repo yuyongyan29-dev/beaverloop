@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import cast
 
-from .engine import Engine, Event, State, now, passed
+from .engine import Engine, Event, State, contract_digest, now, passed
 from .project import LoopError, config_allows, git, read_json, snapshot, write_json
 from .sandbox import SandboxError
 
@@ -54,7 +54,21 @@ def _event(child: Engine, event: Event) -> None:
     write_json(child.inbox / (event["id"] + ".json"), event)
 
 
+def _inherit_appended_checks(old: State, new: State) -> None:
+    appended = old.get("appended_checks", [])
+    if appended:
+        settings = new["settings"]
+        checks = {check["id"]: check for check in settings["checks"]}
+        for check in old["settings"]["checks"]:
+            if check["id"] in appended:
+                checks[check["id"]] = check
+        settings["checks"] = list(checks.values())
+        new["appended_checks"] = appended.copy()
+        new["contract_sha256"] = contract_digest(settings)
+
+
 def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
+    _inherit_appended_checks(old, new)
     new["predecessor"] = str(engine.directory)
     new["follow_head"] = old.get("follow_head", True)
     new["feedback"] = list(old["feedback"])

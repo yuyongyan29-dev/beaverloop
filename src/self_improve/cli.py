@@ -83,10 +83,11 @@ def parser() -> argparse.ArgumentParser:
     send.add_argument("id")
     send.add_argument("kind")
     send.add_argument("message")
-    configure = commands.add_parser("configure", help="Adjust the current goal and usage limits.")
+    configure = commands.add_parser("configure", help="Adjust trial settings or add a check.")
     configure.add_argument("--goal")
     configure.add_argument("--daily-calls", type=int)
     configure.add_argument("--max-pending", type=int)
+    configure.add_argument("--add-check", type=Path, help="Append one frozen check from JSON.")
     refresh = commands.add_parser(
         "refresh", help="Create a successor trial at another committed revision."
     )
@@ -240,6 +241,16 @@ def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
         print(release_reviewed(engine, args.repo, args.number, args.tag, args.head))
 
 
+def _configure_trial(engine: Engine, args: argparse.Namespace) -> None:
+    if args.add_check is None:
+        engine.configure(args.goal, args.daily_calls, args.max_pending)
+    else:
+        if any(value is not None for value in (args.goal, args.daily_calls, args.max_pending)):
+            raise LoopError("Use --add-check separately from goal and limit changes.")
+        engine.add_check(args.add_check)
+    print(engine.load()["activity"])
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
@@ -270,8 +281,7 @@ def main(argv: list[str] | None = None) -> int:
             engine = active_trial(engine)
         stop = engine.directory / "stop.requested"
         if args.command == "configure":
-            engine.configure(args.goal, args.daily_calls, args.max_pending)
-            print(engine.load()["activity"])
+            _configure_trial(engine, args)
         elif args.command in {"refresh", "init", "export", "issue", "publish-pr", "release"}:
             _handle_project_command(engine, args)
         elif args.command == "preview":

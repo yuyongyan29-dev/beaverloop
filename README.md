@@ -120,6 +120,7 @@ Give each real event a stable ID so retries of the same event are deduplicated. 
 
 ## Review and continue
 
+- With a source installation, use `beaverloop configure --add-check /path/to/check.json` to append one check in the same form as a `checks` entry. Give it a new ID and queue a signal matching its `on` value. The trial keeps its existing checks, reviewed rounds, usage and edit scope.
 - Use `status` to see the trial worktree, baseline evidence, verified checks, pending rounds, and model calls. Review changes in that worktree. Use `accept 1` to mark a round reviewed or `reject 1 --reason '…'` to remove it and replay applicable later rounds.
 - The default review limit is three pending rounds. Repeated failures cool down, and changes that repeatedly break earlier checks in overlapping files pause the controller. Use `resume` after reviewing the reason. An interrupted verification resumes from its saved attempt. Set a budget with `configure --daily-calls 3 --max-pending 2`.
 - Checks can refer to reusable `cases` for retries, explicit empty values, latency, form navigation, and empty states. A current source installation also includes `status-motion`. Use `related` to recheck similar entry points and `area` plus `preview` to review an offline before-and-after HTML preview. Use `preview 1` after the candidate passes. The preview supports native HTML interaction, and project scripts are disabled.

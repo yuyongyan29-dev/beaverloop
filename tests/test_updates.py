@@ -67,6 +67,31 @@ class RevisionTests(unittest.TestCase):
         )
         return git(self.repo, "rev-parse", "HEAD").strip()
 
+    def test_discovered_successor_keeps_explicitly_added_checks(self):
+        check_file = self.root / "additional.json"
+        check_file.write_text(
+            json.dumps(
+                {
+                    "id": "extra",
+                    "argv": ["python3", "guard.py"],
+                    "stdout": "base",
+                }
+            )
+        )
+        self.engine.add_check(check_file)
+        old = self.engine.load()
+        old["auto_discovery"] = True
+        self.engine.save(old)
+        (self.repo / "note").write_text("A new source revision")
+        self.commit("next")
+        discovery = {**old["settings"], "checks": old["settings"]["checks"][:1]}
+        with patch("self_improve.engine.discover_config", return_value=discovery):
+            child = refresh_trial(self.engine, self.root / "child")
+        new = child.load()
+        self.assertEqual(new["settings"]["checks"], old["settings"]["checks"])
+        self.assertEqual(new["appended_checks"], ["extra"])
+        self.assertEqual(new["contract_sha256"], old["contract_sha256"])
+
     def previous_round(self, status="reviewed"):
         state = self.engine.load()
         state["rounds"].append(

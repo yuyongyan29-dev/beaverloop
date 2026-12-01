@@ -116,6 +116,7 @@ class State(TypedDict):
     inspection_only: NotRequired[str]
     deferred: NotRequired[dict[str, list[str]]]
     inherited_guards: NotRequired[list[str]]
+    appended_checks: NotRequired[list[str]]
     successor: NotRequired[str]
     predecessor: NotRequired[str]
     revision_notice: NotRequired[dict[str, str]]
@@ -366,7 +367,7 @@ class Engine:
             state["settings"]
         ):
             raise LoopError(
-                "The frozen verification contract changed. Start a new trial for new checks."
+                "The frozen verification contract changed outside BeaverLoop. Restore the trial state."
             )
         return state
 
@@ -720,6 +721,7 @@ class Engine:
         settings = state["settings"]
         protected = self.guards(state)
         applicable = {item["id"] for item in settings["checks"] if applies_to(item, event["kind"])}
+        applicable.update(state.get("appended_checks", []))
         protected.update(
             self.passing_checks(baseline, settings, applicable - protected - {check["id"]})
         )
@@ -879,6 +881,34 @@ class Engine:
                 state["settings"]["max_pending"] = pending
             self.activity(state, "Trial goal and limits updated.")
 
+    def add_check(self, path: Path) -> None:
+        """Extend the frozen contract without replacing any prior expectation."""
+        raw = read_json(path)
+        with self.controller():
+            state = self.load()
+            if state.get("successor") or state.get("inspection_only"):
+                raise LoopError("Add a check to an active trial with an approved edit scope.")
+            if state.get("verifying") or state["pending_write"]:
+                raise LoopError("Finish the current verification with run before adding a check.")
+            self.ensure_baseline(state)
+            settings = state["settings"]
+            updated = validate_settings({**settings, "checks": [*settings["checks"], raw]})
+            appended = updated["checks"][-1]
+            check_id = appended["id"]
+            if check_id.startswith(("auto-", "structure-")):
+                raise LoopError(
+                    "Choose a check ID without the reserved auto- or structure- prefix."
+                )
+            changed = effective_changes(state["rounds"])
+            if any(check_source(name, updated) for name in changed):
+                raise LoopError("A check cannot use a verifier file modified by an active round.")
+            settings["checks"] = [*settings["checks"], appended]
+            state["contract_sha256"] = contract_digest(settings)
+            state.setdefault("appended_checks", []).append(check_id)
+            self.activity(
+                state, f"Added frozen check {check_id}. Queue a matching signal to run it."
+            )
+
     def resume(self) -> None:
         with self.controller():
             state = self.load()
@@ -938,6 +968,7 @@ class Engine:
                     candidates = set(row["verified_checks"]) | {
                         item["id"] for item in settings["checks"] if applies_to(item, event_kind)
                     }
+                    candidates.update(state.get("appended_checks", []))
                     required.update(self.passing_checks(replay, settings, candidates - required))
                     materialize(replay, changes)
                     verification = {}
