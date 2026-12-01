@@ -105,6 +105,8 @@ codex plugin add beaverloop@beaverloop
 
 Automatic discovery recognizes offline Python standard-library tests, standalone Node built-in tests, and some static HTML forms and fragment links. It checks whether a fragment target or its enclosing elements are hidden in supported cases. Checks that require computed browser styles are skipped. Older trials keep their frozen checks.
 
+When running from this source checkout, the automatic limit of 32 applies to supported checks. If a Python check cannot load a dependency, `beaverloop status` lists the module under `inconclusive_checks`. To use the project's own test environment or select checks for a particular workflow, supply a configuration.
+
 For an application workflow, copy the [report configuration](examples/report/config.json) outside your checkout. Fill in the goal, allowed paths, and checks for real task entry points. Each check specifies a command, expected standard output, and the events that trigger it. A check must exit successfully and match that output. Use `"on": ["*"]` to run a check at startup and on later events. Once a target check passes, later rounds recheck it when applicable.
 
 Use `edit_paths` to narrow a check's edits within the project allowance. Keep checks and their dependencies outside the writable paths, use test data, and write temporary output under `TMPDIR`.

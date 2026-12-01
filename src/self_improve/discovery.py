@@ -105,6 +105,13 @@ def run():
 
 try:
     status, message = run()
+except ModuleNotFoundError as exc:
+    name = exc.name
+    status, message = 77, "UNCONFIRMED test setup: ModuleNotFoundError"
+    if isinstance(name, str) and len(name) <= 200 and all(
+        part.isidentifier() for part in name.split(".")
+    ):
+        message = "UNCONFIRMED missing Python module: " + name
 except (Exception, SystemExit) as exc:
     status, message = 77, "UNCONFIRMED test setup: " + type(exc).__name__
 print(message.replace(str(root) + "/", ""))
@@ -330,10 +337,6 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
             "Automatic discovery requires an ordinary-file snapshot without links or submodules."
         )
     tests = sorted(n for n in files if _visible(n) and _test_file(n))
-    if len(tests) > _MAX_CHECKS:
-        raise LoopError(
-            f"Found {len(tests)} test files; supply --config to select at most {_MAX_CHECKS} automatic checks."
-        )
     cache: dict[str, str] = {}
     total = 0
 
@@ -417,6 +420,11 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
                 "inconclusive_exit": 77,
             }
         )
+        if len(checks) > _MAX_CHECKS:
+            raise LoopError(
+                f"Found more than {_MAX_CHECKS} supported automatic test checks. "
+                "Select the checks for this trial with beaverloop init <project> --config <file>."
+            )
         allowed.update(sources)
     for page in static_checks(repo, base, set(files)):
         if len(checks) >= _MAX_CHECKS:
@@ -429,7 +437,7 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
         raise LoopError(
             "No supported offline test with directly imported implementation source was found. "
             "Automatic discovery supports Python unittest, self-contained node:test suites, and static HTML entries with forms or links. "
-            "Supply --config for other runners, layouts or service dependencies."
+            "For other runners, layouts or service dependencies, use beaverloop init <project> --config <file>."
         )
     return {
         "goal": "Fix reproducible failures in the project's existing offline tests.",

@@ -148,6 +148,20 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 77)
                 self.assertTrue(result.stdout.startswith("UNCONFIRMED "), result.stdout)
 
+    def test_missing_python_module_is_reported_without_a_repair_signal(self):
+        module = "beaverloop_fixture_missing_dependency"
+        self.revision(
+            {
+                "calc.py": "def add(a,b): return a+b\n",
+                "test_calc.py": f"import {module}\n" + PYTHON_TEST,
+            }
+        )
+        check = discover_config(self.repo, "HEAD")["checks"][0]
+        result = self.run_check(check)
+        self.assertEqual(result.returncode, check["inconclusive_exit"])
+        self.assertEqual(result.stdout, f"UNCONFIRMED missing Python module: {module}\n")
+        self.assertEqual(result.stderr, "")
+
     def test_child_process_is_classified_before_it_can_run(self):
         test = PYTHON_TEST.replace(
             "self.assertEqual(add(3, 2), 5)",
@@ -186,6 +200,20 @@ class DiscoveryTests(unittest.TestCase):
             self.write("tests/calc.test.cjs", source)
             result = self.run_check(check)
             self.assertEqual(result.returncode, 77, result)
+
+    def test_many_unsupported_test_files_do_not_hide_a_supported_check(self):
+        files = {f"tests/test_{number:02}.py": "import pytest\n" for number in range(40)}
+        files["tests/test_working.py"] = PYTHON_TEST
+        files["calc.py"] = "def add(a,b): return a+b\n"
+        self.revision(files)
+
+        settings = discover_config(self.repo, "HEAD")
+        self.assertEqual(settings["allow"], ["calc.py"])
+        self.assertEqual(len(settings["checks"]), 1)
+        self.assertEqual(settings["checks"][0]["argv"][-1], "tests/test_working.py")
+        self.assertEqual(project_map(self.repo, "HEAD")["test_file_count"], 41)
+        result = self.run_check(settings["checks"][0])
+        self.assertEqual((result.returncode, result.stdout), (0, "PASS\n"))
 
     def test_network_or_unresolved_js_dependencies_never_generate_repairs(self):
         files = {
