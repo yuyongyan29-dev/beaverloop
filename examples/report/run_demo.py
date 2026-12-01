@@ -1,5 +1,6 @@
-"""Exercise the public commands with Codex and real report output."""
+"""Exercise the public commands with a selected host and real report output."""
 
+import argparse
 import json
 import shutil
 import subprocess
@@ -34,6 +35,11 @@ def observe(engine: Engine, mode: str) -> str:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", choices=("codex", "pi"), default="codex")
+    parser.add_argument("--model", help="Use a model available in the selected host.")
+    args = parser.parse_args()
+
     sample = Path(__file__).resolve().parent
     root = Path(tempfile.mkdtemp(prefix="self-improve-demo-")).resolve()
     project = root / "project"
@@ -53,8 +59,13 @@ def main() -> None:
         "Report demo baseline",
     )
     baseline = git(project, "rev-parse", "HEAD")
+    config = json.loads((sample / "config.json").read_text(encoding="utf-8"))
+    config["model"] = args.model
+    config_path = root / "config.json"
+    config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+
     engine = Engine(root / "trial")
-    engine.initialize(project, sample / "config.json", "HEAD")
+    engine.initialize(project, config_path, "HEAD", host=args.host)
     command = [sys.executable, "-m", "self_improve", "--state", str(engine.directory)]
     print(f"Demo results will stay in {root}", flush=True)
     subprocess.run([*command, "start"], check=True)
@@ -66,7 +77,7 @@ def main() -> None:
         normal = settle(engine)
         if len(normal["rounds"]) != 1 or normal["agent_calls_today"] != first["agent_calls_today"]:
             raise RuntimeError(f"The normal path started another attempt: {normal}")
-        print("Normal path: one correct file, no new Codex calls.", flush=True)
+        print("Normal path: one correct file, no new model calls.", flush=True)
         event = json.loads(observe(engine, "observe-retry"))
         engine.signal("retry", event["kind"], event["message"])
         if engine.signal("retry", event["kind"], event["message"]):

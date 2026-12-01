@@ -14,6 +14,7 @@
       "edit_paths": ["report.py"],
       "argv": ["python3", "probe.py", "retry"],
       "stdout": "OK\n",
+      "cases": ["retry"],
       "on": ["report.retry"]
     }
   ]
