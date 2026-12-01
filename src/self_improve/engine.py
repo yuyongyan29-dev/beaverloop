@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
-from .agent import Proposal, Proposer
+from .agent import SUPPORTED_HOSTS, Proposal, Proposer
 from .cases import CASES, case_context
 from .discovery import discover_config, project_map
 from .lessons import lessons_for
@@ -238,7 +238,7 @@ def validate_settings(raw: object) -> Settings:
         return value
 
     host = raw.get("host", "codex")
-    if host not in ("codex", "pi"):
+    if host not in SUPPORTED_HOSTS:
         raise LoopError("Choose codex or pi as the proposal host.")
     return {
         "host": host,
@@ -298,7 +298,7 @@ class Engine:
                     "check_timeout": 30,
                 }
         if host is not None:
-            if host not in {"codex", "pi"}:
+            if host not in SUPPORTED_HOSTS:
                 raise LoopError("Choose codex or pi as the proposal host.")
             settings["host"] = host
         elif not config and not shutil.which("codex") and shutil.which("pi"):
@@ -444,6 +444,7 @@ class Engine:
             "budget_day_utc": state["budget_day"],
             "agent_calls_today": state["calls_today"] if state["budget_day"] == now()[:10] else 0,
             "host": state["settings"].get("host", "codex"),
+            "model": state["settings"].get("model"),
             "pause_reason": state.get("pause_reason"),
             "inspection_only": state.get("inspection_only", ""),
             "inconclusive_checks": state.get("inconclusive", {}),
@@ -860,15 +861,24 @@ class Engine:
         target.write_text(rows[number - 1]["preview_html"], encoding="utf-8")
         return target
 
-    def configure(self, goal: str | None, daily: int | None, pending: int | None) -> None:
-        if goal is None and daily is None and pending is None:
-            raise LoopError("Specify the trial goal, daily call limit or pending round limit.")
+    def configure(
+        self,
+        goal: str | None,
+        daily: int | None,
+        pending: int | None,
+        *,
+        model: str | None = None,
+        host: str | None = None,
+    ) -> None:
+        if all(value is None for value in (goal, daily, pending, model, host)):
+            raise LoopError("Specify a trial goal, host, model or limit.")
+        if host is not None and host not in SUPPORTED_HOSTS:
+            raise LoopError(f"Choose a supported proposal host ({', '.join(SUPPORTED_HOSTS)}).")
+        if model is not None and not model.strip():
+            raise LoopError("Give a nonempty model name.")
         if goal is not None and not goal.strip():
             raise LoopError("Give a nonempty trial goal.")
-        if daily is not None and not 1 <= daily <= 100:
-            raise LoopError("The daily call limit must be between 1 and 100.")
-        if pending is not None and not 1 <= pending <= 20:
-            raise LoopError("The pending round limit must be between 1 and 20.")
+        _validate_trial_limits(daily, pending)
         with self.controller():
             state = self.load()
             if goal is not None:
@@ -877,7 +887,8 @@ class Engine:
                 state["settings"]["max_calls_per_day"] = daily
             if pending is not None:
                 state["settings"]["max_pending"] = pending
-            self.activity(state, "Trial goal and limits updated.")
+            _configure_proposer(state["settings"], host, model)
+            self.activity(state, "Trial settings updated.")
 
     def resume(self) -> None:
         with self.controller():
@@ -977,6 +988,21 @@ class Engine:
                 state, f"Round {number} rejected. Independent rounds replayed and verified."
             )
             self.recover(state)
+
+
+def _configure_proposer(settings: Settings, host: str | None, model: str | None) -> None:
+    if host is not None and host != settings.get("host", "codex"):
+        settings["host"] = host
+        settings["model"] = None
+    if model is not None:
+        settings["model"] = model.strip()
+
+
+def _validate_trial_limits(daily: int | None, pending: int | None) -> None:
+    if daily is not None and not 1 <= daily <= 100:
+        raise LoopError("The daily call limit must be between 1 and 100.")
+    if pending is not None and not 1 <= pending <= 20:
+        raise LoopError("The pending round limit must be between 1 and 20.")
 
 
 def contract_digest(settings: Settings) -> str:

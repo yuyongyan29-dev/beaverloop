@@ -55,13 +55,31 @@ class IterationContracts(unittest.TestCase):
     def test_limit_updates_preserve_spent_calls_and_frozen_scope(self):
         self.engine.initialize(self.repo, None, "HEAD")
         original = self.engine.load()
-        self.engine.configure("Review exports", 4, 2)
+        self.engine.configure("Review exports", 4, 2, model="next-model")
         updated = self.engine.load()
         self.assertEqual(updated["settings"]["goal"], "Review exports")
+        self.assertEqual(self.engine.status()["model"], "next-model")
+        self.assertEqual(updated["settings"].get("host"), original["settings"].get("host"))
         self.assertEqual(updated["settings"]["max_calls_per_day"], 4)
         self.assertEqual(updated["settings"]["max_pending"], 2)
         self.assertEqual(updated["calls_today"], original["calls_today"])
         self.assertEqual(updated["contract_sha256"], original["contract_sha256"])
+
+    def test_change_host_uses_the_new_default_or_an_explicit_model(self):
+        self.engine.initialize(self.repo, None, "HEAD", host="codex")
+        self.engine.configure(None, None, None, model="codex-model")
+        original = self.engine.load()
+
+        self.engine.configure(None, None, None, host="codex")
+        self.assertEqual(self.engine.status()["model"], "codex-model")
+        self.engine.configure(None, None, None, host="pi")
+        self.assertEqual(
+            (self.engine.status()["host"], self.engine.status()["model"]), ("pi", None)
+        )
+        self.engine.configure(None, None, None, host="codex", model="other-model")
+        self.assertEqual(self.engine.status()["model"], "other-model")
+        self.assertEqual(self.engine.load()["calls_today"], original["calls_today"])
+        self.assertEqual(self.engine.load()["contract_sha256"], original["contract_sha256"])
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS sandbox")
     def test_review_preview_and_related_entry(self):

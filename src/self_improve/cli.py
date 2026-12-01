@@ -10,7 +10,7 @@ from contextlib import ExitStack
 from importlib.metadata import version
 from pathlib import Path
 
-from .agent import host_proposer
+from .agent import SUPPORTED_HOSTS, Proposer, host_proposer
 from .delivery import check_signal_repo, export_reviewed, poll_github, publish_reviewed, queue_issue
 from .engine import BusyError, Engine
 from .inspection import default_state, inspect_project, inspection_text
@@ -44,7 +44,7 @@ def parser() -> argparse.ArgumentParser:
     )
     initialize.add_argument("--revision", default="HEAD")
     initialize.add_argument(
-        "--host", choices=["codex", "pi"], help="Choose the installed proposal host."
+        "--host", choices=SUPPORTED_HOSTS, help="Choose the installed proposal host."
     )
     initialize.add_argument("--focus", choices=["repairs", "structure"], default="repairs")
     for command, help_text in {
@@ -58,7 +58,7 @@ def parser() -> argparse.ArgumentParser:
         command_parser = commands.add_parser(command, help=help_text)
         if command == "start":
             command_parser.add_argument(
-                "--host", choices=["codex", "pi"], help="Choose the host for a new project trial."
+                "--host", choices=SUPPORTED_HOSTS, help="Choose the host for a new project trial."
             )
             command_parser.add_argument(
                 "--focus",
@@ -83,8 +83,12 @@ def parser() -> argparse.ArgumentParser:
     send.add_argument("id")
     send.add_argument("kind")
     send.add_argument("message")
-    configure = commands.add_parser("configure", help="Adjust the current goal and usage limits.")
+    configure = commands.add_parser(
+        "configure", help="Adjust the trial goal, proposal host, model or limits."
+    )
     configure.add_argument("--goal")
+    configure.add_argument("--model", help="Choose the model for the next proposal in this trial.")
+    configure.add_argument("--host", choices=SUPPORTED_HOSTS, help="Choose the next proposal host.")
     configure.add_argument("--daily-calls", type=int)
     configure.add_argument("--max-pending", type=int)
     refresh = commands.add_parser(
@@ -127,11 +131,15 @@ def parser() -> argparse.ArgumentParser:
     return cli
 
 
+def _selected_proposer(engine: Engine) -> Proposer:
+    settings = engine.load()["settings"]
+    return host_proposer(settings.get("host", "codex"), settings.get("model"))
+
+
 def watch(
     engine: Engine, stop: Path, *, preserve_stop: bool = False, github: str | None = None
 ) -> None:
     state = engine.load()
-    propose = host_proposer(state["settings"].get("host", "codex"), state["settings"]["model"])
     if github:
         check_signal_repo(engine, github)
     next_github_read = 0.0
@@ -176,7 +184,7 @@ def watch(
                             flush=True,
                         )
                 with engine.controller():
-                    if engine.step(propose):
+                    if engine.step(_selected_proposer(engine)):
                         continue
             except BusyError:
                 pass
@@ -240,6 +248,26 @@ def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
         print(release_reviewed(engine, args.repo, args.number, args.tag, args.head))
 
 
+def _print_status_summary(engine: Engine, status: dict[str, object]) -> None:
+    state = engine.load()
+    pending = [row for row in state["rounds"] if row["status"] == "pending"]
+    print(
+        f"Background controller: {'running' if status['background_running'] else 'stopped'}.\n"
+        f"{status['activity']}\nWorktree: {status['worktree']}\nPending signals: {status['pending_signals']}. "
+        f"Unconfirmed checks: {len(state.get('inconclusive', {}))}. "
+        f"Model calls today: {status['agent_calls_today']}/{status['budget_limit']}.\n"
+        f"Next proposal model: {status['model'] or 'host default'} ({status['host']})."
+    )
+    if status["inspection_only"]:
+        print(status["inspection_only"])
+    if status["structure_note"]:
+        print(status["structure_note"])
+    print(f"Rounds to review: {len(pending)}")
+    for row in pending:
+        summary = " ".join(row["summary"].split())
+        print(f"  {row['number']}. {summary}")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
@@ -270,7 +298,9 @@ def main(argv: list[str] | None = None) -> int:
             engine = active_trial(engine)
         stop = engine.directory / "stop.requested"
         if args.command == "configure":
-            engine.configure(args.goal, args.daily_calls, args.max_pending)
+            engine.configure(
+                args.goal, args.daily_calls, args.max_pending, model=args.model, host=args.host
+            )
             print(engine.load()["activity"])
         elif args.command in {"refresh", "init", "export", "issue", "publish-pr", "release"}:
             _handle_project_command(engine, args)
@@ -279,22 +309,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "status":
             status = engine.status()
             if args.summary:
-                state = engine.load()
-                pending = [row for row in state["rounds"] if row["status"] == "pending"]
-                print(
-                    f"Background controller: {'running' if status['background_running'] else 'stopped'}.\n"
-                    f"{status['activity']}\nWorktree: {status['worktree']}\nPending signals: {status['pending_signals']}. "
-                    f"Unconfirmed checks: {len(state.get('inconclusive', {}))}. "
-                    f"Model calls today: {status['agent_calls_today']}/{status['budget_limit']}."
-                )
-                if status["inspection_only"]:
-                    print(status["inspection_only"])
-                if status["structure_note"]:
-                    print(status["structure_note"])
-                print(f"Rounds to review: {len(pending)}")
-                for row in pending:
-                    summary = " ".join(row["summary"].split())
-                    print(f"  {row['number']}. {summary}")
+                _print_status_summary(engine, status)
             else:
                 print(json.dumps(status, indent=2, ensure_ascii=False))
         elif args.command == "signal":
@@ -306,7 +321,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "start":
             if args.host and engine.load()["settings"].get("host", "codex") != args.host:
                 raise LoopError(
-                    "This trial uses another host. Select it in a new trial with 'init . --host "
+                    "This trial uses another host. Select it with 'beaverloop configure --host "
                     + args.host
                     + "'."
                 )
@@ -332,9 +347,7 @@ def main(argv: list[str] | None = None) -> int:
             if engine.running():
                 raise BusyError("Stop the background controller before using run.")
             with engine.controller():
-                settings = engine.load()["settings"]
-                propose = host_proposer(settings.get("host", "codex"), settings["model"])
-                while engine.step(propose):
+                while engine.step(_selected_proposer(engine)):
                     pass
         else:
             if args.command == "reject" and not args.reason.strip():

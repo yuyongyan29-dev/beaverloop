@@ -24,6 +24,7 @@ class Edit(TypedDict):
 
 
 Proposer = Callable[[dict[str, object], float], Proposal]
+SUPPORTED_HOSTS = ("codex", "pi")
 
 
 def codex_proposer(model: str | None) -> Proposer:

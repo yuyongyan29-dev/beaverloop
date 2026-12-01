@@ -53,3 +53,37 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(main(child_args), 0)
         self.assertEqual(self.steps, [])
         self.assertTrue(self.stop.exists())
+
+
+    def test_watcher_uses_the_host_and_model_selected_between_proposals(self) -> None:
+        settings = {"model": "first-model", "host": "codex"}
+        self.engine.load = lambda: {"settings": settings}
+        selections = []
+
+        class SelectedProposer:
+            def __call__(self, *_):
+                return {"summary": "", "files": {}}
+
+        selected = SelectedProposer()
+
+        def host_proposer(host, model):
+            selections.append((host, model))
+            return selected
+
+        def step(propose):
+            self.assertIs(propose, selected)
+            propose({}, 30)
+            if len(selections) == 1:
+                settings["model"] = "next-model"
+            elif len(selections) == 2:
+                settings.update(host="pi", model="pi-model")
+            else:
+                self.stop.touch()
+            return True
+
+        self.engine.step = step
+        with patch("self_improve.cli.host_proposer", host_proposer):
+            watch(self.engine, self.stop)
+        self.assertEqual(
+            selections, [("codex", "first-model"), ("codex", "next-model"), ("pi", "pi-model")]
+        )
