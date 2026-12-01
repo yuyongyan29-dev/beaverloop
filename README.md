@@ -120,6 +120,8 @@ python examples/report/run_demo.py
 
 ## 开发
 
+欢迎提交问题复现、文档修正、测试和代码改进。参与前请读[贡献指南](CONTRIBUTING.md)，了解如何验证改动，以及哪些材料适合公开。
+
 ```sh
 python -m pip install . mypy ruff
 python -m mypy src
