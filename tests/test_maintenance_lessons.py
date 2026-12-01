@@ -45,6 +45,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 f"{REPO}/pull/6",
                 f"{REPO}/actions/runs/46409119810",
                 f"{REPO}/actions/runs/46418216613",
+                f"{REPO}/actions/runs/46566227483",
             },
         )
         self.assertLess(len(json.dumps(lessons, ensure_ascii=False).encode()), 10_000)
@@ -68,6 +69,8 @@ class MaintenanceLessonsTests(unittest.TestCase):
             ([], "revision", "hold-stale-generation"),
             (["src/self_improve/updates.py"], "scheduled", "hold-stale-generation"),
             ([], "pull_request", "merge-reviewed-head"),
+            (["src/self_improve/maintenance_feed.py"], "scheduled",
+             "hold-invalid-local-maintenance-evidence"),
         ]
         for paths, kind, expected in cases:
             with self.subTest(paths=paths, kind=kind):
@@ -117,8 +120,21 @@ class MaintenanceLessonsTests(unittest.TestCase):
         engine.signal("issue-7", "github.issue", fake)
         from self_improve.maintenance_feed import FILE
 
-        decision = {"pr": 7, "decision": "hold", "lesson_id": "hold-incomplete-platform-check"}
-        (engine.directory / FILE).write_text(json.dumps({"decisions": [decision]}))
+        decision = {
+            "pr": 7,
+            "head": engine.load()["base"],
+            "decision": "hold",
+            "lesson_id": "hold-incomplete-platform-check",
+            "outcome": "merged",
+            "checks_at_decision": "unconfirmed",
+            "missing_checks": ["macos"],
+            "source": f"{REPO}/pull/7",
+        }
+        (engine.directory / FILE).write_text(json.dumps({
+            "signal": "github-maintenance-42-1",
+            "source_revision": engine.load()["base"],
+            "decisions": [decision],
+        }))
         contexts = []
 
         def propose(context, timeout):

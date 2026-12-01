@@ -20,6 +20,15 @@
       "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46418216613"]
     },
     {
+      "id": "hold-invalid-local-maintenance-evidence",
+      "decision": "hold",
+      "kinds": [],
+      "paths": ["src/self_improve/maintenance_feed.py", "tests/test_maintenance_feed.py"],
+      "when": "本地保存的巡检回执无法解析、决定字段不符合校验，或与 GitHub 公布的运行身份不一致。",
+      "evidence": ["继续处理本地验收。复验时加入字段齐全但来源、决定或检查值错误的本地副本，确认这些决定不会进入提案。", "从对应的 GitHub 运行重新下载回执，核对尝试编号与提交。重放时仍按原事件编号去重。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46566227483"]
+    },
+    {
       "id": "review-checks-without-policy",
       "decision": "review",
       "kinds": ["maintenance", "github.pr", "pull_request"],

@@ -4,22 +4,72 @@ from __future__ import annotations
 
 import json
 import re
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from .project import LoopError, read_json, write_json
 
 REPOSITORY = "yuyongyan29-dev/beaverloop"
 FILE = "repository-maintenance.json"
+_MAX_RECEIPT_BYTES = 512_000
+
+
+class MaintenanceReceipt(TypedDict):
+    signal: str
+    source_revision: str
+    decisions: list[dict[str, object]]
+
+
+def _cached_decision(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    try:
+        # Rebuild the same bounded summary used for the downloaded report.
+        canonical = _decision({
+            "pr": value["pr"],
+            "head": value["head"],
+            "outcome": value["outcome"],
+            "checks": {"status": value["checks_at_decision"], "missing": value["missing_checks"]},
+            "replayed_clean_merge": value["decision"] == "merge",
+        })
+    except (KeyError, TypeError, ValueError):
+        return False
+    return value == canonical
+
+
+def _receipt(data: object) -> MaintenanceReceipt | None:
+    if not isinstance(data, dict):
+        return None
+    signal_id = data.get("signal")
+    revision = data.get("source_revision")
+    decisions = data.get("decisions")
+    if (
+        not isinstance(signal_id, str)
+        or not isinstance(revision, str)
+        or not isinstance(decisions, list)
+        or len(decisions) > 20
+        or not all(map(_cached_decision, decisions))
+    ):
+        return None
+    return {"signal": signal_id, "source_revision": revision, "decisions": decisions}
+
+
+def _cached_receipt(path: Path) -> MaintenanceReceipt | None:
+    try:
+        metadata = path.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > _MAX_RECEIPT_BYTES:
+            return None
+        return _receipt(read_json(path))
+    except (OSError, ValueError, RecursionError):
+        return None
 
 
 def prior_decisions(directory: Path) -> list[dict[str, object]]:
-    path = directory / FILE
-    if not path.is_file():
-        return []
-    return list(read_json(path)["decisions"])
+    receipt = _cached_receipt(directory / FILE)
+    return receipt["decisions"] if receipt else []
 
 
 def _action(outcome: str, evidence: str, replayed: bool) -> tuple[str, str]:
@@ -89,7 +139,7 @@ def _read_artifact(run: dict[str, Any], temp: Path) -> dict[str, Any]:
         capture_output=True,
     )
     path = temp / "review.json"
-    if path.is_symlink() or path.stat().st_size > 512_000:
+    if path.is_symlink() or path.stat().st_size > _MAX_RECEIPT_BYTES:
         raise ValueError("Unexpected maintenance receipt.")
     result: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     expected = (str(identifier), attempt, run["event"], run["head_sha"], True)
@@ -122,7 +172,8 @@ def import_latest(directory: Path, runs: list[dict[str, Any]]) -> str | None:
     run = max(eligible, key=lambda r: int(r["id"]))
     key = f"github-maintenance-{int(run['id'])}-{int(run['run_attempt'])}"
     existing = directory / FILE
-    if existing.exists() and read_json(existing)["signal"] == key:
+    receipt = _cached_receipt(existing)
+    if receipt and (receipt["signal"], receipt["source_revision"]) == (key, run["head_sha"]):
         return key
     try:
         with tempfile.TemporaryDirectory() as temp:
