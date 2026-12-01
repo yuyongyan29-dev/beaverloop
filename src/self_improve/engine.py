@@ -72,6 +72,25 @@ class Event(TypedDict):
 RoundStatus = Literal["pending", "reviewed", "rejected", "blocked"]
 
 
+class ReplaySourceChanged(TypedDict):
+    reason: Literal["source-changed"]
+    paths: list[str]
+
+
+class ReplayCheckFailed(TypedDict):
+    reason: Literal["check-failed"]
+    check: str
+    observed: str
+
+
+class ReplayCheckMissing(TypedDict):
+    reason: Literal["check-missing"]
+    checks: list[str]
+
+
+ReplayFailure = ReplaySourceChanged | ReplayCheckFailed | ReplayCheckMissing
+
+
 class Round(TypedDict):
     number: int
     check: str
@@ -85,6 +104,7 @@ class Round(TypedDict):
     area: NotRequired[str]
     verification: NotRequired[dict[str, str]]
     contract_sha256: NotRequired[str]
+    replay_failure: NotRequired[ReplayFailure]
 
 
 class PendingVerification(TypedDict):
@@ -890,6 +910,25 @@ class Engine:
             state["pause_reason"] = ""
             self.activity(state, "Reviewed regression pause released.")
 
+    def _replay_verification(
+        self, replay: Path, settings: Settings, required: set[str]
+    ) -> tuple[dict[str, str], ReplayFailure | None]:
+        verification: dict[str, str] = {}
+        for item in settings["checks"]:
+            name = item["id"]
+            if name not in required:
+                continue
+            result = self.check(replay, item, settings)
+            if not passed(result, item):
+                return verification, {
+                    "reason": "check-failed", "check": name, "observed": observed(result)
+                }
+            verification[name] = observed(result)
+        missing = sorted(required - verification.keys())
+        if missing:
+            return verification, {"reason": "check-missing", "checks": missing}
+        return verification, None
+
     def review(self, number: int, reject_reason: str | None) -> None:
         with self.controller():
             state = self.load()
@@ -927,7 +966,13 @@ class Engine:
                     if row["status"] not in {"pending", "reviewed"}:
                         continue
                     changes = row["changes"]
-                    if any(content_at(replay, item["path"]) != item["before"] for item in changes):
+                    changed_paths = sorted(
+                        item["path"]
+                        for item in changes
+                        if content_at(replay, item["path"]) != item["before"]
+                    )
+                    if changed_paths:
+                        row["replay_failure"] = {"reason": "source-changed", "paths": changed_paths}
                         row["status"] = "blocked"
                         continue
                     required = active | {row["check"]}
@@ -940,14 +985,9 @@ class Engine:
                     }
                     required.update(self.passing_checks(replay, settings, candidates - required))
                     materialize(replay, changes)
-                    verification = {}
-                    for item in settings["checks"]:
-                        if item["id"] in required:
-                            result = self.check(replay, item, settings)
-                            if not passed(result, item):
-                                break
-                            verification[item["id"]] = observed(result)
-                    if verification.keys() != required:
+                    verification, failure = self._replay_verification(replay, settings, required)
+                    if failure:
+                        row["replay_failure"] = failure
                         materialize(
                             replay,
                             [
@@ -974,7 +1014,7 @@ class Engine:
                     for path in sorted(previous.keys() | updated.keys())
                 ]
             self.activity(
-                state, f"Round {number} rejected. Independent rounds replayed and verified."
+                state, f"Round {number} rejected. See round status for replay results."
             )
             self.recover(state)
 

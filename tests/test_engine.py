@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import shutil
 import sys
@@ -7,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from self_improve.agent import Proposal, apply_edits
+from self_improve.cli import main
 from self_improve.engine import Engine, contract_digest
 from self_improve.project import LoopError, git, safe_path
 
@@ -246,6 +249,13 @@ class TrialTests(unittest.TestCase):
         )
         self.assertEqual(git(self.engine.worktree, "status", "--porcelain"), "")
         self.assert_original_untouched()
+        reopened = Engine(self.engine.directory).status()
+        failure = reopened["rounds"][1]["replay_failure"]
+        self.assertEqual(failure["reason"], "check-failed")
+        self.assertEqual(failure["check"], "existing")
+        self.assertIn("stdout: False", failure["observed"])
+        self.assert_replay_summary("2. Check failed: existing")
+
 
     def test_two_overlapping_guard_regressions_pause_across_restart(self) -> None:
         self.drain()
@@ -288,6 +298,19 @@ class TrialTests(unittest.TestCase):
         )
         self.assertEqual(git(self.engine.worktree, "status", "--porcelain"), "")
         self.assert_original_untouched()
+        reopened = Engine(self.engine.directory).status()
+        self.assertEqual(
+            reopened["rounds"][1]["replay_failure"],
+            {"reason": "source-changed", "paths": ["report.py"]},
+        )
+        self.assert_replay_summary("2. Source changed: report.py")
+
+    def assert_replay_summary(self, expected: str) -> None:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(main(["--state", str(self.engine.directory), "status", "--summary"]), 0)
+        self.assertIn("Blocked during replay: 1", output.getvalue())
+        self.assertIn(expected, output.getvalue())
 
 
 class ProjectPathTests(unittest.TestCase):

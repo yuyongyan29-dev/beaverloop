@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .agent import host_proposer
 from .delivery import check_signal_repo, export_reviewed, poll_github, publish_reviewed, queue_issue
-from .engine import BusyError, Engine
+from .engine import BusyError, Engine, Round
 from .inspection import default_state, inspect_project, inspection_text
 from .project import LoopError
 from .release import release_reviewed
@@ -240,6 +240,24 @@ def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
         print(release_reviewed(engine, args.repo, args.number, args.tag, args.head))
 
 
+def _print_blocked_replays(rounds: list[Round]) -> None:
+    blocked = [row for row in rounds if row["status"] == "blocked"]
+    if not blocked:
+        return
+    print(f"Blocked during replay: {len(blocked)}")
+    for row in blocked:
+        failure = row.get("replay_failure")
+        if failure is None:
+            detail = "No replay details were recorded."
+        elif failure["reason"] == "source-changed":
+            detail = f"Source changed: {', '.join(failure['paths'])}"
+        elif failure["reason"] == "check-failed":
+            detail = f"Check failed: {failure['check']}"
+        else:
+            detail = f"Checks unavailable: {', '.join(failure['checks'])}"
+        print(f"  {row['number']}. {detail}")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
@@ -295,6 +313,7 @@ def main(argv: list[str] | None = None) -> int:
                 for row in pending:
                     summary = " ".join(row["summary"].split())
                     print(f"  {row['number']}. {summary}")
+                _print_blocked_replays(state["rounds"])
             else:
                 print(json.dumps(status, indent=2, ensure_ascii=False))
         elif args.command == "signal":
