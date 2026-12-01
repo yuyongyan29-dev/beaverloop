@@ -80,6 +80,12 @@ If both assistants are installed, append `--host pi` on first start to choose Pi
 
 For Python complexity work, start a fresh trial with `beaverloop start --focus structure`. It looks for a complex function reached by a passing standard-library test, then checks original behavior, the function signature, nearby definitions, and the complexity of any new helpers. To try structure mode alongside an existing trial, use a separate state directory and initialize it with `init . --focus structure`.
 
+### Choose what to investigate first
+
+With a source installation, pass `--focus frontend`, `--focus backend`, `--focus database`, or `--focus architecture` when starting a fresh trial. On an existing trial, run `beaverloop configure --focus architecture` to change the priority for the next proposal in the same worktree. Custom checks can declare one of these directions with `focus`. The original edit scope and regression checks follow the trial.
+
+For frontend proposals, `frontend_references` accepts up to four paths to existing project design notes, styles, or components. BeaverLoop reads bounded excerpts from the trial snapshot. The referenced files are read-only and missing references are marked as unconfirmed.
+
 ## Use with your assistant
 
 Install BeaverLoop first. The [portable skill](skills/beaverloop/SKILL.md) installer uses Node.js 22.20.0 or later and npm. Replace `pi` with `claude-code` or `cursor` for those assistants.

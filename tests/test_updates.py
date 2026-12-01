@@ -67,6 +67,18 @@ class RevisionTests(unittest.TestCase):
         )
         return git(self.repo, "rev-parse", "HEAD").strip()
 
+    def test_custom_focus_survives_a_committed_source_handoff(self):
+        settings = self.engine.load()["settings"]
+        config = self.root / "focus.json"
+        config.write_text(json.dumps(settings))
+        engine = Engine(self.root / "focused")
+        engine.initialize(self.repo, config, "HEAD", focus="database")
+        (self.repo / "note").write_text("A new source revision")
+        self.commit("next")
+        child = refresh_trial(engine, self.root / "child")
+        self.assertEqual(child.status()["focus"], "database")
+        self.assertEqual(child.load()["settings"], settings)
+
     def previous_round(self, status="reviewed"):
         state = self.engine.load()
         state["rounds"].append(

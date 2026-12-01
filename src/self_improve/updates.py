@@ -221,7 +221,7 @@ def _refresh(engine: Engine, old: State, target: Path, sha: str) -> Engine:
         with tempfile.TemporaryDirectory() as temporary:
             config = Path(temporary) / "frozen-config.json"
             write_json(config, old["settings"])
-            child.initialize(source, config, sha)
+            child.initialize(source, config, sha, focus=old.get("focus", "repairs"))
     return Engine(target)
 
 

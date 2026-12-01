@@ -15,6 +15,7 @@ from typing import Any, Literal, NotRequired, TypedDict, cast
 from .agent import Proposal, Proposer
 from .cases import CASES, case_context
 from .discovery import discover_config, project_map
+from .frontend_context import frontend_context, validate_references
 from .lessons import lessons_for
 from .maintenance_feed import prior_decisions
 from .native_checks import check_platform, platform_contract
@@ -33,6 +34,15 @@ from .project import (
 )
 from .sandbox import ProbeResult, SandboxError, run_probe
 
+FOCUS_EVIDENCE = {
+    "frontend": "Use the actual user task and its rendered behavior. Reuse existing design choices and compare equivalent browser conditions.",
+    "backend": "Follow an actual request or job through success, failure and recovery. Check results and side effects.",
+    "database": "Use an isolated database and read back the real records. Check retry, legacy data and restoration when relevant.",
+    "architecture": "Start with an observed problem in a real flow. Keep its behavior passing and measure the affected dependencies or change surface.",
+}
+ACTIVE_FOCI = ("repairs", *FOCUS_EVIDENCE)
+TRIAL_FOCI = (*ACTIVE_FOCI, "structure")
+
 
 class Check(TypedDict):
     id: str
@@ -47,6 +57,7 @@ class Check(TypedDict):
     cases: NotRequired[list[str]]
     preview: NotRequired[list[str]]
     area: NotRequired[str]
+    focus: NotRequired[str]
 
 
 class Settings(TypedDict):
@@ -59,6 +70,7 @@ class Settings(TypedDict):
     max_calls_per_day: int
     agent_timeout: int
     check_timeout: int
+    frontend_references: NotRequired[list[str]]
 
 
 class Event(TypedDict):
@@ -222,6 +234,7 @@ def validate_settings(raw: object) -> Settings:
             ):
                 raise LoopError(f"Check {name} needs a list of related check IDs.")
             check["related"] = siblings
+        _set_check_focus(check, item)
         checks.append(check)
     identifiers = {item["id"] for item in checks}
     for contract in checks:
@@ -250,7 +263,38 @@ def validate_settings(raw: object) -> Settings:
         "max_calls_per_day": bound("max_calls_per_day", 12, 100),
         "agent_timeout": bound("agent_timeout", 120, 900),
         "check_timeout": bound("check_timeout", 30, 300),
+        "frontend_references": validate_references(raw.get("frontend_references", [])),
     }
+
+
+def _set_check_focus(check: Check, raw: dict[str, Any]) -> None:
+    if "focus" in raw:
+        focus = raw["focus"]
+        if not isinstance(focus, str) or focus not in FOCUS_EVIDENCE:
+            raise LoopError(f"Check {check['id']} needs one of: {', '.join(FOCUS_EVIDENCE)}.")
+        check["focus"] = focus
+
+
+def _check_focus(check: Check) -> str | None:
+    declared = check.get("focus")
+    if declared is not None:
+        return declared
+    return "frontend" if check["id"].startswith("auto-html-") else None
+
+
+def _investigation_context(state: State, check: Check, baseline: Path) -> dict[str, object]:
+    priority = state.get("focus", "repairs")
+    focus = _check_focus(check) or priority
+    context: dict[str, object] = {
+        "focus": priority,
+        "check_focus": focus,
+        "focus_evidence": FOCUS_EVIDENCE.get(focus, ""),
+    }
+    if focus == "frontend":
+        context["frontend_design"] = frontend_context(
+            baseline, state["settings"].get("frontend_references", [])
+        )
+    return context
 
 
 class Engine:
@@ -269,7 +313,7 @@ class Engine:
         focus: str = "repairs",
         host: str | None = None,
     ) -> None:
-        if focus not in {"repairs", "structure"} or (config and focus == "structure"):
+        if focus not in TRIAL_FOCI or (config and focus == "structure"):
             raise LoopError(
                 "Use structure focus with automatic checks, or a custom checks configuration."
             )
@@ -608,7 +652,8 @@ class Engine:
         ]
         names = set(state["tracked"]) | set(effective_changes(state["rounds"]))
         with snapshot(self.worktree, names) as baseline:
-            for check in candidates:
+            focus = state.get("focus", "repairs")
+            for check in sorted(candidates, key=lambda item: _check_focus(item) != focus):
                 try:
                     before = self.check(baseline, check, settings)
                 except SandboxError as error:
@@ -729,6 +774,7 @@ class Engine:
             proposal = propose(
                 {
                     "goal": settings["goal"],
+                    **_investigation_context(state, check, baseline),
                     "signal": event,
                     "failed_check": check,
                     "experience_cases": case_context(check.get("cases", [])),
@@ -879,6 +925,18 @@ class Engine:
                 state["settings"]["max_pending"] = pending
             self.activity(state, "Trial goal and limits updated.")
 
+    def set_focus(self, focus: str) -> None:
+        if focus not in ACTIVE_FOCI:
+            raise LoopError("Choose a supported investigation direction.")
+        with self.controller():
+            state = self.load()
+            if state.get("successor"):
+                raise LoopError("Change focus in the active trial.")
+            if state.get("focus") == "structure":
+                raise LoopError("Structural trials use a fixed verifier. Start a separate trial to change direction.")
+            state["focus"] = focus
+            self.activity(state, f"Next proposal will prioritize {focus}.")
+
     def resume(self) -> None:
         with self.controller():
             state = self.load()
@@ -981,6 +1039,8 @@ class Engine:
 
 def contract_digest(settings: Settings) -> str:
     contract = {"checks": settings["checks"], "allow": settings["allow"]}
+    if references := settings.get("frontend_references"):
+        contract["frontend_references"] = references
     return hashlib.sha256(json.dumps(contract, sort_keys=True).encode()).hexdigest()
 
 
@@ -1017,6 +1077,7 @@ def editable(name: str, settings: Settings, check: Check) -> bool:
     return (
         config_allows(name, settings["allow"])
         and not check_source(name, settings)
+        and name.casefold() not in {path.casefold() for path in settings.get("frontend_references", [])}
         and (scope is None or config_allows(name, scope))
     )
 

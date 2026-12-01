@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .agent import host_proposer
 from .delivery import check_signal_repo, export_reviewed, poll_github, publish_reviewed, queue_issue
-from .engine import BusyError, Engine
+from .engine import ACTIVE_FOCI, TRIAL_FOCI, BusyError, Engine
 from .inspection import default_state, inspect_project, inspection_text
 from .project import LoopError
 from .release import release_reviewed
@@ -46,7 +46,7 @@ def parser() -> argparse.ArgumentParser:
     initialize.add_argument(
         "--host", choices=["codex", "pi"], help="Choose the installed proposal host."
     )
-    initialize.add_argument("--focus", choices=["repairs", "structure"], default="repairs")
+    initialize.add_argument("--focus", choices=TRIAL_FOCI, default="repairs")
     for command, help_text in {
         "start": "Start a detached controller.",
         "stop": "Stop after the current attempt.",
@@ -62,7 +62,7 @@ def parser() -> argparse.ArgumentParser:
             )
             command_parser.add_argument(
                 "--focus",
-                choices=["repairs", "structure"],
+                choices=TRIAL_FOCI,
                 help="Choose a focus for a new project trial.",
             )
         if command == "status":
@@ -83,10 +83,11 @@ def parser() -> argparse.ArgumentParser:
     send.add_argument("id")
     send.add_argument("kind")
     send.add_argument("message")
-    configure = commands.add_parser("configure", help="Adjust the current goal and usage limits.")
+    configure = commands.add_parser("configure", help="Adjust the current goal, investigation focus or usage limits.")
     configure.add_argument("--goal")
     configure.add_argument("--daily-calls", type=int)
     configure.add_argument("--max-pending", type=int)
+    configure.add_argument("--focus", choices=ACTIVE_FOCI)
     refresh = commands.add_parser(
         "refresh", help="Create a successor trial at another committed revision."
     )
@@ -240,6 +241,16 @@ def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
         print(release_reviewed(engine, args.repo, args.number, args.tag, args.head))
 
 
+def _configure_trial(engine: Engine, args: argparse.Namespace) -> None:
+    if args.focus is None:
+        engine.configure(args.goal, args.daily_calls, args.max_pending)
+    else:
+        if any(value is not None for value in (args.goal, args.daily_calls, args.max_pending)):
+            raise LoopError("Set --focus separately from goal and limit changes.")
+        engine.set_focus(args.focus)
+    print(engine.load()["activity"])
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
@@ -270,8 +281,7 @@ def main(argv: list[str] | None = None) -> int:
             engine = active_trial(engine)
         stop = engine.directory / "stop.requested"
         if args.command == "configure":
-            engine.configure(args.goal, args.daily_calls, args.max_pending)
-            print(engine.load()["activity"])
+            _configure_trial(engine, args)
         elif args.command in {"refresh", "init", "export", "issue", "publish-pr", "release"}:
             _handle_project_command(engine, args)
         elif args.command == "preview":

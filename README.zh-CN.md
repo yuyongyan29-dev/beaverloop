@@ -80,6 +80,12 @@ uv tool run --offline beaverloop status --summary
 
 如果重点是拆解难维护的 Python 函数，可在**第一次启动**时运行 `beaverloop start --focus structure`。工具从已提交源码寻找分支较多的函数，先用现有标准库单测核对具体执行到的源码行，再选择一项改进。验收会复核原测试、函数签名、周边定义和新增辅助函数的分支数。缺少可验证的用例时会给出原因。分支决策数统计条件、循环、短路表达式和异常分支，8 个决策起列入候选；只记录实际跑到目标函数的测试。已有试跑时可用 `beaverloop --state ~/trial-structure init . --focus structure` 新建独立试验，再用相同的状态目录启动。
 
+### 选择先调查的方向
+
+从源码安装后，开启新试跑时可用 `--focus frontend`、`--focus backend`、`--focus database` 或 `--focus architecture`。已有试跑可以运行 `beaverloop configure --focus architecture`，在同一个工作树调整下一份提案的优先方向。自定义检查可用 `focus` 声明适用方向。原来的修改范围和回归检查随试跑接续。
+
+前端提案可用 `frontend_references` 引用最多四个已有的项目设计文档、样式或组件路径。BeaverLoop 从试跑快照读取有限的摘录。引用文件只读，缺少的参考会标为待确认。
+
 ## 在编程助手里使用
 
 先按[持续试跑的安装方式](#让项目持续改进)安装 BeaverLoop。[通用技能](skills/beaverloop/SKILL.md)的安装工具需要 Node.js 22.20.0 或更新版本和 npm。以下命令以 Pi 为例，使用 Claude Code 或 Cursor 时，把 `--agent pi` 改为 `--agent claude-code` 或 `--agent cursor`。
