@@ -42,6 +42,7 @@ These results come from pinned baselines and independently checked candidates. T
 | BeaverLoop's own controller | Later events could omit an earlier regression check, and a routine inspection could go ahead of a runtime error. | The saved run passed both the history and urgent-signal checks. | [Frozen checks](examples/self_host/config.py) · [Recorded results](benchmarks/reference-results.json) |
 | Mistune command line | An explicit empty message could fall back to piped text. Tab expansion on ordinary Markdown exceeded the test's limit. | Explicit empty input stayed empty, and the tab-expansion candidate passed the same-input timing check. Both checks passed at the end. | [Frozen checks](examples/mistune/config.py) · [Replay guide](benchmarks/README.md) |
 | humanize fractional formatting | 7 of 25 upstream fraction cases failed on the original source. | The complete loop passed all 25 after the two fixes in each of 3 replays. | [Three runs and offline verification](examples/humanize/README.md) |
+| Zod JSON Schema export | 4 of 170 upstream export tests failed. | Round 1 passed 169 tests. Round 2 fixed the last string-format case and passed all 170, including the earlier tuple checks. | [Two-round replay](examples/zod_json_schema/README.md) |
 
 ### Benchmark replays
 

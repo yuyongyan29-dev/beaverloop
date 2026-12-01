@@ -1,0 +1,24 @@
+--- a/packages/zod/src/v4/core/json-schema-processors.ts
++++ b/packages/zod/src/v4/core/json-schema-processors.ts
+@@ -69,4 +69,7 @@
+ };
+
++const isSubstringFormat = (format: string): boolean =>
++  format === "includes" || format === "starts_with" || format === "ends_with";
++
+ type Contributor = (agg: CheckAggregate, def: any) => void;
+ const minContributor: Contributor = (agg, def) => narrowMin(agg, "minimum", def.minimum);
+@@ -94,5 +97,5 @@
+   size_equals: (agg, def) => narrowBoth(agg, def.size),
+   string_format: (agg, def) => {
+-    setFormat(agg, def.format);
++    if (!isSubstringFormat(def.format)) setFormat(agg, def.format);
+     if (def.pattern) addPattern(agg, def.pattern);
+     if (def.format === "base64" || def.format === "base64url") agg.contentEncoding = def.format;
+@@ -118,5 +121,5 @@
+   if (bag.exclusiveMaximum !== undefined) narrowMax(agg, "exclusiveMaximum", bag.exclusiveMaximum);
+   if (bag.multipleOf !== undefined) addDivisor(agg, bag.multipleOf);
+-  if (bag.format !== undefined) {
++  if (bag.format !== undefined && !isSubstringFormat(bag.format)) {
+     agg.format ??= bag.format;
+     if (bag.format.includes("int")) agg.isInt = true;

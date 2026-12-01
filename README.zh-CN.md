@@ -42,6 +42,7 @@ python3 examples/report/replay.py
 | BeaverLoop 自身 | 后续事件可能漏查已通过的回归，例行巡检可能排在运行错误之前。 | 已保存的试跑同时通过历史回归和紧急信号排序检查。 | [冻结检查](examples/self_host/config.py) · [逐组结果](benchmarks/reference-results.json) |
 | Mistune 命令行 | 显式传入空内容时可能改用管道文本。普通 Markdown 的制表符处理超过测试上限。 | 显式空输入保持为空，制表符处理通过了相同输入的耗时检查，最后两项检查同时通过。 | [冻结检查](examples/mistune/config.py) · [复跑说明](benchmarks/README.md) |
 | humanize 分数格式 | 原版在 25 项上游分数用例中失败 7 项。 | 三次重放中，完整循环各做完两项修复，最终 25 项全通过。 | [三次记录与离线复核](examples/humanize/README.md) |
+| Zod JSON Schema 导出 | 170 项上游导出测试中有 4 项失败。 | 第一轮通过 169 项。第二轮修复剩余的字符串格式问题，170 项全部通过，包括第一轮的空元组检查。 | [两轮重放](examples/zod_json_schema/README.md) |
 
 ### 对照回放
 

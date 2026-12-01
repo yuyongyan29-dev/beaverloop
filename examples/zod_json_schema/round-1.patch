@@ -1,0 +1,30 @@
+--- a/packages/zod/src/v4/core/json-schema-processors.ts
++++ b/packages/zod/src/v4/core/json-schema-processors.ts
+@@ -522,5 +522,7 @@
+   const prefixPath = ctx.target === "draft-2020-12" ? "prefixItems" : "items";
+   const restPath =
+-    ctx.target === "draft-2020-12" ? "items" : ctx.target === "openapi-3.0" ? "items" : "additionalItems";
++    def.items.length === 0 || ctx.target === "draft-2020-12" || ctx.target === "openapi-3.0"
++      ? "items"
++      : "additionalItems";
+
+   const prefixItems = def.items.map((x, i) =>
+@@ -533,5 +535,5 @@
+     ? processSchema(def.rest, ctx as any, {
+         ...params,
+-        path: [...params.path, restPath, ...(ctx.target === "openapi-3.0" ? [def.items.length] : [])],
++        path: [...params.path, restPath, ...(ctx.target === "openapi-3.0" && def.items.length > 0 ? [def.items.length] : [])],
+       })
+     : null;
+@@ -547,5 +549,10 @@
+   const isClosed = !def.rest;
+
+-  if (ctx.target === "draft-2020-12") {
++  if (prefixItems.length === 0) {
++    if (rest) json.items = rest;
++    else if (ctx.target === "draft-2020-12") json.items = false;
++    else if (ctx.target === "openapi-3.0") json.items = {};
++    if (isClosed) json.maxItems = maxItems;
++  } else if (ctx.target === "draft-2020-12") {
+     json.prefixItems = prefixItems;
+     if (isClosed) {
