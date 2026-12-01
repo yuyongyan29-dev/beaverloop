@@ -124,6 +124,7 @@ class State(TypedDict):
     focus: NotRequired[str]
     structure_note: NotRequired[str]
     follow_head: NotRequired[bool]
+    controller_installation: NotRequired[str | None]
     verifying: NotRequired[PendingVerification]
 
 
@@ -268,6 +269,7 @@ class Engine:
         *,
         focus: str = "repairs",
         host: str | None = None,
+        controller_installation: str | None = None,
     ) -> None:
         if focus not in {"repairs", "structure"} or (config and focus == "structure"):
             raise LoopError(
@@ -342,6 +344,7 @@ class Engine:
             "inspection_only": inspection_only,
             "auto_discovery": config is None,
             "follow_head": revision == "HEAD",
+            "controller_installation": controller_installation,
             "contract_sha256": contract_digest(settings),
             "rounds": [],
             "pending_write": [],

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import runpy
@@ -105,6 +106,9 @@ class HookTests(unittest.TestCase):
         )
 
     def test_supported_commands_are_rebuilt_with_literal_arguments_and_scoped_paths(self):
+        legacy = self.engine.load()
+        legacy.pop("controller_installation", None)
+        self.engine.save(legacy)
         self.start()
         prefix = ["beaverloop", "--state", str(self.engine.directory)]
 
@@ -134,12 +138,83 @@ class HookTests(unittest.TestCase):
         self.assertIn(self.engine.load()["base"], diff)
         self.assertIn("--no-ext-diff", diff)
 
+    def test_missing_launcher_leaves_pending_work_for_the_original_checkout(self):
+        prefix = ["beaverloop", "--state", str(self.engine.directory)]
+        before = self.engine.load()
+        with patch("shutil.which", return_value=None):
+            context = self.start()
+            self.assertEqual(self.event("Stop", stop_hook_active=False), {})
+            summary = json.loads(context.splitlines()[-1])
+            self.assertFalse(summary["controller_available"])
+            self.assertIn("原项目", context)
+            self.assertIn(shlex.join(prefix[1:]), context)
+            self.assertEqual(summary["queued_signals"], 1)
+            result = self.event(
+                "PreToolUse",
+                tool_name="Bash",
+                tool_input={"command": shlex.join(prefix + ["run"])},
+            )["hookSpecificOutput"]
+            self.assertEqual(result["permissionDecision"], "deny")
+            self.assertIn("原项目", result["permissionDecisionReason"])
+        self.assertEqual(self.engine.load(), before)
+        with patch("shutil.which", return_value="/opt/beaverloop/bin/beaverloop"):
+            self.assertEqual(self.event("Stop", stop_hook_active=False)["decision"], "block")
+            self.assertTrue(json.loads(self.start().splitlines()[-1])["controller_available"])
+
+    def test_resuming_uses_the_recorded_installation_from_available_commands(self):
+        old = self.root / "older" / "beaverloop"
+        selected = self.root / "selected" / "beaverloop"
+        for executable in (old, selected):
+            executable.parent.mkdir()
+            executable.write_text("#!/bin/sh\nexit 0\n")
+            executable.chmod(0o755)
+        state = self.engine.load()
+        state["controller_installation"] = hashlib.sha256(os.fsencode(selected)).hexdigest()
+        self.engine.save(state)
+        command = shlex.join(["beaverloop", "--state", str(self.engine.directory), "run"])
+        alias = self.root / "linked" / "beaverloop"
+        alias.parent.mkdir()
+        alias.symlink_to(selected)
+
+        with patch.dict(os.environ, PATH=os.pathsep.join(map(str, (old.parent, alias.parent)))):
+            summary = json.loads(self.start().splitlines()[-1])
+            self.assertTrue(summary["controller_available"])
+            result = self.event(
+                "PreToolUse", tool_name="Bash", tool_input={"command": command}
+            )["hookSpecificOutput"]
+            actual = shlex.split(result["updatedInput"]["command"])
+            self.assertEqual(actual, [str(selected), "--state", str(self.engine.directory), "run"])
+
+        with patch.dict(os.environ, PATH=str(old.parent)):
+            self.assertFalse(json.loads(self.start().splitlines()[-1])["controller_available"])
+            self.assertEqual(self.event("Stop", stop_hook_active=False), {})
+            result = self.event(
+                "PreToolUse", tool_name="Bash", tool_input={"command": command}
+            )["hookSpecificOutput"]
+            self.assertEqual(result["permissionDecision"], "deny")
+        self.assertEqual(self.engine.load(), state)
+
+    def test_unreadable_state_cannot_authorize_a_controller_command(self):
+        self.start()
+        command = shlex.join(["beaverloop", "--state", str(self.engine.directory), "run"])
+        for contents in ("{", "[]", "{}", '{"version": 2}'):
+            with self.subTest(contents=contents):
+                self.engine.state_path.write_text(contents)
+                result = self.event(
+                    "PreToolUse", tool_name="Bash", tool_input={"command": command}
+                )["hookSpecificOutput"]
+                self.assertEqual(result["permissionDecision"], "deny")
+                self.assertEqual(self.event("Stop", stop_hook_active=False), {})
+
     def test_stop_continues_only_once_and_only_when_runnable(self):
         self.start()
 
         def stop(active=False):
             return self.event("Stop", stop_hook_active=active)
 
+        runner = patch("shutil.which", return_value="/opt/beaverloop/bin/beaverloop")
+        runner.start()
+        self.addCleanup(runner.stop)
         self.assertEqual(stop()["decision"], "block")
         self.assertEqual(stop(True), {})
         for role in ("watcher", "controller"):

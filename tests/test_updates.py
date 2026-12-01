@@ -92,6 +92,9 @@ class RevisionTests(unittest.TestCase):
     def test_observation_transfers_to_committed_snapshot_once_with_existing_limits(self):
         self.assertIsNone(observe_revision(self.engine))
         self.previous_round()
+        original = self.engine.load()
+        original["controller_installation"] = "a" * 64
+        self.engine.save(original)
         self.engine.signal("entered", "feedback", "Actual feedback")
         (self.repo / "value").write_text("fixed")
         new_base = self.commit("original project adopted result")
@@ -106,6 +109,7 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(child["inherited_guards"], ["value"])
         self.assertEqual(next_trial.guards(child), {"value"})
         self.assertEqual(child["feedback"], ["Keep the original output format."])
+        self.assertEqual(child["controller_installation"], original["controller_installation"])
         self.assertEqual(child["calls_today"], 5)
         self.assertEqual(child["failures"], {"historical-failure": 2})
         self.assertEqual((next_trial.worktree / "value").read_text(), "fixed")

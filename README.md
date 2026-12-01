@@ -101,6 +101,8 @@ codex plugin marketplace add yuyongyan29-dev/beaverloop
 codex plugin add beaverloop@beaverloop
 ```
 
+With a BeaverLoop installation that supports trial handoff, new trials remember the installation that started them. For an older trial, stop it and restart it with the updated installation from the original project to record that installation. The Codex plugin looks for the same installation among the commands available in the session. If it cannot find a match, it shows the trial state directory and leaves queued signals for the next run. Return to the original project and start BeaverLoop with that installation and the same state directory to continue.
+
 ## Use your own checks
 
 Automatic discovery recognizes offline Python standard-library tests, standalone Node built-in tests, and some static HTML forms and fragment links. It checks whether a fragment target or its enclosing elements are hidden in supported cases. Checks that require computed browser styles are skipped. Older trials keep their frozen checks.

@@ -57,6 +57,7 @@ def _event(child: Engine, event: Event) -> None:
 def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     new["predecessor"] = str(engine.directory)
     new["follow_head"] = old.get("follow_head", True)
+    new["controller_installation"] = old.get("controller_installation")
     new["feedback"] = list(old["feedback"])
     new_settings, old_settings = new["settings"], old["settings"]
     if not old.get("inspection_only"):

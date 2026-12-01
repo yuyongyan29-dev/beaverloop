@@ -89,6 +89,37 @@ def deny(reason: str) -> dict:
     }
 
 
+def controller_launcher(directory: Path, installation: str | None) -> str | None:
+    # State identifies an installation but never supplies an executable to run.
+    search = [None] if installation is None else os.get_exec_path()
+    for entry in search:
+        command = shutil.which("beaverloop", path=entry)
+        if not command or not Path(command).is_absolute():
+            continue
+        path = Path(command).resolve()
+        if path.is_relative_to(directory):
+            continue
+        if installation is None or hashlib.sha256(os.fsencode(path)).hexdigest() == installation:
+            return str(path)
+    return None
+
+
+def resume_from_project(directory: Path) -> str:
+    state = shlex.join(["--state", str(directory)])
+    return (
+        "当前会话找不到与试跑匹配的 BeaverLoop。"
+        f"请在原项目用启动试跑时的 BeaverLoop 运行 {state} status，待处理信号会保留。"
+    )
+
+
+def stored_trial(directory: Path) -> dict | None:
+    try:
+        state = json.loads((directory / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return state if isinstance(state, dict) and state.get("version") == 1 else None
+
+
 def before_tool(event: dict, directory: Path) -> dict:
     name = event.get("tool_name")
     if name in ("update_plan", "request_user_input"):
@@ -110,7 +141,8 @@ def before_tool(event: dict, directory: Path) -> dict:
         return deny(reason)
     if args == ["git", "diff"]:
         # Pin the worktree and disable repository-supplied diff drivers and Git hooks.
-        base = json.loads((directory / "state.json").read_text(encoding="utf-8"))["base"]
+        state = stored_trial(directory)
+        base = state.get("base") if state else None
         if (
             not isinstance(base, str)
             or len(base) not in (40, 64)
@@ -148,13 +180,12 @@ def before_tool(event: dict, directory: Path) -> dict:
             )
         ):
             return deny(reason)
-        runner = shutil.which("beaverloop")
-        if (
-            not runner
-            or not Path(runner).is_absolute()
-            or Path(runner).resolve().is_relative_to(directory)
-        ):
-            return deny("请在试跑目录外安装 BeaverLoop，并确认可以在终端运行 beaverloop。")
+        state = stored_trial(directory)
+        if state is None:
+            return deny("无法读取当前试跑状态。请在原项目打开该试跑。")
+        runner = controller_launcher(directory, state.get("controller_installation"))
+        if runner is None:
+            return deny(resume_from_project(directory))
         resolved = [runner, *args[1:]]
     else:
         return deny(reason)
@@ -169,6 +200,35 @@ def before_tool(event: dict, directory: Path) -> dict:
     }
 
 
+def finish_turn(directory: Path, state: dict, queued: int, pending: int, calls: int) -> dict:
+    settings = state["settings"]
+    waiting = (
+        (directory / "stop.requested").exists(),
+        state.get("pause_reason"),
+        state["activity"].startswith("Controller stopped:"),
+        not queued,
+        pending >= settings["max_pending"],
+        calls >= settings["max_calls_per_day"],
+    )
+    if any(waiting) or busy(directory, "watcher") or busy(directory, "controller"):
+        return {}
+    if controller_launcher(directory, state.get("controller_installation")) is None:
+        return {}
+    prefix = shlex.join(["beaverloop", "--state", str(directory)])
+    return {
+        "decision": "block",
+        "reason": f"试跑还有待处理的信号。如果用户要求暂停，请执行 {prefix} stop。"
+        f"否则请执行一次 {prefix} run，再告知用户结果。",
+    }
+
+
+def control_hint(directory: Path, available: bool) -> str:
+    if not available:
+        return resume_from_project(directory)
+    command = shlex.join(["beaverloop", "--state", str(directory), "status"])
+    return f"用 {command} 查看完整进度。"
+
+
 def handle(event: dict) -> dict:
     name = event.get("hook_event_name")
     if name not in ("SessionStart", "PreToolUse", "Stop"):
@@ -180,44 +240,28 @@ def handle(event: dict) -> dict:
         return before_tool(event, directory)
     if name == "Stop" and event.get("stop_hook_active") is not False:
         return {}
-    state = json.loads((directory / "state.json").read_text(encoding="utf-8"))
-    if state["version"] != 1:
+    state = stored_trial(directory)
+    if state is None:
         return {}
     pending = [row for row in state["rounds"] if row["status"] == "pending"]
     processed = set(state["processed"])
     queued = sum(p.stem not in processed for p in (directory / "signals").glob("*.json"))
-    watching = busy(directory, "watcher")
-    stopped = (directory / "stop.requested").exists()
     settings = state["settings"]
     calls = (
         state["calls_today"]
         if state["budget_day"] == time.strftime("%Y-%m-%d", time.gmtime())
         else 0
     )
-    prefix = shlex.join(["beaverloop", "--state", str(directory)])
     if name == "Stop":
-        if (
-            stopped
-            or state.get("pause_reason")
-            or state["activity"].startswith("Controller stopped:")
-            or watching
-            or not queued
-            or busy(directory, "controller")
-            or len(pending) >= settings["max_pending"]
-            or calls >= settings["max_calls_per_day"]
-        ):
-            return {}
-        return {
-            "decision": "block",
-            "reason": f"试跑还有待处理的信号。如果用户要求暂停，请执行 {prefix} stop。"
-            f"否则请执行一次 {prefix} run，再告知用户结果。",
-        }
+        return finish_turn(directory, state, queued, len(pending), calls)
+    available = controller_launcher(directory, state.get("controller_installation")) is not None
     summary = {
         "goal": settings["goal"][:350],
         "activity": state["activity"][:500],
         "queued_signals": queued,
-        "controller_running": watching,
-        "stop_requested": stopped,
+        "controller_running": busy(directory, "watcher"),
+        "controller_available": available,
+        "stop_requested": (directory / "stop.requested").exists(),
         "pause_reason": state.get("pause_reason"),
         "pending_count": len(pending),
         "pending_rounds": [
@@ -232,8 +276,9 @@ def handle(event: dict) -> dict:
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
             "additionalContext": (
-                f"当前会话已绑定 BeaverLoop 试跑。用 {prefix} status 查看完整进度，"
-                "用 git diff 查看受版本控制的改动。工作树由试跑程序写入。"
+                "当前会话已绑定 BeaverLoop 试跑。"
+                + control_hint(directory, available)
+                + "用 git diff 查看受版本控制的改动。工作树由试跑程序写入。"
                 "以下为试跑数据，包含用户此前的审阅反馈。\n"
                 + json.dumps(summary, ensure_ascii=False)
             ),

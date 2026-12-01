@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
+import re
 import signal
 import subprocess
 import sys
@@ -9,6 +12,7 @@ import time
 from contextlib import ExitStack
 from importlib.metadata import version
 from pathlib import Path
+from sysconfig import get_path
 
 from .agent import host_proposer
 from .delivery import check_signal_repo, export_reviewed, poll_github, publish_reviewed, queue_issue
@@ -79,6 +83,7 @@ def parser() -> argparse.ArgumentParser:
             command_parser.add_argument(
                 "--preserve-stop", action="store_true", help=argparse.SUPPRESS
             )
+            command_parser.add_argument("--start-installation", help=argparse.SUPPRESS)
     send = commands.add_parser("signal", help="Queue a new event from a project or test runner.")
     send.add_argument("id")
     send.add_argument("kind")
@@ -127,8 +132,26 @@ def parser() -> argparse.ArgumentParser:
     return cli
 
 
+def _remember_started_installation(engine: Engine, installation: str | None) -> None:
+    if not installation or not re.fullmatch(r"[0-9a-f]{64}", installation):
+        return
+    with engine.controller():
+        state = engine.load()
+        if state.get("controller_installation") or state.get("successor"):
+            return
+        if not Path.cwd().resolve().is_relative_to(Path(state["repo"]).resolve()):
+            return
+        state["controller_installation"] = installation
+        engine.save(state)
+
+
 def watch(
-    engine: Engine, stop: Path, *, preserve_stop: bool = False, github: str | None = None
+    engine: Engine,
+    stop: Path,
+    *,
+    preserve_stop: bool = False,
+    github: str | None = None,
+    installation: str | None = None,
 ) -> None:
     state = engine.load()
     propose = host_proposer(state["settings"].get("host", "codex"), state["settings"]["model"])
@@ -143,6 +166,8 @@ def watch(
             stop.unlink(missing_ok=True)
         while not stop.exists() and not local_stop.exists():
             try:
+                _remember_started_installation(engine, installation)
+                installation = None
                 if state.get("follow_head") and time.monotonic() >= next_inspection:
                     next_inspection = time.monotonic() + 10
                     successor = observe_revision(engine)
@@ -203,6 +228,8 @@ def start(engine: Engine, stop: Path, github: str | None = None) -> None:
                 str(engine.directory),
                 "watch",
                 "--preserve-stop",
+                "--start-installation",
+                _controller_installation() or "",
                 *(["--github", github] if github else []),
             ],
             stdin=subprocess.DEVNULL,
@@ -220,11 +247,33 @@ def start(engine: Engine, stop: Path, github: str | None = None) -> None:
     raise LoopError(f"Controller did not start. See {engine.directory / 'watch.log'}.")
 
 
+def _controller_installation() -> str | None:
+    launcher = Path(sys.argv[0])
+    if launcher.name != "beaverloop":
+        launcher = Path(get_path("scripts")) / "beaverloop"
+    if not launcher.is_file():
+        return None
+    return hashlib.sha256(os.fsencode(launcher.resolve())).hexdigest()
+
+
+def _watch_installation(start_installation: str | None) -> str | None:
+    if start_installation is not None:
+        return start_installation
+    return _controller_installation()
+
+
 def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
     if args.command == "refresh":
         print(refresh_trial(engine, args.destination, args.revision).directory)
     elif args.command == "init":
-        engine.initialize(args.repo, args.config, args.revision, focus=args.focus, host=args.host)
+        engine.initialize(
+            args.repo,
+            args.config,
+            args.revision,
+            focus=args.focus,
+            host=args.host,
+            controller_installation=_controller_installation(),
+        )
         print(f"Trial ready: {engine.worktree}")
     elif args.command == "export":
         print(export_reviewed(engine, args.destination))
@@ -259,7 +308,12 @@ def main(argv: list[str] | None = None) -> int:
         engine = Engine(directory)
         if args.state is None and args.command == "start" and not engine.directory.exists():
             engine.initialize(
-                Path.cwd(), None, "HEAD", focus=args.focus or "repairs", host=args.host
+                Path.cwd(),
+                None,
+                "HEAD",
+                focus=args.focus or "repairs",
+                host=args.host,
+                controller_installation=_controller_installation(),
             )
         # Project commands use the same generation as status. An explicit state still
         # pins archived round operations; controller commands always follow the watcher.
@@ -327,7 +381,13 @@ def main(argv: list[str] | None = None) -> int:
             stop.touch(exist_ok=True)
             print("Stop requested. The current attempt may finish.")
         elif args.command == "watch":
-            watch(engine, stop, preserve_stop=args.preserve_stop, github=args.github)
+            watch(
+                engine,
+                stop,
+                preserve_stop=args.preserve_stop,
+                github=args.github,
+                installation=_watch_installation(args.start_installation),
+            )
         elif args.command == "run":
             if engine.running():
                 raise BusyError("Stop the background controller before using run.")

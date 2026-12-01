@@ -111,6 +111,8 @@ codex plugin marketplace add yuyongyan29-dev/beaverloop
 codex plugin add beaverloop@beaverloop
 ```
 
+支持接续功能的 BeaverLoop 会记录创建试跑时使用的安装。已有试跑可先停止，再回到原项目用更新后的安装重启来补记。Codex 插件会从当前会话可用的命令中寻找同一安装。找不到时会显示试跑的状态目录，并把待处理信号留到下次运行。回到原项目，用记录的安装和同一状态目录启动 BeaverLoop，即可继续。
+
 ## 指定自己的验收方式
 
 自动发现支持离线 Python 标准库单测、独立 Node 内置测试，以及带表单和页内链接的静态 HTML 项目。页内链接的检查会核对目标及其外层是否隐藏。需要浏览器计算样式才能确定的情形会跳过，已冻结的旧试跑继续使用原检查。其他项目可提供自己的验收配置。

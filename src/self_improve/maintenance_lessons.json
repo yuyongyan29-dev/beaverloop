@@ -65,6 +65,15 @@
       "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46409119810", "https://github.com/yuyongyan29-dev/beaverloop/pull/3"]
     },
     {
+      "id": "hold-unavailable-hook-controller",
+      "decision": "hold",
+      "kinds": ["plugin", "handoff", "onboarding"],
+      "paths": ["hooks/trial.py", "tests/test_hooks.py"],
+      "when": "助手会话的命令搜索顺序和启动试跑的环境不同，原安装可能缺失或排在别的安装之后。",
+      "evidence": ["用 test_missing_launcher_leaves_pending_work_for_the_original_checkout 验证队列保留及恢复，再用 test_resuming_uses_the_recorded_installation_from_available_commands 验证只选原安装。", "升级旧试跑时，用 test_legacy_watch_records_the_explicit_installation_after_a_busy_start 验证原项目补记、并发重试和原状态保留。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/3"]
+    },
+    {
       "id": "hold-stale-generation",
       "decision": "hold",
       "kinds": ["revision", "worktree", "handoff", "replay"],
