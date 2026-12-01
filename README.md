@@ -2,6 +2,8 @@
 
 <img src="assets/beaverloop.png" alt="BeaverLoop 的河狸吉祥物" width="144">
 
+中文 · [English quick start](#quick-start-in-english)
+
 BeaverLoop 帮你从现有项目中找出值得改的问题。打开项目目录，可以先看它识别了哪些入口、测试和复杂函数。开启持续改进后，Codex 或 Pi 在独立工作树提出修改，每轮都要重跑冻结的检查。你可以离开对话，回来逐轮查看、采纳或退回。
 
 ## 第一次使用
@@ -142,3 +144,51 @@ python -m unittest discover -s tests -v
 使用时遇到问题，可以在 GitHub 填写[问题反馈表](https://github.com/yuyongyan29-dev/beaverloop/issues/new?template=usage-problem.yml)。提交改进时，PR 页面会提示填写改动前后的验证结果。
 
 设计详见 [PRD](PRD.md)，采用 [MIT 许可证](LICENSE)。
+
+## Quick start in English
+
+BeaverLoop finds improvable behavior in Git projects, proposes changes in a separate worktree, and rechecks earlier fixes on later rounds. You review each verified round before sharing it.
+
+### Inspect your own project
+
+With Git, Python 3.11 or later, and uv available, open your project directory and run this command on macOS, Linux, or Windows. It runs the published version in an isolated environment, even if another version is already installed. [How uv runs tools](https://docs.astral.sh/uv/guides/tools/#running-tools)
+
+```sh
+uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.2/beaverloop-0.3.2-py3-none-any.whl beaverloop inspect .
+```
+
+Inspection reads the selected Git commit and reports recognizable entry points, test files, candidate checks, and Python architecture findings. Found tests and candidate checks have yet to run. Inspection uses no model account. Add `--json` for output that another tool or assistant can read.
+
+### See two rounds without a model account
+
+Clone this repository and run the report replay from its root. Use `py -3` in place of `python3` if that is your Python launcher.
+
+```sh
+git clone https://github.com/yuyongyan29-dev/beaverloop.git
+cd beaverloop
+python3 examples/report/replay.py
+```
+
+The replay runs the report command before and after each saved change. The first round fixes the CSV columns. The second stops a retry from writing over the first report and reruns the original export check.
+
+### Start a trial on macOS
+
+Sign in to Codex CLI or Pi, then install BeaverLoop for continued use. Run the commands in the Git project you want to improve.
+
+```sh
+uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.2/beaverloop-0.3.2-py3-none-any.whl
+beaverloop start
+beaverloop status --summary
+```
+
+Use `beaverloop start --host pi` to select Pi on the first run. BeaverLoop creates a separate worktree and keeps proposals there for local review. `beaverloop stop` stops the background controller after its current attempt. Run `beaverloop start` again to resume.
+
+If your shell cannot find `beaverloop` after installation, run `uv tool update-shell` and open a new terminal. [Installing tools with uv](https://docs.astral.sh/uv/guides/tools/#installing-tools)
+
+A check can use a real entry point from your own project. Start with the [report configuration](examples/report/config.json), choose the writable paths, and specify a command and its expected output. Use [the custom check commands](#指定自己的验收方式) to initialize a separately named trial.
+
+### Use it with a coding assistant
+
+Any assistant that can run local shell commands can use `beaverloop inspect . --json`. The [English skill](skills/beaverloop/SKILL.md) explains inspection, trial setup, and review to the assistant. Install it with the [skill commands for Pi, Claude Code, or Cursor](#在编程助手里使用). The same section shows how to install the optional Codex plugin.
+
+To report a problem, include your BeaverLoop version, a small public reproduction, and the output you expected. [Usage issue form](https://github.com/yuyongyan29-dev/beaverloop/issues/new?template=usage-problem.yml)
