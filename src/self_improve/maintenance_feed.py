@@ -41,6 +41,7 @@ def _missing_checks(checks: dict[str, Any]) -> list[str]:
         "beaverloop inspect",
         "test_inspection.py",
         "test_architecture.py",
+        "Run isolated Linux trials as the runner user",
         "unittest discover -s tests -v",
     )
     details = checks.get("missing", [])[:16]

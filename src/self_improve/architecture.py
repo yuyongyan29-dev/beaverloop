@@ -193,13 +193,7 @@ def _from_import_targets(
             yield parent
 
 
-def _cycles(edges: dict[str, set[str]]) -> list[list[str]]:
-    """Kosaraju's two passes, using explicit stacks even for long chains of modules."""
-    reverse: dict[str, set[str]] = {path: set() for path in edges}
-    for path, dependencies in edges.items():
-        for dependency in dependencies:
-            reverse[dependency].add(path)
-
+def _finishing_order(edges: dict[str, set[str]]) -> list[str]:
     seen: set[str] = set()
     finished = []
     for start in edges:
@@ -214,8 +208,18 @@ def _cycles(edges: dict[str, set[str]]) -> list[list[str]]:
                 seen.add(path)
                 visits.append((path, True))
                 visits.extend((target, False) for target in edges[path] if target not in seen)
+    return finished
 
-    seen.clear()
+
+def _cycles(edges: dict[str, set[str]]) -> list[list[str]]:
+    """Kosaraju's two passes, using explicit stacks even for long chains of modules."""
+    reverse: dict[str, set[str]] = {path: set() for path in edges}
+    for path, dependencies in edges.items():
+        for dependency in dependencies:
+            reverse[dependency].add(path)
+
+    finished = _finishing_order(edges)
+    seen: set[str] = set()
     cycles = []
     for start in reversed(finished):
         if start in seen:

@@ -6,15 +6,25 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
-from .agent import Proposal, Proposer
+from .agent import SUPPORTED_HOSTS, Proposal, Proposer, missing_proposal_host
 from .cases import CASES, case_context
+from .check_evidence import (
+    CheckEvidence,
+    active_rounds,
+    check_evidence,
+    observation_order,
+    record_probe,
+    result_kind,
+    unconfirmed_checks,
+)
 from .discovery import discover_config, project_map
+from .frontend_context import frontend_context, reference_target, validate_references
 from .lessons import lessons_for
 from .maintenance_feed import prior_decisions
 from .native_checks import check_platform, platform_contract
@@ -22,16 +32,27 @@ from .preview import comparison, render
 from .project import (
     Change,
     LoopError,
+    committed_snapshot,
     config_allows,
     content_at,
     git,
     materialize,
     read_json,
+    resolved_project_path,
     snapshot,
     tracked,
     write_json,
 )
 from .sandbox import ProbeResult, SandboxError, run_probe
+
+FOCUS_EVIDENCE = {
+    "frontend": "Use the actual user task and its rendered behavior. Reuse existing design choices and compare equivalent browser conditions.",
+    "backend": "Follow an actual request or job through success, failure and recovery. Check results and side effects.",
+    "database": "Use an isolated database and read back the real records. Check retry, legacy data and restoration when relevant.",
+    "architecture": "Start with an observed problem in a real flow. Keep its behavior passing and measure the affected dependencies or change surface.",
+}
+ACTIVE_FOCI = ("repairs", *FOCUS_EVIDENCE)
+TRIAL_FOCI = (*ACTIVE_FOCI, "structure")
 
 
 class Check(TypedDict):
@@ -47,6 +68,7 @@ class Check(TypedDict):
     cases: NotRequired[list[str]]
     preview: NotRequired[list[str]]
     area: NotRequired[str]
+    focus: NotRequired[str]
 
 
 class Settings(TypedDict):
@@ -59,6 +81,7 @@ class Settings(TypedDict):
     max_calls_per_day: int
     agent_timeout: int
     check_timeout: int
+    frontend_references: NotRequired[list[str]]
 
 
 class Event(TypedDict):
@@ -84,6 +107,8 @@ class Round(TypedDict):
     preview_html: NotRequired[str]
     area: NotRequired[str]
     verification: NotRequired[dict[str, str]]
+    verification_order: NotRequired[int]
+    verification_event: NotRequired[str]
     contract_sha256: NotRequired[str]
 
 
@@ -105,17 +130,23 @@ class State(TypedDict):
     failures: dict[str, int]
     failure_notes: dict[str, str]
     budget_day: str
+    schedule_origin_day: NotRequired[str]
     calls_today: int
     feedback: list[str]
     activity: str
+    pytest_baseline: NotRequired[dict[str, dict[str, Any]]]
     project_map: NotRequired[dict[str, object]]
     contract_sha256: NotRequired[str]
     guard_collisions: NotRequired[list[dict[str, str]]]
     pause_reason: NotRequired[str]
     inconclusive: NotRequired[dict[str, str]]
+    observations: NotRequired[dict[str, CheckEvidence]]
+    observation_count: NotRequired[int]
     inspection_only: NotRequired[str]
+    requested_goal: NotRequired[str | None]
     deferred: NotRequired[dict[str, list[str]]]
     inherited_guards: NotRequired[list[str]]
+    appended_checks: NotRequired[list[str]]
     successor: NotRequired[str]
     predecessor: NotRequired[str]
     revision_notice: NotRequired[dict[str, str]]
@@ -124,6 +155,7 @@ class State(TypedDict):
     focus: NotRequired[str]
     structure_note: NotRequired[str]
     follow_head: NotRequired[bool]
+    controller_installation: NotRequired[str | None]
     verifying: NotRequired[PendingVerification]
 
 
@@ -222,6 +254,7 @@ def validate_settings(raw: object) -> Settings:
             ):
                 raise LoopError(f"Check {name} needs a list of related check IDs.")
             check["related"] = siblings
+        _set_check_focus(check, item)
         checks.append(check)
     identifiers = {item["id"] for item in checks}
     for contract in checks:
@@ -238,7 +271,7 @@ def validate_settings(raw: object) -> Settings:
         return value
 
     host = raw.get("host", "codex")
-    if host not in ("codex", "pi"):
+    if host not in SUPPORTED_HOSTS:
         raise LoopError("Choose codex or pi as the proposal host.")
     return {
         "host": host,
@@ -250,7 +283,38 @@ def validate_settings(raw: object) -> Settings:
         "max_calls_per_day": bound("max_calls_per_day", 12, 100),
         "agent_timeout": bound("agent_timeout", 120, 900),
         "check_timeout": bound("check_timeout", 30, 300),
+        "frontend_references": validate_references(raw.get("frontend_references", [])),
     }
+
+
+def _set_check_focus(check: Check, raw: dict[str, Any]) -> None:
+    if "focus" in raw:
+        focus = raw["focus"]
+        if not isinstance(focus, str) or focus not in FOCUS_EVIDENCE:
+            raise LoopError(f"Check {check['id']} needs one of: {', '.join(FOCUS_EVIDENCE)}.")
+        check["focus"] = focus
+
+
+def _check_focus(check: Check) -> str | None:
+    declared = check.get("focus")
+    if declared is not None:
+        return declared
+    return "frontend" if check["id"].startswith("auto-html-") else None
+
+
+def _investigation_context(state: State, check: Check, baseline: Path) -> dict[str, object]:
+    priority = state.get("focus", "repairs")
+    focus = _check_focus(check) or priority
+    context: dict[str, object] = {
+        "focus": priority,
+        "check_focus": focus,
+        "focus_evidence": FOCUS_EVIDENCE.get(focus, ""),
+    }
+    if focus == "frontend":
+        context["frontend_design"] = frontend_context(
+            baseline, state["settings"].get("frontend_references", [])
+        )
+    return context
 
 
 class Engine:
@@ -259,6 +323,8 @@ class Engine:
         self.worktree = self.directory / "worktree"
         self.state_path = self.directory / "state.json"
         self.inbox = self.directory / "signals"
+        self._proposal_wait: dict[str, tuple[str, str | None]] = {}
+        self._wait_state: dict[str, object] = {}
 
     def initialize(
         self,
@@ -268,8 +334,10 @@ class Engine:
         *,
         focus: str = "repairs",
         host: str | None = None,
+        goal: str | None = None,
+        controller_installation: str | None = None,
     ) -> None:
-        if focus not in {"repairs", "structure"} or (config and focus == "structure"):
+        if focus not in TRIAL_FOCI or (config and focus == "structure"):
             raise LoopError(
                 "Use structure focus with automatic checks, or a custom checks configuration."
             )
@@ -297,34 +365,36 @@ class Engine:
                     "agent_timeout": 120,
                     "check_timeout": 30,
                 }
+        settings["goal"] = _trial_goal(goal, settings["goal"])
         if host is not None:
-            if host not in {"codex", "pi"}:
+            if host not in SUPPORTED_HOSTS:
                 raise LoopError("Choose codex or pi as the proposal host.")
             settings["host"] = host
         elif not config and not shutil.which("codex") and shutil.which("pi"):
             settings["host"] = "pi"
         names = tracked(root, base)
         mapping = project_map(root, base)
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=False)
-        self.inbox.mkdir(mode=0o700)
-        try:
-            git(root, "worktree", "add", "--detach", str(self.worktree), base)
-        except LoopError:
-            self.inbox.rmdir()
-            self.directory.rmdir()
-            raise
+        if self.directory.exists():
+            raise FileExistsError(self.directory)
+        from .pytest_checks import freeze_pytest
+
+        pytest_baseline = freeze_pytest(root, base, names, settings, automatic=config is None)
         structure_note = ""
         if focus == "structure" and not inspection_only:
             from .structure import select_structure
 
             try:
-                with snapshot(self.worktree, set(names)) as baseline:
+                with committed_snapshot(root, base) as baseline:
                     contract, structure_note = select_structure(baseline, settings["checks"])
                 if contract:
                     settings = validate_settings(
                         {
                             **settings,
-                            "goal": "Preserve observable behavior and reduce verified Python decision complexity by extracting focused private helpers.",
+                            "goal": _trial_goal(
+                                goal,
+                                "Preserve observable behavior and reduce verified Python decision complexity "
+                                "by extracting focused private helpers.",
+                            ),
                             "checks": [*settings["checks"], contract],
                         }
                     )
@@ -339,9 +409,12 @@ class Engine:
             "tracked": names,
             "settings": settings,
             "project_map": mapping,
+            "pytest_baseline": pytest_baseline,
             "inspection_only": inspection_only,
+            "requested_goal": goal,
             "auto_discovery": config is None,
             "follow_head": revision == "HEAD",
+            "controller_installation": controller_installation,
             "contract_sha256": contract_digest(settings),
             "rounds": [],
             "pending_write": [],
@@ -353,8 +426,19 @@ class Engine:
             "feedback": [],
             "activity": "Ready; the initial signal is queued.",
         }
+        self._create_worktree(root, base)
         self.save(state)
         self.signal("startup", "startup", "Check the project from its initial version.")
+
+    def _create_worktree(self, root: Path, base: str) -> None:
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+        self.inbox.mkdir(mode=0o700)
+        try:
+            git(root, "worktree", "add", "--detach", str(self.worktree), base)
+        except LoopError:
+            self.inbox.rmdir()
+            self.directory.rmdir()
+            raise
 
     def load(self) -> State:
         if not self.state_path.is_file():
@@ -366,7 +450,7 @@ class Engine:
             state["settings"]
         ):
             raise LoopError(
-                "The frozen verification contract changed. Start a new trial for new checks."
+                "The frozen verification contract changed outside BeaverLoop. Restore the trial state."
             )
         return state
 
@@ -429,24 +513,32 @@ class Engine:
                 return False
         return True
 
-    def status(self) -> dict[str, object]:
-        state = self.load()
+    def status(self, *, state: State | None = None) -> dict[str, object]:
+        if state is None:
+            state = self.load()
+        evidence = check_evidence(state)
         return {
             "worktree": str(self.worktree),
             "successor": state.get("successor"),
             "predecessor": state.get("predecessor"),
-            "revision_notice": state.get("revision_notice", {}),
+            "revision_notice": self.revision_notice(state),
             "base": state["base"],
             "activity": state["activity"],
             "background_running": self.running(),
             "focus": state.get("focus", "repairs"),
+            "goal": state["settings"].get("goal"),
             "structure_note": state.get("structure_note", ""),
             "budget_day_utc": state["budget_day"],
             "agent_calls_today": state["calls_today"] if state["budget_day"] == now()[:10] else 0,
             "host": state["settings"].get("host", "codex"),
+            "model": state["settings"].get("model"),
             "pause_reason": state.get("pause_reason"),
+            "pytest_baseline": state.get("pytest_baseline", {}),
             "inspection_only": state.get("inspection_only", ""),
-            "inconclusive_checks": state.get("inconclusive", {}),
+            "check_evidence": evidence,
+            "worktree_write_pending": bool(state.get("pending_write")),
+            "inconclusive_checks": unconfirmed_checks(evidence),
+            "last_processed_signal": next(reversed(state["processed"]), None),
             "project_map": self.map_with_changes(state),
             "feedback": state["feedback"],
             "budget_limit": state["settings"]["max_calls_per_day"],
@@ -582,14 +674,10 @@ class Engine:
         if sum(row["status"] == "pending" for row in state["rounds"]) >= settings["max_pending"]:
             self.activity(state, "Waiting for review; the local review queue is full.")
             return False
-        day = now()[:10]
-        if state["budget_day"] != day:
-            state["budget_day"], state["calls_today"] = day, 0
-        if state["calls_today"] >= settings["max_calls_per_day"]:
-            self.activity(state, "Waiting for the daily model call budget to reset.")
+        event = self._ready_event(state, queue, propose)
+        if event is None:
             return False
         self.ensure_baseline(state)
-        event = queue[0]
         rejected = {row["check"] for row in state["rounds"] if row["status"] == "rejected"}
         rejected.update(state.get("rejected_checks", []))
         waiting_areas = {
@@ -608,51 +696,154 @@ class Engine:
         ]
         names = set(state["tracked"]) | set(effective_changes(state["rounds"]))
         with snapshot(self.worktree, names) as baseline:
-            for check in candidates:
-                try:
-                    before = self.check(baseline, check, settings)
-                except SandboxError as error:
-                    if "inconclusive_exit" not in check:
-                        raise
-                    state.setdefault("inconclusive", {})[check["id"]] = str(error)[:600]
-                    continue
-                if (
-                    "inconclusive_exit" in check
-                    and not passed(before, check)
-                    and not (before.returncode == 1 and before.stdout.startswith("FAIL "))
-                ):
-                    state.setdefault("inconclusive", {})[check["id"]] = observed(before)[:600]
-                    continue
-                state.get("inconclusive", {}).pop(check["id"], None)
-                if passed(before, check):
-                    continue
-                sources = self.sources(baseline, names, settings, check)
-                source_version = hashlib.sha256(
-                    json.dumps(sources, sort_keys=True).encode()
-                ).hexdigest()
-                evidence = hashlib.sha256(observed(before).encode()).hexdigest()
-                failure_key = f"{check['id']}:{source_version}:{evidence}"
-                if state["failures"].get(failure_key, 0) >= 2:
-                    continue
-                repeated = self.check(baseline, check, settings)
-                if before != repeated:
-                    continue
-                self.attempt(state, event, check, before, sources, baseline, failure_key, propose)
-                return True
+            focus = state.get("focus", "repairs")
+            for check in sorted(candidates, key=lambda item: _check_focus(item) != focus):
+                if self.investigate(state, event, baseline, names, check, propose):
+                    return (
+                        event["id"] not in self._proposal_wait
+                        or self._unblocked_event(queue) is not None
+                    )
         pending_areas = {row.get("area") for row in state["rounds"] if row["status"] == "pending"}
         for item in settings["checks"]:
             if "area" in item and item["area"] in pending_areas and applies_to(item, event["kind"]):
                 deferred = state.setdefault("deferred", {}).setdefault(item["area"], [])
                 if event["id"] not in deferred:
                     deferred.append(event["id"])
-        state["processed"].append(event["id"])
+        return self._finish_checked_signal(state, event["id"])
+
+    def _finish_checked_signal(self, state: State, event_id: str) -> bool:
+        state["processed"].append(event_id)
         self.activity(
             state,
-            "Waiting for runnable verification; see inconclusive_checks."
-            if state.get("inconclusive")
-            else "Signal checked; waiting for new evidence.",
+            self._proposal_wait_message()
+            or (
+                "Waiting for runnable verification; see inconclusive_checks."
+                if unconfirmed_checks(check_evidence(state))
+                else "Signal checked; waiting for new evidence."
+            ),
         )
-        return bool(self.events(state))
+        return self._unblocked_event(self.events(state)) is not None
+
+    def _unblocked_event(self, queue: list[Event]) -> Event | None:
+        return next((event for event in queue if event["id"] not in self._proposal_wait), None)
+
+    def _refresh_proposal_wait(self, state: State) -> None:
+        day = now()[:10]
+        if state["budget_day"] != day:
+            state["budget_day"], state["calls_today"] = day, 0
+        # Recording an independent check does not invalidate a failure already observed.
+        basis = {
+            key: value for key, value in state.items()
+            if key not in {
+                "processed", "activity", "inconclusive", "observations", "observation_count",
+            }
+        }
+        if basis != self._wait_state:
+            self._wait_state = basis
+            self._proposal_wait.clear()
+
+    def _ready_event(self, state: State, queue: list[Event], propose: Proposer) -> Event | None:
+        self._refresh_proposal_wait(state)
+        pending = {event["id"] for event in queue}
+        unavailable = missing_proposal_host(propose)
+        self._proposal_wait = {
+            event_id: entry for event_id, entry in self._proposal_wait.items()
+            if event_id in pending and (entry[1] is None or entry[1] == unavailable)
+        }
+        return self._unblocked_event(queue)
+
+    def _defer_proposal(self, state: State, event_id: str, check: str, propose: Proposer) -> bool:
+        host = None
+        if state["calls_today"] < state["settings"]["max_calls_per_day"]:
+            host = missing_proposal_host(propose)
+            if host is None:
+                return False
+        self._proposal_wait[event_id] = (check, host)
+        self.activity(state, self._proposal_wait_message())
+        return True
+
+    def _proposal_wait_message(self) -> str:
+        if not self._proposal_wait:
+            return ""
+        event_id, (check, host) = next(iter(self._proposal_wait.items()))
+        if host is not None:
+            return f"Waiting for proposal host '{host}' on PATH. The signal is still queued."
+        return (
+            f"Confirmed failure in {check} for signal {event_id}. "
+            "Waiting for the daily model call budget to reset."
+        )
+
+    def read_baseline(
+        self, state: State, event: Event, root: Path, check: Check, first: ProbeResult | None = None
+    ) -> ProbeResult | None:
+        rounds = [row["number"] for row in active_rounds(state)]
+        try:
+            return self.observe_at(state, event["id"], root, check, rounds, first)
+        except SandboxError:
+            if "inconclusive_exit" in check:
+                return None
+            raise
+        finally:
+            self.save(state)
+
+    def observe_at(
+        self,
+        state: State,
+        event_id: str,
+        root: Path,
+        check: Check,
+        rounds: list[int],
+        first: ProbeResult | None = None,
+    ) -> ProbeResult:
+        """Record an observation in the caller's transaction at the snapshot actually tested."""
+        try:
+            result = self.check(root, check, state["settings"])
+        except SandboxError as error:
+            record_probe(state, event_id, check, rounds, error, first)
+            raise
+        record_probe(state, event_id, check, rounds, result, first)
+        return result
+
+    def investigate(
+        self,
+        state: State,
+        event: Event,
+        root: Path,
+        names: set[str],
+        check: Check,
+        propose: Proposer,
+    ) -> bool:
+        before = self.read_baseline(state, event, root, check)
+        if before is None:
+            return False
+        if passed(before, check):
+            self.remember_revision_pass(state, event, check["id"])
+            return False
+        return self._investigate_failure(state, event, root, names, check, before, propose)
+
+    def _investigate_failure(
+        self,
+        state: State,
+        event: Event,
+        root: Path,
+        names: set[str],
+        check: Check,
+        before: ProbeResult,
+        propose: Proposer,
+    ) -> bool:
+        if result_kind(before, check["stdout"], "inconclusive_exit" in check) != "failed_once":
+            return False
+        sources = self.sources(root, names, state["settings"], check)
+        source_version = hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()
+        evidence = hashlib.sha256(observed(before).encode()).hexdigest()
+        failure_key = f"{check['id']}:{source_version}:{evidence}"
+        if state["failures"].get(failure_key, 0) >= 2:
+            return False
+        if self.read_baseline(state, event, root, check, before) != before:
+            return False
+        if not self._defer_proposal(state, event["id"], check["id"], propose):
+            self.attempt(state, event, check, before, sources, root, failure_key, propose)
+        return True
 
     def activity(self, state: State, text: str) -> None:
         if state["activity"] == text and text == "Waiting for a new signal.":
@@ -675,18 +866,43 @@ class Engine:
             for check_id in row["verified_checks"]
         }
 
-    def passing_checks(self, root: Path, settings: Settings, candidates: set[str]) -> set[str]:
+    @staticmethod
+    def remember_revision_pass(state: State, event: Event, check_id: str) -> None:
+        if "checks" not in event or event["id"] != f"recheck-{state['base']}":
+            return
+        # Only a pass on the committed baseline survives the rejection of any later edit.
+        if effective_changes(state["rounds"]):
+            return
+        state["inherited_guards"] = sorted({*state.get("inherited_guards", []), check_id})
+
+    @staticmethod
+    def revision_notice(state: State) -> dict[str, str]:
+        notice = dict(state.get("revision_notice", {}))
+        awaiting = notice.pop("changed_or_unconfirmed_checks", "")
+        guarded = Engine.guards(state)
+        if remaining := ", ".join(name for name in awaiting.split(", ") if name not in guarded):
+            notice["changed_or_unconfirmed_checks"] = remaining
+        return notice
+
+    def passing_checks(
+        self,
+        root: Path,
+        settings: Settings,
+        candidates: set[str],
+        *,
+        read: Callable[[Check], ProbeResult | None] | None = None,
+    ) -> set[str]:
         passing = set()
         for check in settings["checks"]:
             if check["id"] not in candidates:
                 continue
             try:
-                result = self.check(root, check, settings)
+                result = read(check) if read is not None else self.check(root, check, settings)
             except SandboxError:
                 if "inconclusive_exit" in check:
                     continue
                 raise
-            if passed(result, check):
+            if result is not None and passed(result, check):
                 passing.add(check["id"])
         return passing
 
@@ -695,7 +911,7 @@ class Engine:
         sources: dict[str, str] = {}
         total = 0
         for name in sorted(names):
-            if not editable(name, settings, check):
+            if not editable(name, settings, check, root=root) or (root / name).is_symlink():
                 continue
             value = content_at(root, name)
             if value is None:
@@ -720,8 +936,15 @@ class Engine:
         settings = state["settings"]
         protected = self.guards(state)
         applicable = {item["id"] for item in settings["checks"] if applies_to(item, event["kind"])}
+        applicable.update(event.get("checks", []))
+        applicable.update(state.get("appended_checks", []))
         protected.update(
-            self.passing_checks(baseline, settings, applicable - protected - {check["id"]})
+            self.passing_checks(
+                baseline,
+                settings,
+                applicable - protected - {check["id"]},
+                read=lambda guard: self.read_baseline(state, event, baseline, guard),
+            )
         )
         state["calls_today"] += 1
         self.activity(state, f"Trying {check['id']} for signal {event['id']}.")
@@ -729,6 +952,7 @@ class Engine:
             proposal = propose(
                 {
                     "goal": settings["goal"],
+                    **_investigation_context(state, check, baseline),
                     "signal": event,
                     "failed_check": check,
                     "experience_cases": case_context(check.get("cases", [])),
@@ -736,11 +960,16 @@ class Engine:
                     "maintenance_lessons": lessons_for(
                         list(sources),
                         event["kind"],
-                        purpose=check.get("platform", {}).get("kind", ""),
+                        purpose=check.get("platform", {}).get("kind", check["id"]),
                     ),
                     "observed": observed(before),
                     "protected_checks": sorted(protected),
-                    "allowed_paths": check.get("edit_paths", settings["allow"]),
+                    "prior_checks_needing_fresh_evidence": self.revision_notice(state).get(
+                        "changed_or_unconfirmed_checks"
+                    ),
+                    "allowed_paths": check.get("platform", {}).get(
+                        "implementation", check.get("edit_paths", settings["allow"])
+                    ),
                     "project_edit_limit": settings["allow"],
                     "sources": sources,
                     "attempts_at_this_version": state["failures"].get(failure_key, 0),
@@ -827,6 +1056,7 @@ class Engine:
             row["area"] = check["area"]
         state["guard_collisions"] = []
         state.pop("verifying", None)
+        row["verification_order"] = observation_order(state)
         state["rounds"].append(row)
         state["pending_write"] = changes
         self.activity(
@@ -860,24 +1090,70 @@ class Engine:
         target.write_text(rows[number - 1]["preview_html"], encoding="utf-8")
         return target
 
-    def configure(self, goal: str | None, daily: int | None, pending: int | None) -> None:
-        if goal is None and daily is None and pending is None:
-            raise LoopError("Specify the trial goal, daily call limit or pending round limit.")
-        if goal is not None and not goal.strip():
-            raise LoopError("Give a nonempty trial goal.")
-        if daily is not None and not 1 <= daily <= 100:
-            raise LoopError("The daily call limit must be between 1 and 100.")
-        if pending is not None and not 1 <= pending <= 20:
-            raise LoopError("The pending round limit must be between 1 and 20.")
+    def configure(
+        self,
+        goal: str | None,
+        daily: int | None,
+        pending: int | None,
+        *,
+        model: str | None = None,
+        host: str | None = None,
+    ) -> None:
+        if all(value is None for value in (goal, daily, pending, model, host)):
+            raise LoopError("Specify a trial goal, host, model or limit.")
+        if host is not None and host not in SUPPORTED_HOSTS:
+            raise LoopError(f"Choose a supported proposal host ({', '.join(SUPPORTED_HOSTS)}).")
+        if model is not None and not model.strip():
+            raise LoopError("Give a nonempty model name.")
+        _validate_trial_limits(daily, pending)
         with self.controller():
             state = self.load()
             if goal is not None:
-                state["settings"]["goal"] = goal
+                state["settings"]["goal"] = _trial_goal(goal, "")
+                state["requested_goal"] = goal
             if daily is not None:
                 state["settings"]["max_calls_per_day"] = daily
             if pending is not None:
                 state["settings"]["max_pending"] = pending
-            self.activity(state, "Trial goal and limits updated.")
+            _configure_proposer(state["settings"], host, model)
+            self.activity(state, "Trial settings updated.")
+
+    def set_focus(self, focus: str) -> None:
+        if focus not in ACTIVE_FOCI:
+            raise LoopError("Choose a supported investigation direction.")
+        with self.controller():
+            state = self.load()
+            if state.get("successor"):
+                raise LoopError("Change focus in the active trial.")
+            if state.get("focus") == "structure":
+                raise LoopError("Structural trials use a fixed verifier. Start a separate trial to change direction.")
+            state["focus"] = focus
+            self.activity(state, f"Next proposal will prioritize {focus}.")
+
+    def add_check(self, path: Path) -> None:
+        """Extend the frozen contract without replacing any prior expectation."""
+        raw = read_json(path)
+        with self.controller():
+            state = self.load()
+            if state.get("successor") or state.get("inspection_only"):
+                raise LoopError("Add a check to an active trial with an approved edit scope.")
+            if state.get("verifying") or state["pending_write"]:
+                raise LoopError("Finish the current verification with run before adding a check.")
+            self.ensure_baseline(state)
+            settings = state["settings"]
+            appended, reports = _prepare_appended_check(state, raw)
+            check_id = appended["id"]
+            modified = {name.casefold() for name in effective_changes(state["rounds"])}
+            if modified.intersection(verifier_paths(appended, self.worktree)):
+                raise LoopError("A check cannot use a verifier file modified by an active round.")
+            settings["checks"] = [*settings["checks"], appended]
+            for test, report in reports.items():
+                state.setdefault("pytest_baseline", {}).setdefault(test, report)
+            state["contract_sha256"] = contract_digest(settings)
+            state.setdefault("appended_checks", []).append(check_id)
+            self.activity(
+                state, f"Added frozen check {check_id}. Queue a matching signal to run it."
+            )
 
     def resume(self) -> None:
         with self.controller():
@@ -923,6 +1199,8 @@ class Engine:
                     ],
                 )
                 active: set[str] = set(state.get("inherited_guards", []))
+                applied: list[int] = []
+                review_event = f"reject-{number}"
                 for row in rows:
                     if row["status"] not in {"pending", "reviewed"}:
                         continue
@@ -938,7 +1216,17 @@ class Engine:
                     candidates = set(row["verified_checks"]) | {
                         item["id"] for item in settings["checks"] if applies_to(item, event_kind)
                     }
-                    required.update(self.passing_checks(replay, settings, candidates - required))
+                    candidates.update(state.get("appended_checks", []))
+                    required.update(
+                        self.passing_checks(
+                            replay,
+                            settings,
+                            candidates - required,
+                            read=lambda item: self.observe_at(
+                                state, review_event, replay, item, applied
+                            ),
+                        )
+                    )
                     materialize(replay, changes)
                     verification = {}
                     for item in settings["checks"]:
@@ -962,7 +1250,10 @@ class Engine:
                         row["status"] = "blocked"
                         continue
                     row["verification"] = verification
+                    row["verification_order"] = observation_order(state)
+                    row["verification_event"] = review_event
                     row["verified_checks"] = sorted(required)
+                    applied.append(row["number"])
                     active.update(required)
                 updated = effective_changes(rows)
                 state["pending_write"] = [
@@ -979,8 +1270,55 @@ class Engine:
             self.recover(state)
 
 
+def _prepare_appended_check(
+    state: State, raw: object
+) -> tuple[Check, dict[str, dict[str, Any]]]:
+    from .pytest_checks import freeze_pytest
+
+    settings = state["settings"]
+    validated = validate_settings({**settings, "checks": [*settings["checks"], raw]})
+    appended = validated["checks"][-1]
+    if appended["id"].startswith(("auto-", "structure-")):
+        raise LoopError("Choose a check ID without the reserved auto- or structure- prefix.")
+    # Compile the new verifier against committed files. Existing contracts keep their evidence.
+    reports = freeze_pytest(
+        Path(state["repo"]), state["base"], state["tracked"],
+        {**settings, "checks": [appended]}, automatic=False,
+        previous_checks=settings["checks"],
+    )
+    for report in reports.values():
+        if report["outcome"] == "unknown":
+            raise LoopError(f"Could not freeze the appended pytest check: {report['detail']}")
+    return appended, reports
+
+
+def _configure_proposer(settings: Settings, host: str | None, model: str | None) -> None:
+    if host is not None and host != settings.get("host", "codex"):
+        settings["host"] = host
+        settings["model"] = None
+    if model is not None:
+        settings["model"] = model.strip()
+
+
+def _trial_goal(goal: str | None, default: str) -> str:
+    if goal is None:
+        return default
+    if not goal.strip():
+        raise LoopError("Give a nonempty trial goal.")
+    return goal
+
+
+def _validate_trial_limits(daily: int | None, pending: int | None) -> None:
+    if daily is not None and not 1 <= daily <= 100:
+        raise LoopError("The daily call limit must be between 1 and 100.")
+    if pending is not None and not 1 <= pending <= 20:
+        raise LoopError("The pending round limit must be between 1 and 20.")
+
+
 def contract_digest(settings: Settings) -> str:
     contract = {"checks": settings["checks"], "allow": settings["allow"]}
+    if references := settings.get("frontend_references"):
+        contract["frontend_references"] = references
     return hashlib.sha256(json.dumps(contract, sort_keys=True).encode()).hexdigest()
 
 
@@ -988,18 +1326,18 @@ def applies_to(check: Check, kind: str | None) -> bool:
     return "*" in check["on"] or kind in check["on"]
 
 
-def check_source(name: str, settings: Settings) -> bool:
-    for check in settings["checks"]:
-        verifier_files = list(check["argv"])
-        platform = check.get("platform", {})
-        if platform.get("kind") == "python-structure":
-            verifier_files.append(platform["test"])
-        preview = check.get("preview", [])
-        if preview[:1] != ["cat"]:
-            verifier_files.extend(preview)
-        if any(name.casefold() == arg.removeprefix("./").casefold() for arg in verifier_files):
-            return True
-    return False
+def verifier_paths(check: Check, root: Path | None = None) -> set[str]:
+    args = list(check["argv"])
+    platform = check.get("platform", {})
+    if platform.get("kind") in {"python-structure", "pytest"}:
+        args.append(platform["test"])
+        args.extend(platform.get("inputs", {}))
+    preview = check.get("preview", [])
+    if preview[:1] != ["cat"]:
+        args.extend(preview)
+    paths = {arg.removeprefix("./").casefold() for arg in args}
+    paths.update(resolved_project_path(root, arg).casefold() for arg in args)
+    return paths - {""}
 
 
 def observed(result: ProbeResult) -> str:
@@ -1009,15 +1347,20 @@ def observed(result: ProbeResult) -> str:
 
 
 def passed(result: ProbeResult, check: Check) -> bool:
-    return result.returncode == 0 and result.stdout == check["stdout"]
+    return result_kind(result, check["stdout"], False) == "passed"
 
 
-def editable(name: str, settings: Settings, check: Check) -> bool:
-    scope = check.get("edit_paths")
+def editable(name: str, settings: Settings, check: Check, *, root: Path | None = None) -> bool:
+    scope = check.get("platform", {}).get("implementation", check.get("edit_paths"))
+    path_key = name.casefold()
     return (
         config_allows(name, settings["allow"])
-        and not check_source(name, settings)
         and (scope is None or config_allows(name, scope))
+        and not any(
+            path_key in (path.casefold(), reference_target(root, path).casefold())
+            for path in settings.get("frontend_references", [])
+        )
+        and not any(path_key in verifier_paths(item, root) for item in settings["checks"])
     )
 
 
@@ -1029,7 +1372,7 @@ def proposal_changes(
 ) -> list[Change]:
     changes: list[Change] = []
     for name, value in proposal["files"].items():
-        if not editable(name, settings, check):
+        if not editable(name, settings, check, root=root):
             raise LoopError(f"Proposal touched a protected or unapproved path: {name}")
         if not isinstance(value, str) or len(value.encode()) > 128_000:
             raise LoopError(f"Proposal must contain small UTF-8 source files: {name}")

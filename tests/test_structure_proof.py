@@ -8,7 +8,7 @@ from textwrap import dedent, indent
 from self_improve.structure_proof import observe_test
 
 
-@unittest.skipUnless(sys.platform == "darwin", "requires the macOS verification sandbox")
+@unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
 class StructureProofTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))

@@ -46,6 +46,8 @@ class ReviewedPaths(unittest.TestCase):
                 }
             )
             report = engine.status()
+            self.assertIsNone(report["model"])
+            self.assertIsNone(report["goal"])
             self.assertEqual(
                 report["rounds"][0].get("paths"),
                 ["renderer.py"],

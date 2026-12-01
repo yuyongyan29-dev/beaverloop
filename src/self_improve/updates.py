@@ -8,9 +8,10 @@ import tempfile
 from pathlib import Path
 from typing import cast
 
-from .engine import Engine, Event, State, now, passed
-from .project import LoopError, config_allows, git, read_json, snapshot, write_json
+from .engine import Check, Engine, Event, State, contract_digest, now, verifier_paths
+from .project import LoopError, config_allows, content_at, git, read_json, snapshot, write_json
 from .sandbox import SandboxError
+from .structure import structure_regression
 
 
 def _revision(state: State, revision: str) -> str:
@@ -54,9 +55,76 @@ def _event(child: Engine, event: Event) -> None:
     write_json(child.inbox / (event["id"] + ".json"), event)
 
 
+def _carry_structure_checks(
+    engine: Engine, new: State, previous: dict[str, Check], guarded: set[str]
+) -> None:
+    checks = new["settings"]["checks"]
+    discovered = {check["id"]: check for check in checks}
+    for check_id in sorted(guarded & previous.keys()):
+        old = previous[check_id]
+        platform = old.get("platform", {})
+        if platform.get("kind") != "python-structure":
+            continue
+        if "regression_limits" not in platform:
+            source = content_at(engine.worktree, platform["file"])
+            frozen = None if source is None else structure_regression(platform, source)
+            if frozen is None:
+                continue
+            platform = frozen
+        if active := discovered.get(check_id):
+            renamed: Check = {**active, "id": f"{check_id}-{new['base'][:12]}"}
+            checks[checks.index(active)] = renamed
+        retained: Check = {**old, "on": ["regression"], "platform": platform}
+        previous[check_id] = retained
+        checks.append(retained)
+
+
+def _inherit_appended_checks(old: State, new: State) -> None:
+    appended = old.get("appended_checks", [])
+    if appended:
+        settings = new["settings"]
+        checks = {check["id"]: check for check in settings["checks"]}
+        for check in old["settings"]["checks"]:
+            if check["id"] not in appended:
+                continue
+            # Explicit configurations have already frozen these checks on the new commit.
+            if old.get("auto_discovery") or check["id"] not in checks:
+                checks[check["id"]] = check
+        settings["checks"] = list(checks.values())
+        new["appended_checks"] = appended.copy()
+
+
+def _guard_result(child: Engine, new: State, fresh: Path, check: Check) -> str:
+    try:
+        child.observe_at(new, f"revision-{new['base']}", fresh, check, [])
+    except SandboxError:
+        return "inconclusive"
+    return new["observations"][check["id"]]["outcome"]
+
+
+def schedule_origin_day(engine: Engine, state: State) -> str:
+    if recorded := state.get("schedule_origin_day"):
+        return recorded
+    try:
+        return str(read_json(engine.inbox / "startup.json")["created"])[:10]
+    except FileNotFoundError:
+        return ""
+
+
+def _inherit_schedule(engine: Engine, old: State, new: State) -> None:
+    if origin_day := schedule_origin_day(engine, old):
+        new["schedule_origin_day"] = origin_day
+    daily = f"scheduled-{now()[:10]}"
+    if daily in old["processed"]:
+        new["processed"].append(daily)
+
+
 def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
+    _inherit_appended_checks(old, new)
     new["predecessor"] = str(engine.directory)
+    _inherit_schedule(engine, old, new)
     new["follow_head"] = old.get("follow_head", True)
+    new["controller_installation"] = old.get("controller_installation")
     new["feedback"] = list(old["feedback"])
     new_settings, old_settings = new["settings"], old["settings"]
     if not old.get("inspection_only"):
@@ -83,8 +151,10 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
             _event(child, event)
 
     previous = {check["id"]: check for check in old["settings"]["checks"]}
-    current = {check["id"]: check for check in new["settings"]["checks"]}
     guarded = Engine.guards(old)
+    _carry_structure_checks(engine, new, previous, guarded)
+    new["contract_sha256"] = contract_digest(new["settings"])
+    current = {check["id"]: check for check in new["settings"]["checks"]}
     changed = {
         name
         for name in git(
@@ -107,25 +177,22 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     inherited: set[str] = set()
     unconfirmed: set[str] = set()
     failing: set[str] = set()
-    if guarded:
+    outcomes = {"passed": inherited, "failed_once": failing, "inconclusive": unconfirmed}
+    prior_notice = Engine.revision_notice(old).get("changed_or_unconfirmed_checks", "")
+    awaiting = set(prior_notice.split(", ")) if prior_notice else set()
+    if rechecks := guarded | awaiting:
         with snapshot(child.worktree, set(new["tracked"])) as fresh:
-            for check_id in sorted(guarded):
+            for check_id in sorted(rechecks):
                 if check_id not in previous or current.get(check_id) != previous[check_id]:
                     unconfirmed.add(check_id)
                     continue
                 check = current[check_id]
-                protected_args = {
-                    arg.removeprefix("./") for arg in [*check["argv"], *check.get("preview", [])]
-                }
-                if changed_inputs or changed.intersection(protected_args):
+                protected_args = verifier_paths(check, fresh)
+                protected_args.update(arg.removeprefix("./").casefold() for arg in check.get("preview", []))
+                if changed_inputs or protected_args.intersection(map(str.casefold, changed)):
                     unconfirmed.add(check_id)
                     continue
-                try:
-                    green = passed(child.check(fresh, check, new["settings"]), check)
-                except SandboxError:
-                    unconfirmed.add(check_id)
-                else:
-                    (inherited if green else failing).add(check_id)
+                outcomes[_guard_result(child, new, fresh, check)].add(check_id)
     new["inherited_guards"] = sorted(inherited)
     new["revision_notice"] = {
         "sha": new["base"],
@@ -215,13 +282,15 @@ def _refresh(engine: Engine, old: State, target: Path, sha: str) -> Engine:
             raise LoopError("Put the successor outside the source repository and old trial.")
     child = _Successor(target, engine, old)
     source = Path(old["repo"])
+    focus = old.get("focus", "repairs")
+    goal = old.get("requested_goal")
     if old.get("auto_discovery") or old.get("inspection_only"):
-        child.initialize(source, None, sha, focus=old.get("focus", "repairs"))
+        child.initialize(source, None, sha, focus=focus, goal=goal)
     else:
         with tempfile.TemporaryDirectory() as temporary:
             config = Path(temporary) / "frozen-config.json"
             write_json(config, old["settings"])
-            child.initialize(source, config, sha)
+            child.initialize(source, config, sha, focus=focus, goal=goal)
     return Engine(target)
 
 

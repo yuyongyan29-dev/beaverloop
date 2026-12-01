@@ -11,14 +11,32 @@ from .project import LoopError, content_at, safe_path
 from .sandbox import ProbeResult, SandboxError
 
 
+def _python_contract(raw: dict[str, Any]) -> dict[str, Any]:
+    if raw["kind"] == "pytest":
+        from .pytest_checks import validate_pytest
+
+        return validate_pytest(raw)
+    from .structure import validate_structure
+
+    return validate_structure(raw)
+
+
+def _check_python(root: Path, spec: dict[str, Any], timeout: int) -> ProbeResult:
+    if spec["kind"] == "pytest":
+        from .pytest_checks import verify_pytest
+
+        return verify_pytest(root, spec, timeout)
+    from .structure import verify_structure
+
+    return verify_structure(root, spec, timeout)
+
+
 def platform_contract(raw: object) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise LoopError("Expected a platform check definition.")
     kind = raw.get("kind")
-    if kind == "python-structure":
-        from .structure import validate_structure
-
-        return validate_structure(raw)
+    if kind in ("python-structure", "pytest"):
+        return _python_contract(raw)
     fields = {
         "extension-popup": {"directory", "expect"},
         "wechat-template": {"file", "id", "expect", "data"},
@@ -40,10 +58,8 @@ def platform_contract(raw: object) -> dict[str, Any]:
 
 def check_platform(root: Path, spec: dict[str, Any], timeout: int) -> ProbeResult:
     try:
-        if spec["kind"] == "python-structure":
-            from .structure import verify_structure
-
-            return verify_structure(root, spec, timeout)
+        if spec["kind"] in ("python-structure", "pytest"):
+            return _check_python(root, spec, timeout)
         if spec["kind"] == "extension-popup":
             from .extension import _copy_popup, _read_popup, testing_browser
 

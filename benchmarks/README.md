@@ -4,7 +4,7 @@
 
 ## 运行
 
-在 BeaverLoop 仓库根目录执行。需要 Python 3.11 及以上、Git、支持项目只读核验沙箱的 macOS，以及已登录的 Codex 命令行。把下面的模型值换成自己账户可以使用的明确模型名，四组都使用这个模型。
+在 BeaverLoop 仓库根目录执行。需要 Python 3.11 及以上、Git、支持项目只读核验的 macOS 或 Linux（Linux 试跑需从当前源码安装并通过启动隔离检查），以及已登录的 Codex 命令行。把下面的模型值换成自己账户可以使用的明确模型名，四组都使用这个模型。
 
 ```bash
 export PYTHONPATH="$PWD/src"

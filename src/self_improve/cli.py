@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
+import re
 import signal
 import subprocess
 import sys
@@ -9,15 +12,30 @@ import time
 from contextlib import ExitStack
 from importlib.metadata import version
 from pathlib import Path
+from sysconfig import get_path
+from typing import Any
 
-from .agent import host_proposer
+from .agent import SUPPORTED_HOSTS, Proposer, host_proposer
+from .check_evidence import CheckEvidence, evidence_line, readable
 from .delivery import check_signal_repo, export_reviewed, poll_github, publish_reviewed, queue_issue
-from .engine import BusyError, Engine
+from .engine import ACTIVE_FOCI, TRIAL_FOCI, BusyError, Engine, State, now
 from .inspection import default_state, inspect_project, inspection_text
 from .project import LoopError
 from .release import release_reviewed
-from .sandbox import SandboxError
-from .updates import active_trial, observe_revision, refresh_trial
+from .sandbox import SandboxError, require_trial_platform
+from .updates import active_trial, observe_revision, refresh_trial, schedule_origin_day
+
+
+def _pytest_summary(state: State) -> None:
+    if results := state.get("pytest_baseline"):
+        totals = {
+            key: sum(r["outcome"] == key for r in results.values())
+            for key in ("pass", "fail", "unknown")
+        }
+        print(
+            f"Pytest files at {state['base'][:12]}: {totals['pass']} passed, "
+            f"{totals['fail']} failed, {totals['unknown']} unconfirmed."
+        )
 
 
 def parser() -> argparse.ArgumentParser:
@@ -32,7 +50,10 @@ def parser() -> argparse.ArgumentParser:
     inspect = commands.add_parser(
         "inspect", help="Read a commit, its entry points and its architecture."
     )
-    inspect.add_argument("repo", type=Path, nargs="?", default=Path("."))
+    inspect.add_argument(
+        "repo", type=Path, nargs="?", default=Path(),
+        help="A checkout directory or a committed entry file.",
+    )
     inspect.add_argument("--revision", default="HEAD")
     inspect.add_argument(
         "--json", action="store_true", help="Print the complete machine-readable evidence."
@@ -43,10 +64,11 @@ def parser() -> argparse.ArgumentParser:
         "--config", type=Path, help="Override automatic discovery with frozen project checks."
     )
     initialize.add_argument("--revision", default="HEAD")
+    initialize.add_argument("--goal", help="Set the business goal before the first round.")
     initialize.add_argument(
-        "--host", choices=["codex", "pi"], help="Choose the installed proposal host."
+        "--host", choices=SUPPORTED_HOSTS, help="Choose the installed proposal host."
     )
-    initialize.add_argument("--focus", choices=["repairs", "structure"], default="repairs")
+    initialize.add_argument("--focus", choices=TRIAL_FOCI, default="repairs")
     for command, help_text in {
         "start": "Start a detached controller.",
         "stop": "Stop after the current attempt.",
@@ -57,12 +79,13 @@ def parser() -> argparse.ArgumentParser:
     }.items():
         command_parser = commands.add_parser(command, help=help_text)
         if command == "start":
+            command_parser.add_argument("--goal", help="Set the business goal for a new project trial.")
             command_parser.add_argument(
-                "--host", choices=["codex", "pi"], help="Choose the host for a new project trial."
+                "--host", choices=SUPPORTED_HOSTS, help="Choose the host for a new project trial."
             )
             command_parser.add_argument(
                 "--focus",
-                choices=["repairs", "structure"],
+                choices=TRIAL_FOCI,
                 help="Choose a focus for a new project trial.",
             )
         if command == "status":
@@ -79,14 +102,21 @@ def parser() -> argparse.ArgumentParser:
             command_parser.add_argument(
                 "--preserve-stop", action="store_true", help=argparse.SUPPRESS
             )
+            command_parser.add_argument("--start-installation", help=argparse.SUPPRESS)
     send = commands.add_parser("signal", help="Queue a new event from a project or test runner.")
     send.add_argument("id")
     send.add_argument("kind")
     send.add_argument("message")
-    configure = commands.add_parser("configure", help="Adjust the current goal and usage limits.")
+    configure = commands.add_parser(
+        "configure", help="Adjust the trial goal, investigation focus, proposal host, model or limits, or add a check."
+    )
     configure.add_argument("--goal")
+    configure.add_argument("--model", help="Choose the model for the next proposal in this trial.")
+    configure.add_argument("--host", choices=SUPPORTED_HOSTS, help="Choose the next proposal host.")
     configure.add_argument("--daily-calls", type=int)
     configure.add_argument("--max-pending", type=int)
+    configure.add_argument("--focus", choices=ACTIVE_FOCI)
+    configure.add_argument("--add-check", type=Path, help="Append one frozen check from JSON.")
     refresh = commands.add_parser(
         "refresh", help="Create a successor trial at another committed revision."
     )
@@ -127,15 +157,51 @@ def parser() -> argparse.ArgumentParser:
     return cli
 
 
+def _selected_proposer(engine: Engine) -> Proposer:
+    settings = engine.load()["settings"]
+    return host_proposer(settings.get("host", "codex"), settings.get("model"))
+
+
+def _queue_daily_check(engine: Engine) -> None:
+    day = now()[:10]
+    state = engine.load()
+    first = schedule_origin_day(engine, state)
+    event_id = f"scheduled-{day}"
+    if (
+        first
+        and first < day
+        and event_id not in state["processed"]
+        and not (engine.inbox / f"{event_id}.json").exists()
+    ):
+        engine.signal(event_id, "scheduled", "Recheck the project's daily offline checks.")
+
+
+def _remember_started_installation(engine: Engine, installation: str | None) -> None:
+    if not installation or not re.fullmatch(r"[0-9a-f]{64}", installation):
+        return
+    with engine.controller():
+        state = engine.load()
+        if state.get("controller_installation") or state.get("successor"):
+            return
+        if not Path.cwd().resolve().is_relative_to(Path(state["repo"]).resolve()):
+            return
+        state["controller_installation"] = installation
+        engine.save(state)
+
+
 def watch(
-    engine: Engine, stop: Path, *, preserve_stop: bool = False, github: str | None = None
+    engine: Engine,
+    stop: Path,
+    *,
+    preserve_stop: bool = False,
+    github: str | None = None,
+    installation: str | None = None,
 ) -> None:
     state = engine.load()
-    propose = host_proposer(state["settings"].get("host", "codex"), state["settings"]["model"])
     if github:
         check_signal_repo(engine, github)
     next_github_read = 0.0
-    next_inspection = 0.0
+    next_local_check = 0.0
     local_stop = stop
     with ExitStack() as locks:
         locks.enter_context(engine.controller("watcher"))
@@ -143,28 +209,21 @@ def watch(
             stop.unlink(missing_ok=True)
         while not stop.exists() and not local_stop.exists():
             try:
-                if state.get("follow_head") and time.monotonic() >= next_inspection:
-                    next_inspection = time.monotonic() + 10
-                    successor = observe_revision(engine)
-                    if successor:
-                        if successor.running():
-                            return
-                        locks.enter_context(successor.controller("watcher"))
-                        engine = successor
-                        state = engine.load()
-                        local_stop = engine.directory / "stop.requested"
-                        continue
-                    from .engine import now
-                    from .project import read_json
-
-                    day = now()[:10]
-                    first = read_json(engine.inbox / "startup.json")["created"][:10]
-                    if day != first:
-                        event_id = f"scheduled-{day}"
-                        if not (engine.inbox / f"{event_id}.json").exists():
-                            engine.signal(
-                                event_id, "scheduled", "Recheck the project's daily offline checks."
-                            )
+                _remember_started_installation(engine, installation)
+                installation = None
+                if time.monotonic() >= next_local_check:
+                    next_local_check = time.monotonic() + 10
+                    if state.get("follow_head"):
+                        successor = observe_revision(engine)
+                        if successor:
+                            if successor.running():
+                                return
+                            locks.enter_context(successor.controller("watcher"))
+                            engine = successor
+                            state = engine.load()
+                            local_stop = engine.directory / "stop.requested"
+                            continue
+                    _queue_daily_check(engine)
                 if github and time.monotonic() >= next_github_read:
                     next_github_read = time.monotonic() + 300
                     try:
@@ -176,7 +235,7 @@ def watch(
                             flush=True,
                         )
                 with engine.controller():
-                    if engine.step(propose):
+                    if engine.step(_selected_proposer(engine)):
                         continue
             except BusyError:
                 pass
@@ -203,6 +262,8 @@ def start(engine: Engine, stop: Path, github: str | None = None) -> None:
                 str(engine.directory),
                 "watch",
                 "--preserve-stop",
+                "--start-installation",
+                _controller_installation() or "",
                 *(["--github", github] if github else []),
             ],
             stdin=subprocess.DEVNULL,
@@ -220,11 +281,34 @@ def start(engine: Engine, stop: Path, github: str | None = None) -> None:
     raise LoopError(f"Controller did not start. See {engine.directory / 'watch.log'}.")
 
 
+def _controller_installation() -> str | None:
+    launcher = Path(sys.argv[0])
+    if launcher.name != "beaverloop":
+        launcher = Path(get_path("scripts")) / "beaverloop"
+    if not launcher.is_file():
+        return None
+    return hashlib.sha256(os.fsencode(launcher.resolve())).hexdigest()
+
+
+def _watch_installation(start_installation: str | None) -> str | None:
+    if start_installation is not None:
+        return start_installation
+    return _controller_installation()
+
+
 def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
     if args.command == "refresh":
         print(refresh_trial(engine, args.destination, args.revision).directory)
     elif args.command == "init":
-        engine.initialize(args.repo, args.config, args.revision, focus=args.focus, host=args.host)
+        engine.initialize(
+            args.repo,
+            args.config,
+            args.revision,
+            focus=args.focus,
+            host=args.host,
+            goal=args.goal,
+            controller_installation=_controller_installation(),
+        )
         print(f"Trial ready: {engine.worktree}")
     elif args.command == "export":
         print(export_reviewed(engine, args.destination))
@@ -240,6 +324,88 @@ def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
         print(release_reviewed(engine, args.repo, args.number, args.tag, args.head))
 
 
+def _configure_trial(engine: Engine, args: argparse.Namespace) -> None:
+    settings = (args.goal, args.daily_calls, args.max_pending, args.host, args.model)
+    adjust_settings = any(value is not None for value in settings)
+    if args.add_check is not None:
+        if adjust_settings or args.focus is not None:
+            raise LoopError("Use --add-check separately from other trial changes.")
+        engine.add_check(args.add_check)
+    elif args.focus is None:
+        engine.configure(
+            args.goal, args.daily_calls, args.max_pending, model=args.model, host=args.host
+        )
+    else:
+        if adjust_settings:
+            raise LoopError("Set --focus separately from goal, host, model and limit changes.")
+        engine.set_focus(args.focus)
+    print(engine.load()["activity"])
+
+
+def print_pending_rounds(rounds: list[dict[str, Any]]) -> None:
+    pending = [row for row in rounds if row["status"] == "pending"]
+    print(f"Rounds to review: {len(pending)}")
+    for row in pending:
+        print(f"  {row['number']}. {readable(row['summary'])} ({', '.join(row['paths'])})")
+        print(f"     Before: {readable(row['before'])}")
+        if row.get("verification"):
+            print(f"     Verified after change: {', '.join(row['verification'])}")
+
+
+def unconfirmed_summary(status: dict[str, Any]) -> str:
+    evidence: dict[str, CheckEvidence] = status["check_evidence"]
+    unscoped = sum(item.get("source") == "legacy" for item in evidence.values())
+    qualifier = f" ({unscoped} with unknown revision)" if unscoped else ""
+    return f"Unconfirmed checks: {len(status['inconclusive_checks'])}{qualifier}."
+
+
+def _print_status_summary(engine: Engine) -> None:
+    state = engine.load()
+    status: dict[str, Any] = engine.status(state=state)
+    print(
+        f"Background controller: {'running' if status['background_running'] else 'stopped'}.\n"
+        f"{status['activity']}\nWorktree: {status['worktree']}\nPending signals: {status['pending_signals']}. "
+        f"{unconfirmed_summary(status)} "
+        f"Model calls today: {status['agent_calls_today']}/{status['budget_limit']}.\n"
+        f"Goal: {readable(state['settings'].get('goal', 'unspecified'))}\n"
+        f"Next proposal model: {status['model'] or 'host default'} ({status['host']})."
+    )
+    _pytest_summary(state)
+    if checks := Engine.revision_notice(state).get("changed_or_unconfirmed_checks"):
+        print(f"Recheck prior evidence for {checks} on this revision.")
+    print(f"Trial revision: {status['base'][:12]}")
+    for field in ("inspection_only", "structure_note"):
+        if status[field]:
+            print(status[field])
+    _print_check_evidence(status)
+    print_pending_rounds(status["rounds"])
+
+
+def _print_check_evidence(status: dict[str, Any]) -> None:
+    if status["worktree_write_pending"]:
+        print("The worktree update is pending. These results belong to the recorded snapshots.")
+    if status["last_processed_signal"]:
+        print(f"Last processed signal: {status['last_processed_signal']}")
+    for name, item in status["check_evidence"].items():
+        print(evidence_line(name, item))
+
+
+def _check_start_settings(state: State, args: argparse.Namespace) -> None:
+    if args.host and state["settings"].get("host", "codex") != args.host:
+        raise LoopError(
+            f"This trial uses another host. Select it with 'beaverloop configure --host {args.host}'."
+        )
+    if args.focus and state.get("focus", "repairs") != args.focus:
+        raise LoopError(
+            "This trial already has a different focus. Use "
+            f"'beaverloop --state <new-directory> init . --focus {args.focus}' to keep both trials."
+        )
+    if args.goal is not None and args.goal != state["settings"].get("goal"):
+        raise LoopError(
+            "This trial already has a goal. Use 'beaverloop configure --goal <goal>' to change it."
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
@@ -251,15 +417,18 @@ def main(argv: list[str] | None = None) -> int:
                 else inspection_text(report)
             )
             return 0
-        if sys.platform != "darwin":
-            raise LoopError(
-                "Local improvement trials require macOS. Use 'beaverloop inspect' for read-only diagnosis."
-            )
+        require_trial_platform(args.command)
         directory = args.state or default_state(args.repo if args.command == "init" else Path.cwd())
         engine = Engine(directory)
         if args.state is None and args.command == "start" and not engine.directory.exists():
             engine.initialize(
-                Path.cwd(), None, "HEAD", focus=args.focus or "repairs", host=args.host
+                Path.cwd(),
+                None,
+                "HEAD",
+                focus=args.focus or "repairs",
+                host=args.host,
+                goal=args.goal,
+                controller_installation=_controller_installation(),
             )
         # Project commands use the same generation as status. An explicit state still
         # pins archived round operations; controller commands always follow the watcher.
@@ -270,33 +439,16 @@ def main(argv: list[str] | None = None) -> int:
             engine = active_trial(engine)
         stop = engine.directory / "stop.requested"
         if args.command == "configure":
-            engine.configure(args.goal, args.daily_calls, args.max_pending)
-            print(engine.load()["activity"])
+            _configure_trial(engine, args)
         elif args.command in {"refresh", "init", "export", "issue", "publish-pr", "release"}:
             _handle_project_command(engine, args)
         elif args.command == "preview":
             print(engine.preview(args.round))
         elif args.command == "status":
-            status = engine.status()
             if args.summary:
-                state = engine.load()
-                pending = [row for row in state["rounds"] if row["status"] == "pending"]
-                print(
-                    f"Background controller: {'running' if status['background_running'] else 'stopped'}.\n"
-                    f"{status['activity']}\nWorktree: {status['worktree']}\nPending signals: {status['pending_signals']}. "
-                    f"Unconfirmed checks: {len(state.get('inconclusive', {}))}. "
-                    f"Model calls today: {status['agent_calls_today']}/{status['budget_limit']}."
-                )
-                if status["inspection_only"]:
-                    print(status["inspection_only"])
-                if status["structure_note"]:
-                    print(status["structure_note"])
-                print(f"Rounds to review: {len(pending)}")
-                for row in pending:
-                    summary = " ".join(row["summary"].split())
-                    print(f"  {row['number']}. {summary}")
+                _print_status_summary(engine)
             else:
-                print(json.dumps(status, indent=2, ensure_ascii=False))
+                print(json.dumps(engine.status(), indent=2, ensure_ascii=False))
         elif args.command == "signal":
             queued = engine.signal(args.id, args.kind, args.message)
             print("Signal queued." if queued else "Signal already recorded.")
@@ -304,18 +456,7 @@ def main(argv: list[str] | None = None) -> int:
             engine.resume()
             print(engine.load()["activity"])
         elif args.command == "start":
-            if args.host and engine.load()["settings"].get("host", "codex") != args.host:
-                raise LoopError(
-                    "This trial uses another host. Select it in a new trial with 'init . --host "
-                    + args.host
-                    + "'."
-                )
-            if args.focus and engine.load().get("focus", "repairs") != args.focus:
-                raise LoopError(
-                    "This trial already has a different focus. Use 'beaverloop --state <new-directory> init . --focus "
-                    + args.focus
-                    + "' to keep both trials."
-                )
+            _check_start_settings(engine.load(), args)
             if args.state is None and engine.running() and not args.github:
                 print(f"Controller already running for {engine.worktree}.")
             else:
@@ -327,14 +468,18 @@ def main(argv: list[str] | None = None) -> int:
             stop.touch(exist_ok=True)
             print("Stop requested. The current attempt may finish.")
         elif args.command == "watch":
-            watch(engine, stop, preserve_stop=args.preserve_stop, github=args.github)
+            watch(
+                engine,
+                stop,
+                preserve_stop=args.preserve_stop,
+                github=args.github,
+                installation=_watch_installation(args.start_installation),
+            )
         elif args.command == "run":
             if engine.running():
                 raise BusyError("Stop the background controller before using run.")
             with engine.controller():
-                settings = engine.load()["settings"]
-                propose = host_proposer(settings.get("host", "codex"), settings["model"])
-                while engine.step(propose):
+                while engine.step(_selected_proposer(engine)):
                     pass
         else:
             if args.command == "reject" and not args.reason.strip():
