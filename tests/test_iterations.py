@@ -10,6 +10,7 @@ from self_improve.cli import main
 from self_improve.engine import FOCUS_EVIDENCE, Engine, now
 from self_improve.project import LoopError, git
 from self_improve.sandbox import ProbeResult
+from self_improve.updates import observe_revision
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -514,6 +515,67 @@ class IterationContracts(unittest.TestCase):
         self.assertIn("Summary", (self.engine.worktree / "page.html").read_text())
 
     @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
+    def test_rejected_visual_area_survives_two_revision_changes(self):
+        areas = {"topbar": "navigation", "sidebar": "navigation", "footer": "footer"}
+        checks = [
+            {
+                "id": name,
+                "argv": ["python3", "-c", "print(open('page.html').read(), end='')"],
+                "stdout": f"<p>{name}</p>",
+                "on": [name],
+                "preview": ["cat", "page.html"],
+                "area": area,
+            }
+            for name, area in areas.items()
+        ]
+        self.config.write_text(
+            json.dumps({"goal": "Review layout", "allow": ["page.html"], "checks": checks})
+        )
+        self.engine.initialize(self.repo, self.config, "HEAD")
+        calls = []
+
+        def propose(context, _timeout):
+            name = context["failed_check"]["id"]
+            calls.append(name)
+            return {"summary": name, "files": {"page.html": f"<p>{name}</p>"}}
+
+        def signal(trial, name):
+            trial.signal(name, name, f"Check {name}")
+            while trial.step(propose):
+                pass
+
+        signal(self.engine, "topbar")
+        self.engine.review(1, "Keep the existing navigation.")
+        trial = self.engine
+        for revision in ("first", "second"):
+            (self.repo / "helper.txt").write_text(revision)
+            git(
+                self.repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "commit", "-qam", revision,
+            )
+            trial = observe_revision(trial)
+            self.assertIsNotNone(trial)
+        signal(trial, "sidebar")
+        self.assertEqual(
+            calls, ["topbar"], "A rejected area must not consume another model call after handoff."
+        )
+        signal(trial, "footer")
+        self.assertEqual(calls, ["topbar", "footer"])
+        self.assertEqual([row["area"] for row in trial.load()["rounds"]], ["footer"])
+
+    def test_legacy_handoff_recovers_only_the_previously_rejected_area(self):
+        state = {
+            "rejected_checks": ["topbar"],
+            "rounds": [{"status": "reviewed", "check": "footer", "area": "footer"}],
+            "settings": {"checks": [{"id": "topbar", "area": "navigation"}]},
+        }
+        self.assertEqual(Engine.rejected_targets(state), ({"topbar"}, {"navigation"}))
+
+        state["rejected_areas"] = ["navigation"]
+        state["settings"]["checks"][0]["area"] = "sidebar"
+        self.assertEqual(Engine.rejected_targets(state), ({"topbar"}, {"navigation"}))
+
+    @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
     def test_review_preview_and_related_entry(self):
         main = {
             "id": "summary",
@@ -554,6 +616,7 @@ class IterationContracts(unittest.TestCase):
             name = c["failed_check"]["id"]
             calls.append(name)
             lessons_by_check[name] = {lesson["id"] for lesson in c["maintenance_lessons"]}
+            self.assertEqual("hold-narrowed-preview" in lessons_by_check[name], name == "summary")
             return {
                 "summary": name,
                 "files": {"page.html": "<details><summary>Summary</summary>Detail</details>"}

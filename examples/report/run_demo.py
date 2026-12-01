@@ -9,6 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from self_improve.agent import SUPPORTED_HOSTS
 from self_improve.engine import Engine
 from self_improve.project import git, snapshot
 from self_improve.sandbox import run_probe
@@ -36,7 +37,7 @@ def observe(engine: Engine, mode: str) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", choices=("codex", "pi"), default="codex")
+    parser.add_argument("--host", choices=SUPPORTED_HOSTS, default="codex")
     parser.add_argument("--model", help="Use a model available in the selected host.")
     args = parser.parse_args()
 

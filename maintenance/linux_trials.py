@@ -9,7 +9,7 @@ from pathlib import Path
 
 SUITES = (
     "sandbox", "cli", "engine", "structure_proof", "structural_trial", "iterations", "updates",
-    "pytest_trials", "inspection", "check_evidence",
+    "pytest_trials", "inspection", "check_evidence", "import_cycle",
     "benchmark", "maintenance_lessons", "cleanup_workflow", "self_maintainability",
 )
 

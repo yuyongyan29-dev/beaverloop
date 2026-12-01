@@ -1,4 +1,4 @@
 <view>
-  <text wx:if="{{count > 0}}" id="result">已选 {{count}} 件</text>
+  <view wx:if="{{count > 0}}" id="selection"><text id="result">已选 {{count}} 件</text></view>
   <text wx:else id="result">尚未选择</text>
 </view>

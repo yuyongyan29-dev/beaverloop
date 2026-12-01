@@ -34,18 +34,22 @@ def _applies(lesson: Lesson, paths: list[str], triggers: set[str]) -> bool:
     )
 
 
-def lessons_for(paths: list[str], kind: str, *, purpose: str = "") -> list[Lesson]:
+def lessons_for(
+    paths: list[str], kind: str, *, purpose: str = "", visual_review: bool = False
+) -> list[Lesson]:
     """Select conditional precedents from the installed package using metadata only."""
     document = json.loads(
         files("self_improve").joinpath("maintenance_lessons.json").read_text(encoding="utf-8")
     )
     if document["version"] != 1:
         raise ValueError("Unsupported maintenance lessons version.")
-    lessons = cast(list[Lesson], document["lessons"])
+    catalog = {lesson["id"]: lesson for lesson in cast(list[Lesson], document["lessons"])}
     if _within_scope(paths, kind, purpose):
         triggers = {kind, purpose, "*"}
-        matched = [lesson for lesson in lessons if _applies(lesson, paths, triggers)]
+        if visual_review:
+            triggers.add("visual-review")
+        matched = [lesson for lesson in catalog.values() if _applies(lesson, paths, triggers)]
         size = len(json.dumps(matched, ensure_ascii=False).encode("utf-8"))
         if size < MAX_PROPOSAL_LESSON_BYTES:
             return matched
-    return [lesson for lesson in lessons if lesson["id"] == "review-large-scope"]
+    return [catalog["review-large-scope"]]

@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 from self_improve.cli import _queue_daily_check, main
 from self_improve.engine import Engine, now
+from self_improve.maintenance_delivery import FILE as CLEANUP_RECEIPT
+from self_improve.maintenance_feed import FILE as MAINTENANCE_RECEIPT
 from self_improve.project import LoopError, git
 from self_improve.sandbox import ProbeResult
 from self_improve.updates import observe_revision, refresh_trial
@@ -52,6 +54,84 @@ class RevisionTests(unittest.TestCase):
             return ProbeResult(0, result, "")
 
         self.enterContext(patch.object(Engine, "check", side_effect=verify))
+
+    def test_first_proposal_after_handoff_receives_prior_verified_decisions_offline(self):
+        decision = {
+            "pr": 7, "head": self.base, "decision": "merge", "lesson_id": "merge-reviewed-head",
+            "outcome": "merged", "checks_at_decision": "verified", "missing_checks": [],
+            "missing_receipts": [], "source": "https://github.com/yuyongyan29-dev/beaverloop/pull/7",
+        }
+        receipt = {
+            "schema": 1,
+            "signal": "github-maintenance-42-1",
+            "scan_coverage": None,
+            "source_revision": self.base,
+            "decisions": [decision],
+        }
+        (self.engine.directory / MAINTENANCE_RECEIPT).write_text(json.dumps(receipt))
+        (self.repo / "note").write_text("change the observed source revision")
+        self.commit("advance")
+        successor = observe_revision(self.engine)
+        self.assertIsNotNone(successor)
+        self.assertEqual(
+            json.loads((successor.directory / MAINTENANCE_RECEIPT).read_text()), receipt
+        )
+        successor.signal("sample", "example", "Check the value")
+        seen = []
+
+        def propose(context, timeout):
+            seen.append(context["repository_decisions"])
+            return {"summary": "Fix the value", "files": {"value": "fixed"}}
+
+        for _ in successor.events(successor.load()):
+            successor.step(propose)
+        self.assertEqual(seen, [[decision]])
+
+    def test_first_proposal_after_handoff_marks_cleanup_evidence_as_inherited(self):
+        repository = "https://github.com/yuyongyan29-dev/beaverloop"
+        evidence = {
+            "status_at_delivery": "delivered",
+            "pr": 43,
+            "base": self.base,
+            "branch": f"maintenance/cleanup-{self.base[:12]}-123456789abc",
+            "source": f"{repository}/pull/43",
+            "delivered_head": "a" * 40,
+            "current_head": "b" * 40,
+            "current_state": "open",
+            "run": f"{repository}/actions/runs/42/attempts/1",
+        }
+        saved = {
+            "signal": "github-maintenance-42-1",
+            "receipt": {
+                "status": "open",
+                "base": self.base,
+                "pr": evidence["source"],
+                "head": evidence["delivered_head"],
+            },
+            "evidence": evidence,
+        }
+        (self.engine.directory / CLEANUP_RECEIPT).write_text(json.dumps(saved))
+        (self.engine.directory / MAINTENANCE_RECEIPT).write_text(json.dumps({
+            "schema": 1,
+            "signal": saved["signal"],
+            "source_revision": self.base,
+            "decisions": [],
+        }))
+        (self.repo / "note").write_text("advance the source revision")
+        self.commit("advance")
+        child = observe_revision(self.engine)
+        self.assertIsNotNone(child)
+        child.signal("sample", "example", "Check the value")
+        seen = []
+
+        def propose(context, timeout):
+            seen.append(context["repository_cleanup"])
+            return {"summary": "Fix the value", "files": {"value": "fixed"}}
+
+        while child.step(propose):
+            pass
+        self.assertEqual(seen, [{**evidence, "inherited": True}])
+        self.assertEqual(json.loads((self.engine.directory / CLEANUP_RECEIPT).read_text()), saved)
 
     def commit(self, message):
         git(self.repo, "add", ".")

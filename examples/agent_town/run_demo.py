@@ -12,6 +12,7 @@ from pathlib import Path
 from config import configuration
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from self_improve.agent import SUPPORTED_HOSTS
 from self_improve.project import LoopError, git, snapshot, tracked
 from self_improve.sandbox import SandboxError, run_probe
 
@@ -101,7 +102,7 @@ def checks_passed(row, names):
 def proposal_host(selected):
     if sys.platform != "darwin":
         raise ValueError("本地试改需要 macOS。移除 --improve 可复现原版的行为。")
-    candidates = (selected,) if selected else ("codex", "pi")
+    candidates = (selected,) if selected else SUPPORTED_HOSTS
     for host in candidates:
         if shutil.which(host):
             return host
@@ -112,7 +113,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, help="已有 Agent Town 仓库，可离线读取固定提交")
     parser.add_argument("--improve", action="store_true", help="调用已登录的助手试改，保留本地结果")
-    parser.add_argument("--host", choices=("codex", "pi"), help="试改使用的助手")
+    parser.add_argument("--host", choices=SUPPORTED_HOSTS, help="试改使用的助手")
     args = parser.parse_args()
     if args.host and not args.improve:
         parser.error("--host 需要同时指定 --improve")

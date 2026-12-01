@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from .engine import Engine, Round, State, editable, passed, token
+from .maintenance_delivery import refresh_cleanup
 from .maintenance_feed import REPOSITORY, import_latest
 from .project import LoopError, content_at, git, materialize, snapshot, write_json
 
@@ -91,7 +92,9 @@ def _export(engine: Engine, state: State, target: Path) -> Path:
         base_time = int(git(target, "show", "-s", "--format=%ct", "HEAD"))
         settings = state["settings"]
         checks = {c["id"]: c for c in settings["checks"]}
-        with snapshot(target, set(state["tracked"])) as baseline:
+        with snapshot(
+            target, engine.snapshot_paths(state, set(state["tracked"]), root=target)
+        ) as baseline:
             required = engine.passing_checks(baseline, settings, set(checks))
         withheld = {r["check"] for r in state["rounds"] if r["status"] != "reviewed"}
         for row in rows:
@@ -117,7 +120,8 @@ def _export(engine: Engine, state: State, target: Path) -> Path:
             )
             required.add(primary)
             required.update(set(row["verified_checks"]) - withheld)
-            with snapshot(target, set(git(target, "ls-files", "-z").split("\0")) - {""}) as frozen:
+            names = set(git(target, "ls-files", "-z").split("\0")) - {""}
+            with snapshot(target, engine.snapshot_paths(state, names, root=target)) as frozen:
                 for name in sorted(required):
                     if name not in checks or not passed(
                         engine.check(frozen, checks[name], settings), checks[name]
@@ -426,8 +430,15 @@ def _import_project_maintenance(engine: Engine, repo: str) -> None:
         completed = _api(
             f"repos/{repo}/actions/workflows/maintenance.yml/runs?branch=main&status=success&per_page=5"
         )
-        maintenance = import_latest(engine.directory, completed["workflow_runs"])
+        runs = completed["workflow_runs"]
+        maintenance = import_latest(engine.directory, runs)
         if maintenance:
+            base = next(
+                run["head_sha"]
+                for run in runs
+                if f"github-maintenance-{run['id']}-{run['run_attempt']}" == maintenance
+            )
+            refresh_cleanup(engine.directory, maintenance, base, _api)
             engine.signal(
                 maintenance, "maintenance", "Consult the verified repository maintenance history."
             )

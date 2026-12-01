@@ -9,6 +9,7 @@ import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from glob import has_magic
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
@@ -26,12 +27,14 @@ from .check_evidence import (
 from .discovery import discover_config, project_map
 from .frontend_context import frontend_context, reference_target, validate_references
 from .lessons import lessons_for
-from .maintenance_feed import prior_decisions
-from .native_checks import check_platform, platform_contract
-from .preview import comparison, render
+from .maintenance_delivery import prior_cleanup
+from .maintenance_feed import prior_decisions, prior_scan_coverage
+from .native_checks import check_platform, platform_contract, validate_platform_edit
+from .preview import comparison, render, reopen_comparison
 from .project import (
     Change,
     LoopError,
+    committed_blobs,
     committed_snapshot,
     config_allows,
     content_at,
@@ -95,6 +98,25 @@ class Event(TypedDict):
 RoundStatus = Literal["pending", "reviewed", "rejected", "blocked"]
 
 
+class ReplaySourceChanged(TypedDict):
+    reason: Literal["source-changed"]
+    paths: list[str]
+
+
+class ReplayCheckFailed(TypedDict):
+    reason: Literal["check-failed"]
+    check: str
+    observed: str
+
+
+class ReplayCheckMissing(TypedDict):
+    reason: Literal["check-missing"]
+    checks: list[str]
+
+
+ReplayFailure = ReplaySourceChanged | ReplayCheckFailed | ReplayCheckMissing
+
+
 class Round(TypedDict):
     number: int
     check: str
@@ -110,6 +132,7 @@ class Round(TypedDict):
     verification_order: NotRequired[int]
     verification_event: NotRequired[str]
     contract_sha256: NotRequired[str]
+    replay_failure: NotRequired[ReplayFailure]
 
 
 class PendingVerification(TypedDict):
@@ -151,6 +174,7 @@ class State(TypedDict):
     predecessor: NotRequired[str]
     revision_notice: NotRequired[dict[str, str]]
     rejected_checks: NotRequired[list[str]]
+    rejected_areas: NotRequired[list[str]]
     auto_discovery: NotRequired[bool]
     focus: NotRequired[str]
     structure_note: NotRequired[str]
@@ -272,7 +296,7 @@ def validate_settings(raw: object) -> Settings:
 
     host = raw.get("host", "codex")
     if host not in SUPPORTED_HOSTS:
-        raise LoopError("Choose codex or pi as the proposal host.")
+        raise LoopError(f"Choose a supported proposal host ({', '.join(SUPPORTED_HOSTS)}).")
     return {
         "host": host,
         "goal": raw["goal"],
@@ -317,6 +341,28 @@ def _investigation_context(state: State, check: Check, baseline: Path) -> dict[s
     return context
 
 
+def add_structure_check(
+    settings: Settings, contract: dict[str, Any], configured: bool, goal: str | None
+) -> Settings:
+    if any(
+        c["id"] == contract["id"] and c.get("platform") == contract["platform"]
+        for c in settings["checks"]
+    ):
+        return settings
+    return validate_settings(
+        {
+            **settings,
+            "goal": settings["goal"]
+            if configured
+            else _trial_goal(goal, "Preserve observed behavior while improving the verified Python structure."),
+            "allow": settings["allow"]
+            if configured
+            else sorted(set(settings["allow"] + contract["edit_paths"])),
+            "checks": [*settings["checks"], contract],
+        }
+    )
+
+
 class Engine:
     def __init__(self, directory: Path) -> None:
         self.directory = directory.resolve()
@@ -337,10 +383,8 @@ class Engine:
         goal: str | None = None,
         controller_installation: str | None = None,
     ) -> None:
-        if focus not in TRIAL_FOCI or (config and focus == "structure"):
-            raise LoopError(
-                "Use structure focus with automatic checks, or a custom checks configuration."
-            )
+        if focus not in TRIAL_FOCI:
+            raise LoopError("Choose repairs, structure, frontend, backend, database, or architecture focus.")
         root = Path(git(repo.resolve(), "rev-parse", "--show-toplevel").strip()).resolve()
         if self.directory == root or root in self.directory.parents:
             raise LoopError("Put the trial directory outside the original project.")
@@ -368,10 +412,12 @@ class Engine:
         settings["goal"] = _trial_goal(goal, settings["goal"])
         if host is not None:
             if host not in SUPPORTED_HOSTS:
-                raise LoopError("Choose codex or pi as the proposal host.")
+                raise LoopError(f"Choose a supported proposal host ({', '.join(SUPPORTED_HOSTS)}).")
             settings["host"] = host
-        elif not config and not shutil.which("codex") and shutil.which("pi"):
-            settings["host"] = "pi"
+        elif not config:
+            settings["host"] = next(
+                (candidate for candidate in SUPPORTED_HOSTS if shutil.which(candidate)), "codex"
+            )
         names = tracked(root, base)
         mapping = project_map(root, base)
         if self.directory.exists():
@@ -381,23 +427,15 @@ class Engine:
         pytest_baseline = freeze_pytest(root, base, names, settings, automatic=config is None)
         structure_note = ""
         if focus == "structure" and not inspection_only:
-            from .structure import select_structure
+            from .structure import select_structural_change
 
             try:
                 with committed_snapshot(root, base) as baseline:
-                    contract, structure_note = select_structure(baseline, settings["checks"])
-                if contract:
-                    settings = validate_settings(
-                        {
-                            **settings,
-                            "goal": _trial_goal(
-                                goal,
-                                "Preserve observable behavior and reduce verified Python decision complexity "
-                                "by extracting focused private helpers.",
-                            ),
-                            "checks": [*settings["checks"], contract],
-                        }
+                    contract, structure_note = select_structural_change(
+                        baseline, settings["checks"], settings["allow"] if config else None
                     )
+                if contract:
+                    settings = add_structure_check(settings, contract, config is not None, goal)
             except (LoopError, OSError, ValueError, SandboxError) as error:
                 structure_note = f"Could not confirm a behavior-tested structural change: {error}"
         state: State = {
@@ -539,6 +577,7 @@ class Engine:
             "worktree_write_pending": bool(state.get("pending_write")),
             "inconclusive_checks": unconfirmed_checks(evidence),
             "last_processed_signal": next(reversed(state["processed"]), None),
+            "repository_scan_coverage": prior_scan_coverage(self.directory),
             "project_map": self.map_with_changes(state),
             "feedback": state["feedback"],
             "budget_limit": state["settings"]["max_calls_per_day"],
@@ -625,6 +664,16 @@ class Engine:
             state["pending_write"] = []
             self.save(state)
 
+    def snapshot_paths(
+        self, state: State, names: set[str], *, root: Path | None = None
+    ) -> set[str]:
+        """Select the complete declared input set for a standalone native template trial."""
+        templates = _template_inputs(state)
+        if not templates:
+            return names
+        committed_blobs(root or self.worktree, state["base"], templates)
+        return templates
+
     def ensure_baseline(self, state: State) -> None:
         if git(self.worktree, "rev-parse", "HEAD").strip() != state["base"]:
             raise LoopError(
@@ -663,7 +712,7 @@ class Engine:
         if state.get("verifying"):
             self.ensure_baseline(state)
             names = set(state["tracked"]) | set(effective_changes(state["rounds"]))
-            with snapshot(self.worktree, names) as baseline:
+            with snapshot(self.worktree, self.snapshot_paths(state, names)) as baseline:
                 self.verify_proposal(state, baseline)
             return True
         queue = self.events(state)
@@ -678,10 +727,9 @@ class Engine:
         if event is None:
             return False
         self.ensure_baseline(state)
-        rejected = {row["check"] for row in state["rounds"] if row["status"] == "rejected"}
-        rejected.update(state.get("rejected_checks", []))
-        waiting_areas = {
-            row.get("area") for row in state["rounds"] if row["status"] in {"pending", "rejected"}
+        rejected, rejected_areas = self.rejected_targets(state)
+        waiting_areas = rejected_areas | {
+            row["area"] for row in state["rounds"] if row["status"] == "pending" and "area" in row
         }
         candidates = [
             item
@@ -695,7 +743,7 @@ class Engine:
             and ("area" not in item or item["area"] not in waiting_areas)
         ]
         names = set(state["tracked"]) | set(effective_changes(state["rounds"]))
-        with snapshot(self.worktree, names) as baseline:
+        with snapshot(self.worktree, self.snapshot_paths(state, names)) as baseline:
             focus = state.get("focus", "repairs")
             for check in sorted(candidates, key=lambda item: _check_focus(item) != focus):
                 if self.investigate(state, event, baseline, names, check, propose):
@@ -858,6 +906,23 @@ class Engine:
         return run_probe(root, tuple(check["argv"]), check["stdin"], settings["check_timeout"])
 
     @staticmethod
+    def rejected_targets(state: State) -> tuple[set[str], set[str]]:
+        checks = set(state.get("rejected_checks", []))
+        areas = set(state.get("rejected_areas", []))
+        if "rejected_areas" not in state:
+            areas.update(
+                check["area"]
+                for check in state["settings"]["checks"]
+                if check["id"] in checks and "area" in check
+            )
+        for row in state["rounds"]:
+            if row["status"] == "rejected":
+                checks.add(row["check"])
+                if "area" in row:
+                    areas.add(row["area"])
+        return checks, areas
+
+    @staticmethod
     def guards(state: State) -> set[str]:
         return set(state.get("inherited_guards", [])) | {
             check_id
@@ -957,10 +1022,13 @@ class Engine:
                     "failed_check": check,
                     "experience_cases": case_context(check.get("cases", [])),
                     "repository_decisions": prior_decisions(self.directory),
+                    "repository_cleanup": prior_cleanup(self.directory),
+                    "repository_scan_coverage": prior_scan_coverage(self.directory),
                     "maintenance_lessons": lessons_for(
                         list(sources),
                         event["kind"],
                         purpose=check.get("platform", {}).get("kind", check["id"]),
+                        visual_review="preview" in check,
                     ),
                     "observed": observed(before),
                     "protected_checks": sorted(protected),
@@ -1087,7 +1155,7 @@ class Engine:
         if not 1 <= number <= len(rows) or "preview_html" not in rows[number - 1]:
             raise LoopError("Choose a round with a visual preview.")
         target = self.directory / f"round-{number}-preview.html"
-        target.write_text(rows[number - 1]["preview_html"], encoding="utf-8")
+        target.write_text(reopen_comparison(rows[number - 1]["preview_html"]), encoding="utf-8")
         return target
 
     def configure(
@@ -1166,6 +1234,25 @@ class Engine:
             state["pause_reason"] = ""
             self.activity(state, "Reviewed regression pause released.")
 
+    def _replay_verification(
+        self, replay: Path, settings: Settings, required: set[str]
+    ) -> tuple[dict[str, str], ReplayFailure | None]:
+        verification: dict[str, str] = {}
+        for item in settings["checks"]:
+            name = item["id"]
+            if name not in required:
+                continue
+            result = self.check(replay, item, settings)
+            if not passed(result, item):
+                return verification, {
+                    "reason": "check-failed", "check": name, "observed": observed(result)
+                }
+            verification[name] = observed(result)
+        missing = sorted(required - verification.keys())
+        if missing:
+            return verification, {"reason": "check-missing", "checks": missing}
+        return verification, None
+
     def review(self, number: int, reject_reason: str | None) -> None:
         with self.controller():
             state = self.load()
@@ -1190,7 +1277,7 @@ class Engine:
             state["feedback"].append(reject_reason[:1000])
             settings = state["settings"]
             names = set(state["tracked"]) | set(previous)
-            with snapshot(self.worktree, names) as replay:
+            with snapshot(self.worktree, self.snapshot_paths(state, names)) as replay:
                 materialize(
                     replay,
                     [
@@ -1205,7 +1292,13 @@ class Engine:
                     if row["status"] not in {"pending", "reviewed"}:
                         continue
                     changes = row["changes"]
-                    if any(content_at(replay, item["path"]) != item["before"] for item in changes):
+                    changed_paths = sorted(
+                        item["path"]
+                        for item in changes
+                        if content_at(replay, item["path"]) != item["before"]
+                    )
+                    if changed_paths:
+                        row["replay_failure"] = {"reason": "source-changed", "paths": changed_paths}
                         row["status"] = "blocked"
                         continue
                     required = active | {row["check"]}
@@ -1228,14 +1321,9 @@ class Engine:
                         )
                     )
                     materialize(replay, changes)
-                    verification = {}
-                    for item in settings["checks"]:
-                        if item["id"] in required:
-                            result = self.check(replay, item, settings)
-                            if not passed(result, item):
-                                break
-                            verification[item["id"]] = observed(result)
-                    if verification.keys() != required:
+                    verification, failure = self._replay_verification(replay, settings, required)
+                    if failure:
+                        row["replay_failure"] = failure
                         materialize(
                             replay,
                             [
@@ -1265,7 +1353,7 @@ class Engine:
                     for path in sorted(previous.keys() | updated.keys())
                 ]
             self.activity(
-                state, f"Round {number} rejected. Independent rounds replayed and verified."
+                state, f"Round {number} rejected. See round status for replay results."
             )
             self.recover(state)
 
@@ -1315,6 +1403,23 @@ def _validate_trial_limits(daily: int | None, pending: int | None) -> None:
         raise LoopError("The pending round limit must be between 1 and 20.")
 
 
+def _template_inputs(state: State) -> set[str]:
+    settings = state["settings"]
+    if (
+        state.get("auto_discovery") is not False
+        or settings.get("frontend_references")
+        or any(map(has_magic, settings["allow"]))
+    ):
+        return set()
+    templates = set()
+    for check in settings["checks"]:
+        platform = check.get("platform", {})
+        if platform.get("kind") != "wechat-template" or "preview" in check:
+            return set()
+        templates.add(platform["file"])
+    return templates if set(settings["allow"]) <= templates else set()
+
+
 def contract_digest(settings: Settings) -> str:
     contract = {"checks": settings["checks"], "allow": settings["allow"]}
     if references := settings.get("frontend_references"):
@@ -1332,6 +1437,8 @@ def verifier_paths(check: Check, root: Path | None = None) -> set[str]:
     if platform.get("kind") in {"python-structure", "pytest"}:
         args.append(platform["test"])
         args.extend(platform.get("inputs", {}))
+    if platform.get("kind") == "python-import-cycle":
+        args.extend(platform["witness"]["argv"])
     preview = check.get("preview", [])
     if preview[:1] != ["cat"]:
         args.extend(preview)
@@ -1381,6 +1488,7 @@ def proposal_changes(
             changes.append({"path": name, "before": original, "after": value})
     if not changes or len(changes) > 10:
         raise LoopError("A proposal must change between one and ten allowed source files.")
+    validate_platform_edit(check.get("platform", {}), changes)
     return changes
 
 

@@ -105,6 +105,13 @@ def write_summary(head, event, scan, history):
         f"## BeaverLoop 维护检查\n\n提交 `{head}`。触发方式 `{event}`。",
         f"已记录 {len(scan['findings'])} 项静态信号，核对 {len(history)} 个合并请求。",
     ]
+    coverage = scan["coverage"].get("head")
+    if coverage:
+        summary.append(
+            f"Python 文件已完成 {coverage['python_scanned']}/{coverage['python_entries']}，"
+            f"{coverage['python_gaps']} 项待核实。"
+            f"另有 {coverage['other_entries']} 个条目不属于 Python 源码扫描范围。"
+        )
     for item in history:
         summary.append(
             f"- #{item['pr']} · {item['outcome']} · 当前验证标准下的证据 {item['checks']['status']}"
@@ -136,6 +143,7 @@ def main():
         "head": head,
         "base": base,
         "complete": scan["complete"],
+        "coverage": scan["coverage"],
         "counts": counts,
         "history": history,
         "lessons": lessons_for(paths, "pull_request" if base else "scheduled"),

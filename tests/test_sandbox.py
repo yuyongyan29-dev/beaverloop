@@ -151,6 +151,23 @@ class ProbeSandboxTests(unittest.TestCase):
         processes = subprocess.check_output(["ps", "-A", "-o", "args="])
         self.assertFalse(marker.encode() in processes, "a verification child is still running")
 
+    def test_cleanup_permission_error_keeps_the_output_limit_failure(self) -> None:
+        with (
+            patch("self_improve.sandbox.os.killpg", side_effect=PermissionError("denied")),
+            self.assertRaisesRegex(SandboxError, "output limit.*cleanup"),
+        ):
+            self.probe(
+                "import sys; sys.stderr.write('a' * int(sys.argv[1]))",
+                str(OUTPUT_LIMIT + 1),
+            )
+
+    def test_cleanup_permission_error_cannot_pass_a_successful_probe(self) -> None:
+        with (
+            patch("self_improve.sandbox.os.killpg", side_effect=PermissionError("denied")),
+            self.assertRaisesRegex(SandboxError, "process group cleanup"),
+        ):
+            self.probe("print('OK')")
+
     def test_missing_command_or_mutable_repository_never_runs(self) -> None:
         with self.assertRaisesRegex(SandboxError, "unknown-verification-command"):
             run_probe(self.snapshot, ("unknown-verification-command",), "", 2)
