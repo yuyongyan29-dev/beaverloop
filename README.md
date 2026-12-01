@@ -110,6 +110,7 @@ python examples/report/run_demo.py
 | [Mistune 开源复刻](examples/mistune/config.py) | 修复显式空参数被管道内容替换，优化普通 Markdown 的制表符处理；按固定输入重复采样 |
 | [JMESPath](https://github.com/jmespath/jmespath.py/tree/2812594e69d43098ef60f81f4efc404c071b0418) | 在该提交以结构模式启动，已有词法分析单测实际执行了目标函数的 54 行；候选改动将该函数的分支决策从 22 个降到 17 个，改前改后各通过 991 项原项目测试 |
 | [换模型继续修复回放](examples/agent_town_replay/) | 在真实前端与本机后端验收失败、空状态和恢复，核对两种模型交接时保留的实际行为 |
+| [Linkding 归档与旧库升级](examples/linkding_archive/) | 在独立工作树对照单条和批量归档与恢复，核对真实接口、旧库迁移和备份恢复 |
 | [Agent 小镇的动效](examples/agent_town_motion/) | 真实界面的等待标记和通知分两轮适配系统动效偏好。可直接重放验证过的补丁，也可让 BeaverLoop 从原版重新试跑 |
 | [报表双路径](examples/report/config.json) | 正常路径保持安静，重复导出触发第二轮，第一轮结果持续通过 |
 | [扩展弹窗](examples/extension/README.md)与[桌面窗口](examples/platforms/README.md) | 在临时测试浏览器核对静态扩展的实际文字；在 macOS 原生窗口点击控件、读取状态和耗时 |

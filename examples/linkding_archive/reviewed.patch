@@ -1,0 +1,16 @@
+diff --git a/bookmarks/services/bookmarks.py b/bookmarks/services/bookmarks.py
+index bcf0389..162e632 100644
+--- a/bookmarks/services/bookmarks.py
++++ b/bookmarks/services/bookmarks.py
+@@ -87,2 +87,5 @@
+ def archive_bookmark(bookmark: Bookmark):
++    if bookmark.is_archived:
++        return bookmark
++
+     bookmark.is_archived = True
+@@ -102,2 +105,5 @@
+ def unarchive_bookmark(bookmark: Bookmark):
++    if not bookmark.is_archived:
++        return bookmark
++
+     bookmark.is_archived = False
