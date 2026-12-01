@@ -2,6 +2,24 @@
   "version": 1,
   "lessons": [
     {
+      "id": "hold-unobserved-check",
+      "decision": "hold",
+      "kinds": ["return-to-trial", "check-evidence"],
+      "paths": ["src/self_improve/check_evidence.py"],
+      "when": "试跑进入等待，摘要根据候选清单、空的改动记录或旧版本的通过结果判断当前项目已经验证。",
+      "evidence": ["在同一提交混合运行通过、条件缺失、两次结果不同和还未触发的检查，关闭后只读取状态逐项核对。", "换版时保留新提交实跑的回归输出。退回后采用最近一次重放证据。文件写入中断时注明待恢复。双轮验收核对每轮的实际输出和状态。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/blob/fbce824dfb27b1a88b6849a4dc03566bd67d53d8/src/self_improve/engine.py#L610-L639"]
+    },
+    {
+      "id": "hold-partial-session-completion",
+      "decision": "hold",
+      "kinds": ["session.completed", "completed-turn"],
+      "paths": ["examples/agent_town/*"],
+      "when": "会话已显示完成，候选修复只验证了完成次数，仍有独立运行的子任务。",
+      "evidence": ["用同一组演示事件对照省略原因与显式正常结束，核对详情、报表计数和子任务可见性。", "重放结束事件只计一次，子任务自己结束后才消失。另验中断会清理子任务，下一轮继续复验已修的等待提示。"],
+      "sources": ["https://github.com/yuyongyan29-dev/agent-town/blob/b2f685a9bdbc32ba70f3405b249ef8e268497d34/README.md#L71-L87", "https://github.com/yuyongyan29-dev/agent-town/blob/b2f685a9bdbc32ba70f3405b249ef8e268497d34/server/store.js#L127-L135"]
+    },
+    {
       "id": "hold-hidden-fragment-destination",
       "decision": "hold",
       "kinds": ["form-navigation"],

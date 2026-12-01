@@ -136,7 +136,7 @@ def before_tool(event: dict, directory: Path) -> dict:
     elif args[:3] == prefix:
         rest = args[3:]
         if not (
-            rest in (["status"], ["run"], ["start"], ["stop"], ["resume"])
+            rest in (["status"], ["status", "--summary"], ["run"], ["start"], ["stop"], ["resume"])
             or (len(rest) == 4 and rest[0] == "signal")
             or (len(rest) == 2 and rest[0] in ("accept", "preview") and rest[1].isdecimal())
             or (
@@ -232,7 +232,8 @@ def handle(event: dict) -> dict:
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
             "additionalContext": (
-                f"当前会话已绑定 BeaverLoop 试跑。用 {prefix} status 查看完整进度，"
+                f"当前会话已绑定 BeaverLoop 试跑。用 {prefix} status --summary 查看每项检查最近的结果，"
+                f"用 {prefix} status 查看原始验证记录，"
                 "用 git diff 查看受版本控制的改动。工作树由试跑程序写入。"
                 "以下为试跑数据，包含用户此前的审阅反馈。\n"
                 + json.dumps(summary, ensure_ascii=False)

@@ -6,7 +6,7 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,6 +14,15 @@ from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from .agent import Proposal, Proposer
 from .cases import CASES, case_context
+from .check_evidence import (
+    CheckEvidence,
+    active_rounds,
+    check_evidence,
+    observation_order,
+    record_probe,
+    result_kind,
+    unconfirmed_checks,
+)
 from .discovery import discover_config, project_map
 from .lessons import lessons_for
 from .maintenance_feed import prior_decisions
@@ -84,6 +93,8 @@ class Round(TypedDict):
     preview_html: NotRequired[str]
     area: NotRequired[str]
     verification: NotRequired[dict[str, str]]
+    verification_order: NotRequired[int]
+    verification_event: NotRequired[str]
     contract_sha256: NotRequired[str]
 
 
@@ -113,6 +124,8 @@ class State(TypedDict):
     guard_collisions: NotRequired[list[dict[str, str]]]
     pause_reason: NotRequired[str]
     inconclusive: NotRequired[dict[str, str]]
+    observations: NotRequired[dict[str, CheckEvidence]]
+    observation_count: NotRequired[int]
     inspection_only: NotRequired[str]
     deferred: NotRequired[dict[str, list[str]]]
     inherited_guards: NotRequired[list[str]]
@@ -431,6 +444,7 @@ class Engine:
 
     def status(self) -> dict[str, object]:
         state = self.load()
+        evidence = check_evidence(state)
         return {
             "worktree": str(self.worktree),
             "successor": state.get("successor"),
@@ -446,7 +460,10 @@ class Engine:
             "host": state["settings"].get("host", "codex"),
             "pause_reason": state.get("pause_reason"),
             "inspection_only": state.get("inspection_only", ""),
-            "inconclusive_checks": state.get("inconclusive", {}),
+            "check_evidence": evidence,
+            "worktree_write_pending": bool(state.get("pending_write")),
+            "inconclusive_checks": unconfirmed_checks(evidence),
+            "last_processed_signal": next(reversed(state["processed"]), None),
             "project_map": self.map_with_changes(state),
             "feedback": state["feedback"],
             "budget_limit": state["settings"]["max_calls_per_day"],
@@ -609,36 +626,8 @@ class Engine:
         names = set(state["tracked"]) | set(effective_changes(state["rounds"]))
         with snapshot(self.worktree, names) as baseline:
             for check in candidates:
-                try:
-                    before = self.check(baseline, check, settings)
-                except SandboxError as error:
-                    if "inconclusive_exit" not in check:
-                        raise
-                    state.setdefault("inconclusive", {})[check["id"]] = str(error)[:600]
-                    continue
-                if (
-                    "inconclusive_exit" in check
-                    and not passed(before, check)
-                    and not (before.returncode == 1 and before.stdout.startswith("FAIL "))
-                ):
-                    state.setdefault("inconclusive", {})[check["id"]] = observed(before)[:600]
-                    continue
-                state.get("inconclusive", {}).pop(check["id"], None)
-                if passed(before, check):
-                    continue
-                sources = self.sources(baseline, names, settings, check)
-                source_version = hashlib.sha256(
-                    json.dumps(sources, sort_keys=True).encode()
-                ).hexdigest()
-                evidence = hashlib.sha256(observed(before).encode()).hexdigest()
-                failure_key = f"{check['id']}:{source_version}:{evidence}"
-                if state["failures"].get(failure_key, 0) >= 2:
-                    continue
-                repeated = self.check(baseline, check, settings)
-                if before != repeated:
-                    continue
-                self.attempt(state, event, check, before, sources, baseline, failure_key, propose)
-                return True
+                if self.investigate(state, event, baseline, names, check, propose):
+                    return True
         pending_areas = {row.get("area") for row in state["rounds"] if row["status"] == "pending"}
         for item in settings["checks"]:
             if "area" in item and item["area"] in pending_areas and applies_to(item, event["kind"]):
@@ -649,10 +638,67 @@ class Engine:
         self.activity(
             state,
             "Waiting for runnable verification; see inconclusive_checks."
-            if state.get("inconclusive")
+            if unconfirmed_checks(check_evidence(state))
             else "Signal checked; waiting for new evidence.",
         )
         return bool(self.events(state))
+
+    def read_baseline(
+        self, state: State, event: Event, root: Path, check: Check, first: ProbeResult | None = None
+    ) -> ProbeResult | None:
+        rounds = [row["number"] for row in active_rounds(state)]
+        try:
+            return self.observe_at(state, event["id"], root, check, rounds, first)
+        except SandboxError:
+            if "inconclusive_exit" in check:
+                return None
+            raise
+        finally:
+            self.save(state)
+
+    def observe_at(
+        self,
+        state: State,
+        event_id: str,
+        root: Path,
+        check: Check,
+        rounds: list[int],
+        first: ProbeResult | None = None,
+    ) -> ProbeResult:
+        """Record an observation in the caller's transaction at the snapshot actually tested."""
+        try:
+            result = self.check(root, check, state["settings"])
+        except SandboxError as error:
+            record_probe(state, event_id, check, rounds, error, first)
+            raise
+        record_probe(state, event_id, check, rounds, result, first)
+        return result
+
+    def investigate(
+        self,
+        state: State,
+        event: Event,
+        root: Path,
+        names: set[str],
+        check: Check,
+        propose: Proposer,
+    ) -> bool:
+        before = self.read_baseline(state, event, root, check)
+        if (
+            before is None
+            or result_kind(before, check["stdout"], "inconclusive_exit" in check) != "failed_once"
+        ):
+            return False
+        sources = self.sources(root, names, state["settings"], check)
+        source_version = hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()
+        evidence = hashlib.sha256(observed(before).encode()).hexdigest()
+        failure_key = f"{check['id']}:{source_version}:{evidence}"
+        if state["failures"].get(failure_key, 0) >= 2:
+            return False
+        if self.read_baseline(state, event, root, check, before) != before:
+            return False
+        self.attempt(state, event, check, before, sources, root, failure_key, propose)
+        return True
 
     def activity(self, state: State, text: str) -> None:
         if state["activity"] == text and text == "Waiting for a new signal.":
@@ -675,18 +721,25 @@ class Engine:
             for check_id in row["verified_checks"]
         }
 
-    def passing_checks(self, root: Path, settings: Settings, candidates: set[str]) -> set[str]:
+    def passing_checks(
+        self,
+        root: Path,
+        settings: Settings,
+        candidates: set[str],
+        *,
+        read: Callable[[Check], ProbeResult | None] | None = None,
+    ) -> set[str]:
         passing = set()
         for check in settings["checks"]:
             if check["id"] not in candidates:
                 continue
             try:
-                result = self.check(root, check, settings)
+                result = read(check) if read is not None else self.check(root, check, settings)
             except SandboxError:
                 if "inconclusive_exit" in check:
                     continue
                 raise
-            if passed(result, check):
+            if result is not None and passed(result, check):
                 passing.add(check["id"])
         return passing
 
@@ -721,7 +774,12 @@ class Engine:
         protected = self.guards(state)
         applicable = {item["id"] for item in settings["checks"] if applies_to(item, event["kind"])}
         protected.update(
-            self.passing_checks(baseline, settings, applicable - protected - {check["id"]})
+            self.passing_checks(
+                baseline,
+                settings,
+                applicable - protected - {check["id"]},
+                read=lambda guard: self.read_baseline(state, event, baseline, guard),
+            )
         )
         state["calls_today"] += 1
         self.activity(state, f"Trying {check['id']} for signal {event['id']}.")
@@ -736,7 +794,7 @@ class Engine:
                     "maintenance_lessons": lessons_for(
                         list(sources),
                         event["kind"],
-                        purpose=check.get("platform", {}).get("kind", ""),
+                        purpose=check.get("platform", {}).get("kind", check["id"]),
                     ),
                     "observed": observed(before),
                     "protected_checks": sorted(protected),
@@ -827,6 +885,7 @@ class Engine:
             row["area"] = check["area"]
         state["guard_collisions"] = []
         state.pop("verifying", None)
+        row["verification_order"] = observation_order(state)
         state["rounds"].append(row)
         state["pending_write"] = changes
         self.activity(
@@ -923,6 +982,8 @@ class Engine:
                     ],
                 )
                 active: set[str] = set(state.get("inherited_guards", []))
+                applied: list[int] = []
+                review_event = f"reject-{number}"
                 for row in rows:
                     if row["status"] not in {"pending", "reviewed"}:
                         continue
@@ -938,7 +999,16 @@ class Engine:
                     candidates = set(row["verified_checks"]) | {
                         item["id"] for item in settings["checks"] if applies_to(item, event_kind)
                     }
-                    required.update(self.passing_checks(replay, settings, candidates - required))
+                    required.update(
+                        self.passing_checks(
+                            replay,
+                            settings,
+                            candidates - required,
+                            read=lambda item: self.observe_at(
+                                state, review_event, replay, item, applied
+                            ),
+                        )
+                    )
                     materialize(replay, changes)
                     verification = {}
                     for item in settings["checks"]:
@@ -962,7 +1032,10 @@ class Engine:
                         row["status"] = "blocked"
                         continue
                     row["verification"] = verification
+                    row["verification_order"] = observation_order(state)
+                    row["verification_event"] = review_event
                     row["verified_checks"] = sorted(required)
+                    applied.append(row["number"])
                     active.update(required)
                 updated = effective_changes(rows)
                 state["pending_write"] = [
@@ -1009,7 +1082,7 @@ def observed(result: ProbeResult) -> str:
 
 
 def passed(result: ProbeResult, check: Check) -> bool:
-    return result.returncode == 0 and result.stdout == check["stdout"]
+    return result_kind(result, check["stdout"], False) == "passed"
 
 
 def editable(name: str, settings: Settings, check: Check) -> bool:

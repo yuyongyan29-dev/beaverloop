@@ -104,6 +104,11 @@ class RevisionTests(unittest.TestCase):
             (new_base, str(self.engine.directory), []),
         )
         self.assertEqual(child["inherited_guards"], ["value"])
+        proof = next_trial.status()["check_evidence"]["value"]
+        self.assertEqual(
+            (proof["outcome"], proof["event"]), ("passed", "revision-" + child["base"])
+        )
+        self.assertIn("fixed", proof["first"])
         self.assertEqual(next_trial.guards(child), {"value"})
         self.assertEqual(child["feedback"], ["Keep the original output format."])
         self.assertEqual(child["calls_today"], 5)
@@ -188,6 +193,9 @@ class RevisionTests(unittest.TestCase):
         state = child.load()
         self.assertEqual(state["rounds"], [])
         self.assertEqual(state["inherited_guards"], [])
+        proof = child.status()["check_evidence"]["value"]
+        self.assertEqual(proof["outcome"], "failed_once")
+        self.assertIn("another implementation", proof["first"])
         revisit = [event for event in child.events(state) if event["kind"] == "regression"]
         self.assertEqual(revisit[0]["checks"], ["value"])
         self.assertEqual(self.probes, ["another implementation"])
@@ -199,7 +207,9 @@ class RevisionTests(unittest.TestCase):
         (self.repo / "guard.py").write_text("# looser verifier")
         (self.repo / "value").write_text("fixed")
         self.commit("changed acceptance contract")
-        child = observe_revision(self.engine).load()
+        result = observe_revision(self.engine)
+        child = result.load()
+        self.assertEqual(result.status()["check_evidence"]["value"], {"outcome": "unrecorded"})
         self.assertEqual(child["inherited_guards"], [])
         self.assertIn("value", child["revision_notice"]["changed_or_unconfirmed_checks"])
 

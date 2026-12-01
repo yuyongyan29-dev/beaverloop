@@ -9,8 +9,10 @@ import time
 from contextlib import ExitStack
 from importlib.metadata import version
 from pathlib import Path
+from typing import Any
 
 from .agent import host_proposer
+from .check_evidence import CheckEvidence, evidence_line, readable
 from .delivery import check_signal_repo, export_reviewed, poll_github, publish_reviewed, queue_issue
 from .engine import BusyError, Engine
 from .inspection import default_state, inspect_project, inspection_text
@@ -32,7 +34,10 @@ def parser() -> argparse.ArgumentParser:
     inspect = commands.add_parser(
         "inspect", help="Read a commit, its entry points and its architecture."
     )
-    inspect.add_argument("repo", type=Path, nargs="?", default=Path("."))
+    inspect.add_argument(
+        "repo", type=Path, nargs="?", default=Path("."),
+        help="A checkout directory or a committed entry file.",
+    )
     inspect.add_argument("--revision", default="HEAD")
     inspect.add_argument(
         "--json", action="store_true", help="Print the complete machine-readable evidence."
@@ -240,6 +245,43 @@ def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
         print(release_reviewed(engine, args.repo, args.number, args.tag, args.head))
 
 
+def print_pending_rounds(rounds: list[dict[str, Any]]) -> None:
+    pending = [row for row in rounds if row["status"] == "pending"]
+    print(f"Rounds to review: {len(pending)}")
+    for row in pending:
+        print(f"  {row['number']}. {readable(row['summary'])} ({', '.join(row['paths'])})")
+        print(f"     Before: {readable(row['before'])}")
+        if row.get("verification"):
+            print(f"     Verified after change: {', '.join(row['verification'])}")
+
+
+def unconfirmed_summary(status: dict[str, Any]) -> str:
+    evidence: dict[str, CheckEvidence] = status["check_evidence"]
+    unscoped = sum(item.get("source") == "legacy" for item in evidence.values())
+    qualifier = f" ({unscoped} with unknown revision)" if unscoped else ""
+    return f"Unconfirmed checks: {len(status['inconclusive_checks'])}{qualifier}."
+
+
+def print_summary(status: dict[str, Any]) -> None:
+    print(
+        f"Background controller: {'running' if status['background_running'] else 'stopped'}.\n"
+        f"{status['activity']}\nWorktree: {status['worktree']}\nPending signals: {status['pending_signals']}. "
+        f"{unconfirmed_summary(status)} "
+        f"Model calls today: {status['agent_calls_today']}/{status['budget_limit']}."
+    )
+    print(f"Trial revision: {status['base'][:12]}")
+    if status["worktree_write_pending"]:
+        print("The worktree update is pending. These results belong to the recorded snapshots.")
+    for field in ("inspection_only", "structure_note"):
+        if status[field]:
+            print(status[field])
+    if status["last_processed_signal"]:
+        print(f"Last processed signal: {status['last_processed_signal']}")
+    for name, item in status["check_evidence"].items():
+        print(evidence_line(name, item))
+    print_pending_rounds(status["rounds"])
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
@@ -279,22 +321,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "status":
             status = engine.status()
             if args.summary:
-                state = engine.load()
-                pending = [row for row in state["rounds"] if row["status"] == "pending"]
-                print(
-                    f"Background controller: {'running' if status['background_running'] else 'stopped'}.\n"
-                    f"{status['activity']}\nWorktree: {status['worktree']}\nPending signals: {status['pending_signals']}. "
-                    f"Unconfirmed checks: {len(state.get('inconclusive', {}))}. "
-                    f"Model calls today: {status['agent_calls_today']}/{status['budget_limit']}."
-                )
-                if status["inspection_only"]:
-                    print(status["inspection_only"])
-                if status["structure_note"]:
-                    print(status["structure_note"])
-                print(f"Rounds to review: {len(pending)}")
-                for row in pending:
-                    summary = " ".join(row["summary"].split())
-                    print(f"  {row['number']}. {summary}")
+                print_summary(status)
             else:
                 print(json.dumps(status, indent=2, ensure_ascii=False))
         elif args.command == "signal":

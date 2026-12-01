@@ -95,6 +95,7 @@ class HookTests(unittest.TestCase):
             ("Bash", {"command": "python3"}),
             ("mcp__fs__write", {"path": str(target)}),
             ("Bash", {"command": f"beaverloop --state {self.repo} status"}),
+            ("Bash", {"command": f"beaverloop --state {self.engine.directory} status --unused"}),
             ("Bash", {"command": "git diff ; echo extra"}),
         ]:
             with self.subTest(name=name, args=args):
@@ -120,6 +121,7 @@ class HookTests(unittest.TestCase):
         with patch("shutil.which", return_value=runner):
             for rest in (
                 ["status"],
+                ["status", "--summary"],
                 ["run"],
                 ["resume"],
                 ["signal", "event", "feedback", "hello"],

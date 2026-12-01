@@ -71,12 +71,12 @@ class IterationContracts(unittest.TestCase):
             "stdout": "True\n",
             "on": ["startup"],
             "edit_paths": ["page.html"],
-            "related": ["other"],
+            "related": ["form-navigation"],
             "preview": ["cat", "page.html"],
             "area": "details",
         }
         other = {
-            "id": "other",
+            "id": "form-navigation",
             "argv": ["python3", "-c", "print(open('helper.txt').read(), end='')"],
             "stdout": "yes",
             "on": ["other-event"],
@@ -93,10 +93,12 @@ class IterationContracts(unittest.TestCase):
         )
         self.engine.initialize(self.repo, self.config, "HEAD")
         calls = []
+        lessons_by_check = {}
 
         def propose(c, _timeout):
             name = c["failed_check"]["id"]
             calls.append(name)
+            lessons_by_check[name] = {lesson["id"] for lesson in c["maintenance_lessons"]}
             return {
                 "summary": name,
                 "files": {"page.html": "<details><summary>Summary</summary>Detail</details>"}
@@ -106,12 +108,16 @@ class IterationContracts(unittest.TestCase):
 
         while self.engine.step(propose):
             pass
-        self.assertEqual(calls, ["summary", "other"])
+        self.assertEqual(calls, ["summary", "form-navigation"])
+        self.assertNotIn("hold-hidden-fragment-destination", lessons_by_check["summary"])
+        self.assertIn("hold-hidden-fragment-destination", lessons_by_check["form-navigation"])
         page = self.engine.preview(1).read_text()
         self.assertIn("改动前", page)
         self.assertIn("本轮方案", page)
         self.assertEqual(page.count("<iframe sandbox"), 2)
-        self.assertEqual(self.engine.load()["rounds"][1]["verified_checks"], ["other", "summary"])
+        self.assertEqual(
+            self.engine.load()["rounds"][1]["verified_checks"], ["form-navigation", "summary"]
+        )
         self.engine.review(1, "Keep the layout.")
         self.assertEqual(self.engine.load()["rounds"][0]["status"], "rejected")
         self.assertIn("Keep the layout.", self.engine.status()["feedback"])

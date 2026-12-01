@@ -20,6 +20,8 @@ uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/dow
 
 The inventory reads the committed version. It lists entry points, test files, candidate checks, and Python architecture findings. At this point zero project tests have run.
 
+With the current source installation, you can pass a committed entry file directly, for example `beaverloop inspect server/index.js --json`. The report records it as `selected_entry` and identifies its checkout and revision.
+
 **Run existing offline tests in a temporary copy.** Export the exact commit from the report's `revision` to a temporary directory outside the checkout. Run the project's documented offline test command there, or use the standard runner for a recognized Python `unittest` or Node.js `node:test` file. If inspection finds no supported checks, report why zero ran. If a candidate is blocked, say what it needs.
 
 **Report the results in plain language.** Say what the scan found, which tests actually ran and how they turned out, and what remains unconfirmed.
@@ -35,6 +37,7 @@ These results come from pinned baselines and independently checked candidates. T
 | Case | Before | After | Evidence or replay |
 | --- | --- | --- | --- |
 | Report export and retry | The CSV columns were out of order. A retry wrote 2 files. | Round 1 fixed the columns and retries still wrote duplicate files. Round 2 returned the first file without rewriting it and passed the original export check. | [Offline replay](#replay-the-report-example) |
+| Agent Town session status | Finishing one tool cleared the waiting indicator for another. Ending a session also lost the completion count or hid a task still running. | The first round kept the waiting indicator. The second rechecked it, counted the completion once, and kept the running task visible. | [Replay from the public project entry](examples/agent_town/README.md) |
 | Agent Town playback | An empty response and a 503 produced the same message. | The page distinguished failure from an empty list, supported keyboard retry, and sent 1 request while playback was already loading. | [Browser replay](examples/agent_town_replay/README.md) · [Recorded results](examples/agent_town_replay/evidence/results.json) |
 | Agent Town reduced motion | The waiting marker bounced every 0.9 s and notices still slid for 0.3 s with reduced motion enabled. | The marker became still and notices appeared and disappeared without sliding. The second round rechecked the marker, and standard motion kept its original behavior. | [Browser replay](examples/agent_town_motion/README.md) |
 | Linkding bookmark archive and restore | Repeated requests updated timestamps, so incremental sync received the same bookmark again. | Single and bulk operations updated only records whose state changed. The trial also verified migration from an older SQLite database and replay after restoring a backup. | [Three-phase replay](examples/linkding_archive/README.md) |
@@ -92,7 +95,7 @@ npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent
 npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent pi --global --yes
 ```
 
-To begin an improvement trial, open a new assistant session in the project and ask it to start a trial in a separate worktree.
+To begin an improvement trial, open a new assistant session in the project and ask it to start a trial in a separate worktree. If inspection found zero candidates, give it a public usage example or a local product entry and ask it to verify one real operation with test data before changing the project. The [Agent Town replay](examples/agent_town/README.md) follows this path.
 
 For Codex, you can install the optional plugin and review and enable its session hooks in Codex Hooks settings.
 
@@ -120,7 +123,7 @@ Give each real event a stable ID so retries of the same event are deduplicated. 
 
 ## Review and continue
 
-- Use `status` to see the trial worktree, baseline evidence, verified checks, pending rounds, and model calls. Review changes in that worktree. Use `accept 1` to mark a round reviewed or `reject 1 --reason '…'` to remove it and replay applicable later rounds.
+- Use `status` to see the trial worktree, baseline evidence, verified checks, pending rounds, and model calls. With a source installation, `status --summary` shows each check's last result, the event that produced it, and any missing evidence, including trials that made no changes. Review changes in that worktree. Use `accept 1` to mark a round reviewed or `reject 1 --reason '…'` to remove it and replay applicable later rounds.
 - The default review limit is three pending rounds. Repeated failures cool down, and changes that repeatedly break earlier checks in overlapping files pause the controller. Use `resume` after reviewing the reason. An interrupted verification resumes from its saved attempt. Set a budget with `configure --daily-calls 3 --max-pending 2`.
 - Checks can refer to reusable `cases` for retries, explicit empty values, latency, form navigation, and empty states. A current source installation also includes `status-motion`. Use `related` to recheck similar entry points and `area` plus `preview` to review an offline before-and-after HTML preview. Use `preview 1` after the candidate passes. The preview supports native HTML interaction, and project scripts are disabled.
 - When the source gains commits, the watcher can start a new worktree and carry forward repeatable regressions, feedback, and the current day's usage. Pending review or manual edits can hold the transition. An explicit historical commit pins the starting point. Use an explicit old state directory to review or export historical rounds.

@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import cast
 
-from .engine import Engine, Event, State, now, passed
+from .engine import Check, Engine, Event, State, now
 from .project import LoopError, config_allows, git, read_json, snapshot, write_json
 from .sandbox import SandboxError
 
@@ -52,6 +52,14 @@ def _register(engine: Engine, state: State, child: Engine, sha: str) -> None:
 
 def _event(child: Engine, event: Event) -> None:
     write_json(child.inbox / (event["id"] + ".json"), event)
+
+
+def _guard_result(child: Engine, new: State, fresh: Path, check: Check) -> str:
+    try:
+        child.observe_at(new, f"revision-{new['base']}", fresh, check, [])
+    except SandboxError:
+        return "inconclusive"
+    return new["observations"][check["id"]]["outcome"]
 
 
 def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
@@ -107,6 +115,7 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     inherited: set[str] = set()
     unconfirmed: set[str] = set()
     failing: set[str] = set()
+    outcomes = {"passed": inherited, "failed_once": failing, "inconclusive": unconfirmed}
     if guarded:
         with snapshot(child.worktree, set(new["tracked"])) as fresh:
             for check_id in sorted(guarded):
@@ -120,12 +129,7 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
                 if changed_inputs or changed.intersection(protected_args):
                     unconfirmed.add(check_id)
                     continue
-                try:
-                    green = passed(child.check(fresh, check, new["settings"]), check)
-                except SandboxError:
-                    unconfirmed.add(check_id)
-                else:
-                    (inherited if green else failing).add(check_id)
+                outcomes[_guard_result(child, new, fresh, check)].add(check_id)
     new["inherited_guards"] = sorted(inherited)
     new["revision_notice"] = {
         "sha": new["base"],

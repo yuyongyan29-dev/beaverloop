@@ -12,6 +12,9 @@ from self_improve.lessons import lessons_for
 from self_improve.project import git
 
 REPO = "https://github.com/yuyongyan29-dev/beaverloop"
+AGENT_TOWN = (
+    "https://github.com/yuyongyan29-dev/agent-town/blob/b2f685a9bdbc32ba70f3405b249ef8e268497d34"
+)
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "report"
 
 
@@ -43,8 +46,11 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 f"{REPO}/pull/3",
                 f"{REPO}/pull/4",
                 f"{REPO}/pull/6",
+                f"{REPO}/blob/fbce824dfb27b1a88b6849a4dc03566bd67d53d8/src/self_improve/engine.py#L610-L639",
                 f"{REPO}/actions/runs/46409119810",
                 f"{REPO}/actions/runs/46418216613",
+                f"{AGENT_TOWN}/README.md#L71-L87",
+                f"{AGENT_TOWN}/server/store.js#L127-L135",
             },
         )
         self.assertLess(len(json.dumps(lessons, ensure_ascii=False).encode()), 10_000)
@@ -62,6 +68,8 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 "review-automation-authority",
             ),
             (["src/self_improve/web_entry.py"], "scheduled", "hold-hidden-fragment-destination"),
+            (["examples/agent_town/completion.mjs"], "scheduled", "hold-partial-session-completion"),
+            ([], "session.completed", "hold-partial-session-completion"),
             ([], "permissions", "review-external-instructions"),
             (["tests/test_devices.py"], "scheduled", "hold-incomplete-platform-check"),
             ([], "github.ci", "hold-incomplete-platform-check"),
@@ -75,6 +83,10 @@ class MaintenanceLessonsTests(unittest.TestCase):
         self.assertEqual(
             ids(["app.py"], "github.issue", purpose="python-structure"),
             {"review-external-instructions", "merge-preserved-behavior", "merge-observed-refactor"},
+        )
+        self.assertIn(
+            "hold-partial-session-completion",
+            ids(["server/store.js"], "related", purpose="completed-turn"),
         )
 
     def test_oversize_scope_cannot_hide_sensitive_files_after_the_cutoff(self):
