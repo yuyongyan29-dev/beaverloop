@@ -1,0 +1,9 @@
+--- a/report.py
++++ b/report.py
+@@ -13,5 +13,5 @@
+     with artifact.open("w", encoding="utf-8", newline="") as stream:
+         report = csv.writer(stream)
+-        report.writerow(("amount", "customer"))
++        report.writerow(("customer", "amount"))
+         report.writerows((("Ada", 12), ("Lin", 30)))
+     return artifact
