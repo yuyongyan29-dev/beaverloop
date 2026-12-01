@@ -4,31 +4,29 @@
 
 English · [简体中文](README.zh-CN.md)
 
-BeaverLoop turns reproducible problems in existing software into changes you can review. It checks the project's current behavior, asks Codex or Pi for a scoped change in a separate Git worktree, and reruns saved checks before showing you the result.
-
-[Read-only diagnosis](#quick-start) · [Before and after](#before-and-after) · [Assistant setup](#use-with-your-assistant) · [Review and continue](#review-and-continue) · [Contribute](#contributing)
-
 ## Quick start
 
-**“Tell me what this project can verify right now. Leave it unchanged.”** Give your assistant this page and ask from inside the project you want to check. With Git, Python 3.11 or later, and uv, run the full command below in that project. It uses the published release in a temporary environment on macOS, Linux, and Windows without installing an assistant plugin.
+### Read-only diagnosis
+
+Give your coding assistant [this section of the homepage](https://github.com/yuyongyan29-dev/beaverloop#read-only-diagnosis) and ask from inside the project you want to check.
+
+> Tell me what this project can verify right now. Leave it unchanged.
+
+**Start with the inventory.** Run this full command in the project you want to check before running its tests. It uses the published BeaverLoop release in a temporary environment on macOS, Linux, and Windows. You need Git, Python 3.11 or later, and uv.
 
 ```sh
 uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.2/beaverloop-0.3.2-py3-none-any.whl beaverloop inspect . --json
 ```
 
-This command reads the project's committed version and reports recognized entry points, test files, candidate checks, and Python architecture findings. It runs zero project tests.
+The inventory reads the committed version. It lists entry points, test files, candidate checks, and Python architecture findings. At this point zero project tests have run.
 
-For a read-only diagnosis, run any identifiable existing offline tests only in a temporary copy of the commit reported by inspection. Use the project's test instructions or the standard runner for a recognized Python `unittest` or Node.js `node:test` file. If inspection finds no supported checks, finish with its findings and the reason zero checks ran. If a recognized check cannot run in the temporary copy, report what blocked it. Tell the user in plain language what you found, which checks actually ran and their results, and what remains unconfirmed. The report replay below demonstrates BeaverLoop itself.
+**Run existing offline tests in a temporary copy.** Export the exact commit from the report's `revision` to a temporary directory outside the checkout. Run the project's documented offline test command there, or use the standard runner for a recognized Python `unittest` or Node.js `node:test` file. If inspection finds no supported checks, report why zero ran. If a candidate is blocked, say what it needs.
 
-**Replay two rounds without a model.** From a fresh checkout of this repository, run the report sample. Use `py -3` if that is your Python launcher on Windows.
+**Report the results in plain language.** Say what the scan found, which tests actually ran and how they turned out, and what remains unconfirmed.
 
-```sh
-git clone https://github.com/yuyongyan29-dev/beaverloop.git
-cd beaverloop
-python3 examples/report/replay.py
-```
+BeaverLoop turns reproducible problems in existing software into changes you can review. It checks the project's current behavior, asks Codex or Pi for a scoped change in a separate Git worktree, and reruns saved checks before showing you the result.
 
-[Start a local trial](#start-a-local-trial) · [Use a check from your own application](#use-your-own-checks)
+[Replay the report example](#replay-the-report-example) · [Before and after](#before-and-after) · [Assistant setup](#use-with-your-assistant) · [Start a local trial](#start-a-local-trial) · [Use your own checks](#use-your-own-checks) · [Review and continue](#review-and-continue) · [Contribute](#contributing)
 
 ## Before and after
 
@@ -132,7 +130,13 @@ Give each real event a stable ID so retries of the same event are deduplicated. 
 
 ## Replay the report example
 
-The [quick-start replay](#quick-start) runs the real report command against the original source and each of two saved patches. It checks both normal export and the retry path after each patch.
+From a fresh checkout of BeaverLoop, run the offline report replay. It checks normal export and retry on the original source and after each of the two saved patches. Use `py -3` if that is your Python launcher on Windows.
+
+```sh
+git clone https://github.com/yuyongyan29-dev/beaverloop.git
+cd beaverloop
+python3 examples/report/replay.py
+```
 
 To generate two fresh proposals, sign in to Codex CLI or Pi on macOS and run this from the repository root.
 
