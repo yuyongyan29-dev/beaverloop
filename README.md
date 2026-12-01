@@ -6,14 +6,16 @@ BeaverLoop 帮你从现有项目中找出值得改的问题。打开项目目录
 
 ## 第一次使用
 
-已有 Git、Python 3.11 或更新版本和 uv 时，运行下面两行即可查看一个项目。安装包来自 GitHub 正式版本。只读诊断可在 macOS、Linux 和 Windows 上使用，无需模型账户。它读取已提交的代码，显示入口、候选检查、Python 模块的循环导入与复杂函数。
+已有 Git、Python 3.11 或更新版本和 uv 时，在想检查的 Git 项目目录运行下面两行。安装包来自 GitHub 正式版本。只读诊断可在 macOS、Linux 和 Windows 上使用，无需模型账户。它读取已提交的代码，显示入口、候选检查、Python 模块的循环导入与复杂函数。
 
 ```sh
 uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.2/beaverloop-0.3.2-py3-none-any.whl
-beaverloop inspect /path/to/project
+beaverloop inspect
 ```
 
-也可以在现有 Python 虚拟环境里用 `python -m pip install` 安装同一地址。如果已安装 BeaverLoop，在 uv 安装命令中加入 `--upgrade`。进入项目后可直接运行 `beaverloop inspect`。其他工具可通过 `inspect --json` 读取同一份结果，包括分析范围及未解析文件。
+也可以在现有 Python 虚拟环境里用 `python -m pip install` 安装同一地址。如果已安装 BeaverLoop，在 uv 安装命令中加入 `--upgrade`。要从其他目录检查项目，可把项目路径传给 `beaverloop inspect`。其他工具可通过 `inspect --json` 读取同一份结果，包括分析范围及未解析文件。
+
+诊断结果分别列出找到的测试文件和可直接运行的候选检查。候选仍待实际执行。若有测试文件却没有候选，先看诊断给出的原因。可以请编程助手从项目的使用说明和现有测试选一个实际操作，写下可重复执行的检查，再按[自定义验收步骤](#指定自己的验收方式)启动独立试跑。例如，[Linkding 的公开样例](examples/linkding_archive/)用同一个书签核对归档、恢复、增量查询和旧库升级，可以先在本地重放三阶段结果，无需模型账户。
 
 ### 在编程助手里使用
 
