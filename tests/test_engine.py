@@ -7,8 +7,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from self_improve.agent import Proposal, apply_edits
+from self_improve.delivery import export_reviewed
 from self_improve.engine import Engine, contract_digest
-from self_improve.project import LoopError, git, safe_path
+from self_improve.project import LoopError, git, safe_path, snapshot
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "report"
 
@@ -78,6 +79,60 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
         self.assertEqual(git(self.repo, "remote"), "")
         self.assertEqual(git(self.engine.worktree, "rev-parse", "HEAD"), self.base)
+
+    def test_committed_links_are_readable_in_verification_and_kept_in_export(self) -> None:
+        (self.repo / "check-entry.py").symlink_to("probe.py")
+        (self.repo / "docs-link.py").symlink_to("other.py")
+        git(self.repo, "add", "check-entry.py", "docs-link.py")
+        git(
+            self.repo, "-c", "user.name=Trial", "-c", "user.email=trial@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "add verification link",
+        )
+        self.base = git(self.repo, "rev-parse", "HEAD")
+        config = json.loads(self.config.read_text())
+        config["allow"].append("docs-link.py")
+        check = config["checks"][0]
+        check["argv"][1] = "check-entry.py"
+        check["edit_paths"].append("docs-link.py")
+        self.config.write_text(json.dumps(config))
+        self.engine = Engine(self.repo.parent / "linked-trial")
+        self.engine.initialize(self.repo, self.config, "HEAD")
+
+        def propose(context, timeout):
+            self.assertNotIn("docs-link.py", context["sources"])
+            return self.proposer(context, timeout)
+
+        self.drain(propose)
+        self.assertEqual(self.requests, ["normal"])
+        self.engine.review(1, None)
+        result = export_reviewed(self.engine, self.repo.parent / "linked-export")
+        self.assertEqual((result / "check-entry.py").readlink(), Path("probe.py"))
+        self.assertEqual((result / "docs-link.py").readlink(), Path("other.py"))
+        self.assert_original_untouched()
+
+    def test_snapshot_rejects_external_and_uncommitted_links(self) -> None:
+        external = self.repo.parent / "external.txt"
+        external.write_text("outside the project\n")
+        link = self.repo / "report.py"
+        link.unlink()
+        link.symlink_to("../external.txt")
+        with (
+            self.assertRaisesRegex(LoopError, "outside the trial's editable scope"),
+            snapshot(self.repo, {"report.py"}),
+        ):
+            self.fail("uncommitted link was copied")
+
+        git(self.repo, "add", "report.py")
+        git(
+            self.repo, "-c", "user.name=Trial", "-c", "user.email=trial@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "add external link",
+        )
+        with (
+            self.assertRaisesRegex(LoopError, "outside the project"),
+            snapshot(self.repo, {"report.py"}),
+        ):
+            self.fail("out-of-project link was copied")
+        self.assertEqual(external.read_text(), "outside the project\n")
 
     def test_both_paths_retain_previous_behavior_and_do_not_commit(self) -> None:
         self.drain()

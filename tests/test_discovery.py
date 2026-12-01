@@ -60,6 +60,23 @@ class DiscoveryTests(unittest.TestCase):
             check["argv"], cwd=self.repo, capture_output=True, text=True, timeout=10, check=False
         )
 
+    def test_repository_documentation_link_does_not_hide_runnable_tests(self):
+        self.revision({
+            "calc.py": "def add(a, b): return a + b\n",
+            "test_calc.py": PYTHON_TEST,
+            "docs/intro.md": "Usage\n",
+        })
+        self.write("README.md", "docs/intro.md")
+        blob = git(self.repo, "hash-object", "-w", "README.md").strip()
+        git(self.repo, "update-index", "--add", "--cacheinfo", f"120000,{blob},README.md")
+        git(
+            self.repo, "-c", "user.name=Test", "-c", "user.email=test@invalid",
+            "commit", "-qm", "documentation link",
+        )
+        checks = discover_config(self.repo, "HEAD")["checks"]
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(checks[0]["edit_paths"], ["calc.py"])
+
     def test_package_reexport_of_unittest_can_discover_and_run_real_cases(self):
         revision = self.revision(
             {

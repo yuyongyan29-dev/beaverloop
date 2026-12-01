@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import cast
 
-from .engine import Engine, Event, State, now, passed
+from .engine import Engine, Event, State, now, passed, verifier_paths
 from .project import LoopError, config_allows, git, read_json, snapshot, write_json
 from .sandbox import SandboxError
 
@@ -114,10 +114,9 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
                     unconfirmed.add(check_id)
                     continue
                 check = current[check_id]
-                protected_args = {
-                    arg.removeprefix("./") for arg in [*check["argv"], *check.get("preview", [])]
-                }
-                if changed_inputs or changed.intersection(protected_args):
+                protected_args = verifier_paths(check, fresh)
+                protected_args.update(arg.removeprefix("./").casefold() for arg in check.get("preview", []))
+                if changed_inputs or protected_args.intersection(map(str.casefold, changed)):
                     unconfirmed.add(check_id)
                     continue
                 try:

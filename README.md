@@ -109,6 +109,8 @@ For an application workflow, copy the [report configuration](examples/report/con
 
 Use `edit_paths` to narrow a check's edits within the project allowance. Keep checks and their dependencies outside the writable paths, use test data, and write temporary output under `TMPDIR`.
 
+From a source installation, verification snapshots preserve committed relative symbolic links that resolve inside the snapshot. The links are read-only. If a check directly names a link, the check also protects its target. A link that leads outside the snapshot or has no resolvable target stops verification and reports its path.
+
 ```sh
 beaverloop --state ~/trial-my-app init ~/code/my-app --config ~/my-app-trial.json
 beaverloop --state ~/trial-my-app start

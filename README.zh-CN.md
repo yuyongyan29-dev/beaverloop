@@ -119,6 +119,8 @@ codex plugin add beaverloop@beaverloop
 
 用实际任务入口验证文件、状态或输出。可在每项检查填写 `edit_paths`，将该轮的修改限制在项目 `allow` 和当前检查都允许的文件里。检查及其依赖的辅助文件应放在允许修改的范围之外，直接出现在检查命令中的源码文件也会被控制器保护。测试启动及写入使用测试数据与临时目录 `TMPDIR`。
 
+从当前源码安装时，验收快照可保留解析后仍位于快照内的已提交相对符号链接。链接本身只读，检查直接引用链接时也会保护链接目标。链接指向快照外或目标无法解析时，验收会停止并报告链接路径。
+
 ```sh
 beaverloop --state ~/trial-my-app init ~/code/my-app --config ~/my-app-trial.json
 beaverloop --state ~/trial-my-app start

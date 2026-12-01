@@ -695,7 +695,7 @@ class Engine:
         sources: dict[str, str] = {}
         total = 0
         for name in sorted(names):
-            if not editable(name, settings, check):
+            if not editable(name, settings, check, root=root) or (root / name).is_symlink():
                 continue
             value = content_at(root, name)
             if value is None:
@@ -988,18 +988,26 @@ def applies_to(check: Check, kind: str | None) -> bool:
     return "*" in check["on"] or kind in check["on"]
 
 
-def check_source(name: str, settings: Settings) -> bool:
-    for check in settings["checks"]:
-        verifier_files = list(check["argv"])
-        platform = check.get("platform", {})
-        if platform.get("kind") == "python-structure":
-            verifier_files.append(platform["test"])
-        preview = check.get("preview", [])
-        if preview[:1] != ["cat"]:
-            verifier_files.extend(preview)
-        if any(name.casefold() == arg.removeprefix("./").casefold() for arg in verifier_files):
-            return True
-    return False
+def _local_verifier_path(root: Path | None, value: str) -> str:
+    if root is None or Path(value).is_absolute():
+        return ""
+    try:
+        return (root / value).resolve(strict=True).relative_to(root).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        return ""
+
+
+def verifier_paths(check: Check, root: Path | None = None) -> set[str]:
+    args = list(check["argv"])
+    platform = check.get("platform", {})
+    if platform.get("kind") == "python-structure":
+        args.append(platform["test"])
+    preview = check.get("preview", [])
+    if preview[:1] != ["cat"]:
+        args.extend(preview)
+    paths = {arg.removeprefix("./").casefold() for arg in args}
+    paths.update(_local_verifier_path(root, arg).casefold() for arg in args)
+    return paths - {""}
 
 
 def observed(result: ProbeResult) -> str:
@@ -1012,12 +1020,12 @@ def passed(result: ProbeResult, check: Check) -> bool:
     return result.returncode == 0 and result.stdout == check["stdout"]
 
 
-def editable(name: str, settings: Settings, check: Check) -> bool:
+def editable(name: str, settings: Settings, check: Check, *, root: Path | None = None) -> bool:
     scope = check.get("edit_paths")
     return (
         config_allows(name, settings["allow"])
-        and not check_source(name, settings)
         and (scope is None or config_allows(name, scope))
+        and not any(name.casefold() in verifier_paths(item, root) for item in settings["checks"])
     )
 
 
@@ -1029,7 +1037,7 @@ def proposal_changes(
 ) -> list[Change]:
     changes: list[Change] = []
     for name, value in proposal["files"].items():
-        if not editable(name, settings, check):
+        if not editable(name, settings, check, root=root):
             raise LoopError(f"Proposal touched a protected or unapproved path: {name}")
         if not isinstance(value, str) or len(value.encode()) > 128_000:
             raise LoopError(f"Proposal must contain small UTF-8 source files: {name}")

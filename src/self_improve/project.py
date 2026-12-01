@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
+from itertools import dropwhile
 from pathlib import Path, PurePosixPath
 from typing import Any, TypedDict
 
@@ -131,11 +132,54 @@ def tracked(repo: Path, revision: str) -> list[str]:
     ]
 
 
+def _committed_links(root: Path, names: set[str]) -> dict[str, str]:
+    if not (root / ".git").exists():
+        return {}  # Isolated fixtures have no committed links to preserve.
+    links = {}
+    for row in git(root, "ls-tree", "-rz", "HEAD").split("\0"):
+        if row.startswith("120000 blob "):
+            header, _, name = row.partition("\t")
+            if name in names:
+                links[name] = header.split()[2]
+    return links
+
+
+def _snapshot_link_value(target: Path, path: Path, value: str) -> str:
+    relative = PurePosixPath(value)
+    lexical_target = Path(os.path.normpath(path.parent / value))
+    if (
+        not value
+        or relative.is_absolute()
+        or ".." in dropwhile(lambda part: part == "..", relative.parts)
+        or not lexical_target.is_relative_to(target)
+    ):
+        raise LoopError(f"Snapshot link points outside the project: {path.relative_to(target)}")
+    return value
+
+
+def _copy_snapshot_links(root: Path, target: Path, links: dict[str, str]) -> None:
+    destinations = {}
+    for name, object_id in links.items():
+        path = safe_path(target, name)
+        destinations[path] = _snapshot_link_value(target, path, git(root, "cat-file", "blob", object_id))
+    for path, value in destinations.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(value)
+    for path in destinations:
+        try:
+            resolved = path.resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            raise LoopError(f"Snapshot link cannot be resolved: {path.relative_to(target)}") from error
+        if not resolved.is_relative_to(target):
+            raise LoopError(f"Snapshot link points outside the project: {path.relative_to(target)}")
+
+
 @contextmanager
 def snapshot(root: Path, names: set[str]) -> Iterator[Path]:
     with tempfile.TemporaryDirectory(prefix="self-improve-snapshot-") as temporary:
         target = Path(temporary).resolve()
-        for name in sorted(names):
+        links = _committed_links(root, names)
+        for name in sorted(names - links.keys()):
             source = safe_path(root, name)
             if not source.exists():
                 continue
@@ -145,4 +189,5 @@ def snapshot(root: Path, names: set[str]) -> Iterator[Path]:
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
             os.chmod(destination, source.stat().st_mode & 0o777)
+        _copy_snapshot_links(root, target, links)
         yield target

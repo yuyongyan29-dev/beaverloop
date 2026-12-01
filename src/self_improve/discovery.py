@@ -323,12 +323,15 @@ def _js_paths(name: str, module: str) -> list[str]:
     return [stem, *(stem + ext for ext in sorted(_JS)), *(f"{stem}/index{e}" for e in sorted(_JS))]
 
 
+def _discovery_files(tree: dict[str, tuple[str, int]]) -> dict[str, tuple[str, int]]:
+    if any(mode == "160000" for mode, _ in tree.values()):
+        raise LoopError("Automatic discovery requires a snapshot without submodules.")
+    return {name: item for name, item in tree.items() if _ordinary(item[0])}
+
+
 def discover_config(repo: Path, revision: str) -> dict[str, object]:
-    base, files = _tree(repo, revision)
-    if any(not _ordinary(mode) for mode, _ in files.values()):
-        raise LoopError(
-            "Automatic discovery requires an ordinary-file snapshot without links or submodules."
-        )
+    base, tree = _tree(repo, revision)
+    files = _discovery_files(tree)
     tests = sorted(n for n in files if _visible(n) and _test_file(n))
     if len(tests) > _MAX_CHECKS:
         raise LoopError(

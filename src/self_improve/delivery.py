@@ -100,7 +100,7 @@ def _export(engine: Engine, state: State, target: Path) -> Path:
                 raise LoopError(f"The frozen check for round {row['number']} is missing.")
             for change in row["changes"]:
                 name = change["path"]
-                if not editable(name, settings, checks[primary]):
+                if not editable(name, settings, checks[primary], root=target):
                     raise LoopError(f"Round {row['number']} touches a protected file: {name}")
                 if content_at(target, name) != change["before"]:
                     raise LoopError(
