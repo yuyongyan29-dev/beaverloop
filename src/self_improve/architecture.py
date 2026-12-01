@@ -111,7 +111,11 @@ def _module_index(names: dict[str, str]) -> dict[str, str]:
     return index
 
 
-def _package_bindings(tree: ast.Module) -> set[str] | None:
+def _same_child(node: ast.ImportFrom, package: str, alias: ast.alias) -> bool:
+    return import_base(node, package) == package and alias.asname in (None, alias.name)
+
+
+def _package_bindings(tree: ast.Module, package: str) -> set[str] | None:
     # "from pkg import item" may return a package attribute even if pkg/item.py exists.
     bound = set()
     for node in tree.body:
@@ -123,12 +127,7 @@ def _package_bindings(tree: ast.Module) -> set[str] | None:
             for alias in node.names:
                 if alias.name == "*":
                     return None
-                if (
-                    isinstance(node, ast.ImportFrom)
-                    and node.level == 1
-                    and not node.module
-                    and alias.asname in (None, alias.name)
-                ):
+                if isinstance(node, ast.ImportFrom) and _same_child(node, package, alias):
                     continue  # A same-name child re-export introduces no competing binding.
                 bound.add(alias.asname or alias.name.partition(".")[0])
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -143,29 +142,37 @@ def _package_bindings(tree: ast.Module) -> set[str] | None:
     return None if "__getattr__" in bound else bound
 
 
+def import_base(node: ast.ImportFrom, package: str) -> str:
+    if not node.level:
+        return node.module or ""
+    parts = package.split(".") if package else []
+    if node.level > len(parts):
+        return ""
+    prefix = parts[: len(parts) + 1 - node.level]
+    return ".".join([*prefix, node.module] if node.module else prefix)
+
+
 def _imports(
     path: str,
-    tree: ast.Module,
+    nodes: Iterator[ast.AST],
     module: str,
     index: dict[str, str],
     known_names: set[str],
     bindings: dict[str, set[str] | None],
+    conservative: bool,
 ) -> Iterator[str]:
     package = module if PurePosixPath(path).name == "__init__.py" else module.rpartition(".")[0]
-    for node in tree.body:
+    for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name in index:
                     yield index[alias.name]
         elif isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if node.level:
-                parts = package.split(".") if package else []
-                if node.level > len(parts):
-                    continue
-                prefix = parts[: len(parts) + 1 - node.level]
-                base = ".".join([*prefix, base] if base else prefix)
-            yield from _from_import_targets(path, node, base, index, known_names, bindings)
+            base = import_base(node, package)
+            if base:
+                yield from _from_import_targets(
+                    path, node, base, index, known_names, bindings, conservative
+                )
 
 
 def _from_import_targets(
@@ -175,6 +182,7 @@ def _from_import_targets(
     index: dict[str, str],
     known_names: set[str],
     bindings: dict[str, set[str] | None],
+    conservative: bool,
 ) -> Iterator[str]:
     parent = index.get(base)
     if parent == path:
@@ -183,14 +191,21 @@ def _from_import_targets(
     for alias in node.names:
         child = f"{base}.{alias.name}"
         if child in known_names:
-            if exports is None:
-                continue
-            if alias.name not in exports:
-                if child in index:
-                    yield index[child]
-                continue
-        if parent is not None:
+            yield from _child_targets(alias.name, parent, index.get(child), exports, conservative)
+        elif parent is not None:
             yield parent
+
+
+def _child_targets(
+    name: str, parent: str | None, child: str | None, exports: set[str] | None, conservative: bool
+) -> Iterator[str]:
+    # Inspection reports definite edges. A proof that an edge disappeared must also
+    # exclude either possible target of an ambiguous package attribute.
+    if conservative:
+        return filter(None, (parent, child))
+    if exports is None:
+        return iter(())
+    return filter(None, (parent if name in exports else child,))
 
 
 def _finishing_order(edges: dict[str, set[str]]) -> list[str]:
@@ -238,43 +253,47 @@ def _cycles(edges: dict[str, set[str]]) -> list[list[str]]:
     return sorted(cycles)
 
 
+class PythonImports:
+    def __init__(self, files: Mapping[str, str]) -> None:
+        paths = sorted(path for path in files if path.endswith(".py"))
+        self.names = {p: _module_name(p, "src/__init__.py" not in files) for p in paths}
+        self.index = _module_index(self.names)
+        self.known = set(self.names.values())
+        self.trees = {p: t for p in paths if (t := _parse(p, files[p])) is not None}
+        self.bindings = self._bindings()
+
+    def _bindings(self) -> dict[str, set[str] | None]:
+        return {
+            self.names[p]: _package_bindings(self.trees[p], self.names[p])
+            if p in self.trees
+            else None
+            for p in self.names
+            if PurePosixPath(p).name == "__init__.py"
+        }
+
+    def dependencies(self, path: str, tree: ast.Module, nested: bool) -> set[str]:
+        nodes = ast.walk(tree) if nested else iter(tree.body)
+        return set(
+            _imports(path, nodes, self.names[path], self.index, self.known, self.bindings, nested)
+        ).intersection(self.trees)
+
+    def edges(self, nested: bool = False) -> dict[str, set[str]]:
+        return {p: self.dependencies(p, t, nested) for p, t in self.trees.items()}
+
+
 def analyze_python(files: Mapping[str, str]) -> dict[str, Any]:
     """Report successful parses, skipped syntax, direct import components and review hotspots."""
-    trees = {}
-    unparsed = []
-    hotspots: list[dict[str, Any]] = []
-    paths = sorted(path for path in files if path.endswith(".py"))
-    names = {path: _module_name(path, "src/__init__.py" not in files) for path in paths}
-    index = _module_index(names)
-    bindings: dict[str, set[str] | None] = {
-        names[path]: None for path in paths if PurePosixPath(path).name == "__init__.py"
-    }
-    for path in paths:
-        tree = _parse(path, files[path])
-        if tree is None:
-            unparsed.append(path)
-            continue
-        trees[path] = tree
-        for qualname, line, decisions in _functions(tree):
-            if decisions >= HOTSPOT_MIN:
-                hotspots.append(
-                    {"path": path, "qualname": qualname, "line": line, "decisions": decisions}
-                )
-        if PurePosixPath(path).name == "__init__.py":
-            bindings[names[path]] = _package_bindings(tree)
-    known_names = set(names.values())
-    edges = {
-        path: {
-            target
-            for target in _imports(path, tree, names[path], index, known_names, bindings)
-            if target in trees
-        }
-        for path, tree in trees.items()
-    }
+    imports = PythonImports(files)
+    hotspots: list[dict[str, Any]] = [
+        {"path": path, "qualname": qualname, "line": line, "decisions": decisions}
+        for path, tree in imports.trees.items()
+        for qualname, line, decisions in _functions(tree)
+        if decisions >= HOTSPOT_MIN
+    ]
     hotspots.sort(key=lambda h: (-h["decisions"], h["path"], h["line"], h["qualname"]))
     return {
-        "modules_analyzed": len(trees),
-        "unparsed": unparsed,
-        "cycles": _cycles(edges),
+        "modules_analyzed": len(imports.trees),
+        "unparsed": sorted(imports.names.keys() - imports.trees.keys()),
+        "cycles": _cycles(imports.edges()),
         "hotspots": hotspots[:10],
     }

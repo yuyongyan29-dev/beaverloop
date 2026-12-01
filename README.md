@@ -15,7 +15,7 @@ Give your coding assistant [this section of the homepage](https://github.com/yuy
 **Start with the inventory.** Run this full command in the project you want to check before running its tests. It uses the published BeaverLoop release in a temporary environment on macOS, Linux, and Windows. You need Git, Python 3.11 or later, and uv.
 
 ```sh
-uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.3/beaverloop-0.3.3-py3-none-any.whl beaverloop inspect . --json
+uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.4/beaverloop-0.3.4-py3-none-any.whl beaverloop inspect . --json
 ```
 
 The inventory reads the committed version. It lists entry points, test files, candidate checks, and Python architecture findings. At this point zero project tests have run.
@@ -28,7 +28,7 @@ Inspection also lists TypeScript suites and type-test files, plus explicit file 
 
 **Report the results in plain language.** Say what the scan found, which tests actually ran and how they turned out, and what remains unconfirmed.
 
-BeaverLoop turns reproducible problems in existing software into changes you can review. It checks the project's current behavior, asks Codex or Pi for a scoped change in a separate Git worktree, and reruns saved checks before showing you the result.
+BeaverLoop turns reproducible problems in existing software into changes you can review. It checks the project's current behavior, asks Codex, Pi, or OMP for a scoped change in a separate Git worktree, and reruns saved checks before showing you the result.
 
 [Replay the report example](#replay-the-report-example) · [Before and after](#before-and-after) · [Assistant setup](#use-with-your-assistant) · [Start a local trial](#start-a-local-trial) · [Use your own checks](#use-your-own-checks) · [Review and continue](#review-and-continue) · [Contribute](#contributing)
 
@@ -69,14 +69,14 @@ The scheduled prompt also called the model in slots with no new signal. The comp
 | --- | --- |
 | [Extension popup](examples/extension/README.md) | A temporary Chromium profile loaded the static extension and read the expected popup text. |
 | [macOS desktop](examples/platforms/README.md) | The probe toggled a native checkbox, read its state, and reported task time and peak process memory. |
-| [WeChat template and iOS preview](examples/devices/README.md) | Frozen checks compile and read bound WeChat template text. The isolated iOS simulator rendered a local page and read back a target element. The example documents the separate WeChat simulator click trial and its current verification boundary. |
+| [WeChat template and iOS preview](examples/devices/README.md) | The source checkout can batch-check bound text and conditional template nodes at a pinned commit. The isolated iOS simulator rendered a local page and read back a target element. The example documents the separate WeChat simulator click trial and its current verification boundary. |
 
 ## Start a local trial
 
-On macOS or Linux, sign in to Codex CLI or Pi and run these commands from the Git project you want to improve.
+On macOS or Linux, sign in to Codex CLI, Pi, or OMP and run these commands from the Git project you want to improve.
 
 ```sh
-uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.3/beaverloop-0.3.3-py3-none-any.whl
+uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.4/beaverloop-0.3.4-py3-none-any.whl
 uv tool run --offline beaverloop start
 uv tool run --offline beaverloop status --summary
 ```
@@ -85,9 +85,11 @@ The last two commands use the uv-installed release even if another executable ap
 
 For a Linux trial, use your ordinary account and the distribution's Bubblewrap at `/usr/bin/bwrap`. The controller checks whether it can start the isolated environment before running a trial. If that check fails, its error explains the missing condition, and `beaverloop inspect` remains available. Linux project checks see a read-only source snapshot, distribution tools and a private temporary directory.
 
-If both assistants are installed, append `--host pi` on first start to choose Pi. The controller puts candidate changes in a separate worktree and stores state outside the original project. Run `beaverloop stop` to stop after the current attempt, then `beaverloop start` to resume with the same state.
+If you have more than one assistant installed, use `--host pi` or `--host omp` on first start to choose one. The controller puts candidate changes in a separate worktree and stores state outside the original project. Run `beaverloop stop` to stop after the current attempt, then `beaverloop start` to resume with the same state.
 
 For Python complexity work, start a fresh trial with `beaverloop start --focus structure`. It looks for a complex function reached by a passing test, then checks original behavior, the function signature, nearby definitions, and the complexity of any new helpers. The trial can use either unittest or pytest to establish which lines were exercised. To try structure mode alongside an existing trial, use a separate state directory and initialize it with `init . --focus structure`.
+
+This checkout also supports verified Python import decoupling through `--focus structure`. A passing check must call the exported object through the consumer's existing import. Each proposal changes one import and rechecks the call and dependency graph. Follow the [Invoke replay](examples/invoke/README.md) to try it with a custom offline check and a narrow edit scope.
 
 BeaverLoop rechecks accepted structural changes when the project gains commits. The original behavioral test and the accepted decision counts for the target and its extracted helpers remain in the regression checks, even when the next target is another function in the same file.
 
@@ -148,11 +150,11 @@ Give each real event a stable ID so retries of the same event are deduplicated. 
 ## Review and continue
 
 - Use `beaverloop configure --add-check /path/to/check.json` when you discover another behavior to verify. The file holds one object in the same form as a `checks` entry. Use a new check ID, then queue a signal that matches its `on` value. A native pytest check first seals its cases and inputs against the committed project. Accepted rounds, previously frozen checks and the approved edit scope carry forward.
-- Use `status` to see the trial worktree, baseline evidence, verified checks, pending rounds, and model calls. `status --summary` shows each check's last result, the event that produced it, and any missing evidence, including trials that made no changes. Review changes in that worktree. Use `accept 1` to mark a round reviewed or `reject 1 --reason '…'` to remove it and replay applicable later rounds.
+- Use `status` to see the trial worktree, baseline evidence, verified checks, pending rounds, and model calls. `status --summary` shows each check's last result, the event that produced it, and any missing evidence, including trials that made no changes. Review changes in that worktree. Use `accept 1` to mark a round reviewed or `reject 1 --reason '…'` to remove it and replay applicable later rounds. If a replay is blocked, `status --summary` shows the changed file or failed check, and `status` keeps the observed result under `replay_failure`.
 - The default review limit is three pending rounds. Repeated failures cool down, and changes that repeatedly break earlier checks in overlapping files pause the controller. Use `resume` after reviewing the reason. An interrupted verification resumes from its saved attempt. Set a budget with `configure --daily-calls 3 --max-pending 2`. After the model budget is exhausted, a confirmed failure remains queued for a proposal while other signals can finish their offline checks. If the selected coding assistant is missing, verified failures wait for it on the same queue and independent checks can still finish.
-- Checks can refer to reusable `cases` for retries, explicit empty values, latency, form navigation, and empty states. BeaverLoop also includes `status-motion`. Use `related` to recheck similar entry points and `area` plus `preview` to review an offline before-and-after HTML preview. Use `preview 1` after the candidate passes. The preview supports native HTML interaction, and project scripts are disabled.
+- Checks can refer to reusable `cases` for retries, explicit empty values, latency, form navigation, and empty states. Use `status-motion` for notifications or [`keyboard-motion`](examples/animate_css/README.md) for keyboard playback. Use `related` to recheck similar entry points and `area` plus `preview` to review an offline before-and-after HTML preview. Use `preview 1` after the candidate passes. Open the preview file in a browser. Each version can use the full window width for comparison at the same breakpoint. The side-by-side mode stacks on narrow screens. Tab and arrow keys switch between versions and preserve each version's expanded state. Project scripts stay disabled.
 - When the source gains commits, the watcher can start a new worktree and carry forward repeatable regressions, feedback, and the current day's usage. Pending review or manual edits can hold the transition. If a new revision makes earlier evidence uncertain, the status lists checks awaiting fresh evidence. A check that passes again on the committed baseline protects later changes even if no patch was needed. An explicit historical commit pins the starting point. While the local controller is running, both pinned and following trials can run scheduled checks once per UTC day after the start date. A worktree handoff keeps today's check due or already completed. Use an explicit old state directory to review or export historical rounds.
-- `host` selects Codex or Pi and `model` selects an available model in that host. The assistants return text edits, and the controller executes the independent checks. `max_calls_per_day` uses UTC and `agent_timeout` limits proposal time. Use test data and a small source scope.
+- `host` selects Codex, Pi, or OMP and `model` selects an available model in that host. The assistants return text edits, and the controller executes the independent checks. `max_calls_per_day` uses UTC and `agent_timeout` limits proposal time. Use test data and a small source scope.
 - Use `configure --host pi --model <available-model>` to select the next proposal's assistant and model in the current trial. To keep the current assistant, use only `--model`. Switching assistants without a model uses the new assistant's default. Saved checks, review and usage carry forward. Use `status --summary` to see the next selection.
 - Use `export <new-directory>` to write reviewed rounds as local commits in a separate copy. Use the [delivery and rollback guide](examples/deployment/README.md) for supported deployment gateways. Sending changes to a fork through `publish-pr` and publishing a release require authorization for the named repository.
 - Add `start --github owner/repo` to read labeled issues and failed checks for the source repository. The poll runs every five minutes and deduplicates repeated issue contents and check attempts. Use `issue owner/repo number` to read one issue. The release command rechecks the reviewed commit and required checks before publication.
@@ -167,13 +169,13 @@ cd beaverloop
 python3 examples/report/replay.py
 ```
 
-To generate two fresh proposals, sign in to Codex CLI or Pi on macOS and run this from the repository root.
+To generate two fresh proposals, sign in to Codex CLI, Pi, or OMP on macOS and run this from the repository root.
 
 ```sh
 uv run --no-project --with . python examples/report/run_demo.py
 ```
 
-Codex is the default. Add `--host pi` to use Pi, or `--model <available-model>` to choose a model explicitly. The demo creates a temporary repository and trial worktree and prints their location. [Original trial](https://github.com/yuyongyan29-dev/beaverloop/pull/36)
+Codex is the default. Use `--host pi` or `--host omp` to choose the assistant. Add `--model <available-model>` to select a model. The demo creates a temporary repository and trial worktree and prints their location. [Original trial](https://github.com/yuyongyan29-dev/beaverloop/pull/36)
 
 ## Contributing
 

@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 
 from self_improve.agent import codex_proposer
+from self_improve.check_evidence import result_kind
 from self_improve.engine import (
     Engine,
     applies_to,
@@ -18,7 +19,6 @@ from self_improve.engine import (
     effective_changes,
     load_settings,
     observed,
-    passed,
     proposal_changes,
     token,
 )
@@ -31,6 +31,7 @@ from self_improve.project import (
     tracked,
     write_json,
 )
+from self_improve.sandbox import SandboxError
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_REVISION = "78d09ed592488af0bdc264e8bef6ef5ef13697bf"
@@ -111,8 +112,17 @@ def measure(root, names, settings):
     results = {}
     with snapshot(root, names) as source:
         for check in settings["checks"]:
-            result = Engine.check(source, check, settings)
-            results[check["id"]] = {"pass": passed(result, check), "evidence": observed(result)}
+            try:
+                result = Engine.check(source, check, settings)
+            except SandboxError as error:
+                raise SandboxError(
+                    f"Cannot verify benchmark check {check['id']}: {error}"
+                ) from error
+            evidence = observed(result)
+            outcome = result_kind(result, check["stdout"], "inconclusive_exit" in check)
+            if outcome == "inconclusive":
+                raise RuntimeError(f"Inconclusive benchmark check {check['id']}:\n{evidence}")
+            results[check["id"]] = {"pass": outcome == "passed", "evidence": evidence}
     return results
 
 

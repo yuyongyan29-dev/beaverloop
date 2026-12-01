@@ -149,6 +149,24 @@ class StructuralTrialTests(unittest.TestCase):
         self.assertIn(old["id"], round_["verified_checks"])
         self.assertEqual(round_["check"], structure["shipping"]["id"])
 
+    def test_first_start_with_only_omp_installed_keeps_its_host_on_later_visits(self):
+        with (
+            contextlib.chdir(self.repo),
+            patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "state")}),
+            patch(
+                "self_improve.engine.shutil.which",
+                side_effect=lambda name: "/bin/omp" if name == "omp" else None,
+            ),
+            patch("self_improve.cli.start"),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(main(["start"]), 0)
+            engine = Engine(default_state(self.repo))
+            self.assertEqual(engine.load()["settings"]["host"], "omp")
+            with patch("self_improve.engine.shutil.which", return_value="/bin/codex"):
+                self.assertEqual(main(["start"]), 0)
+            self.assertEqual(engine.load()["settings"]["host"], "omp")
+
     def test_repeated_start_uses_the_same_project_trial_and_explicit_status_stays_json(self):
         with (
             contextlib.chdir(self.repo),

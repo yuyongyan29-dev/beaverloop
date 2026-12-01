@@ -12,6 +12,8 @@ import sys
 import sysconfig
 import tempfile
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -83,12 +85,30 @@ def _collect_output(process: subprocess.Popen[bytes], deadline: float) -> tuple[
     return bytes(outputs[0]), bytes(outputs[1])
 
 
-def _stop_process_group(process: subprocess.Popen[bytes]) -> None:
-    # Keep descendants running in the probe group from surviving a finished probe.
+@contextmanager
+def _cleanup_probe_group(process: subprocess.Popen[bytes]) -> Iterator[None]:
+    failure: BaseException | None = None
     try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+        yield
+    except BaseException as error:
+        failure = error
+        raise
+    finally:
+        # A finished leader may still have descendants in its process group.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError as cleanup:
+            message = f"verification process group cleanup could not be confirmed: {cleanup}"
+            if failure is None:
+                raise SandboxError(message) from cleanup
+            original = (
+                "verification command timed out"
+                if isinstance(failure, subprocess.TimeoutExpired)
+                else str(failure)
+            )
+            raise SandboxError(f"{original}. {message}") from failure
 
 
 def _execute(
@@ -109,21 +129,21 @@ def _execute(
     with tempfile.TemporaryFile(dir=scratch) as input_file:
         input_file.write(stdin)
         input_file.seek(0)
-        with subprocess.Popen(
-            command,
-            cwd=root,
-            env=environment,
-            stdin=input_file,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-        ) as process:
-            try:
-                stdout, stderr = _collect_output(process, deadline)
-                returncode = process.wait(timeout=max(0, deadline - time.monotonic()))
-            finally:
-                _stop_process_group(process)
-    return _interpret_probe_result(returncode, stdout, stderr)
+        with (
+            subprocess.Popen(
+                command,
+                cwd=root,
+                env=environment,
+                stdin=input_file,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            ) as process,
+            _cleanup_probe_group(process),
+        ):
+            stdout, stderr = _collect_output(process, deadline)
+            returncode = process.wait(timeout=max(0, deadline - time.monotonic()))
+            return _interpret_probe_result(returncode, stdout, stderr)
 
 
 def _interpret_probe_result(returncode: int, stdout: bytes, stderr: bytes) -> ProbeResult:

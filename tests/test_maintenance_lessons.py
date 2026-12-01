@@ -46,6 +46,8 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 f"{REPO}/actions/runs/46483954842/job/142078395967",
                 f"{REPO}/pull/13",
                 "https://docs.astral.sh/uv/concepts/tools/#relationship-to-uv-run",
+                "https://www.w3.org/TR/mediaqueries-4/#width",
+                "https://github.com/mdn/css-examples/blob/65b08d2236b304d50d28a807a48c35f6889d902d/learn/media-queries/step3.html",
                 f"{REPO}/pull/2",
                 f"{REPO}/pull/3",
                 f"{REPO}/pull/4",
@@ -58,13 +60,20 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 f"{REPO}/pull/11",
                 f"{REPO}/pull/14",
                 f"{REPO}/pull/43",
+                f"{REPO}/pull/15",
+                "https://github.com/pyinvoke/invoke/blob/07b836f2663bb073a7bcef3d6c454e1dc6b867ae/tests/loader.py#L34-L38",
                 f"{REPO}/actions/runs/46409119810",
                 f"{REPO}/actions/runs/46455787764/job/141978285454",
+                f"{REPO}/blob/v0.3.1/src/self_improve/native_checks.py",
                 f"{REPO}/actions/runs/46418216613",
                 f"{AGENT_TOWN}/README.md#L71-L87",
                 f"{AGENT_TOWN}/server/store.js#L127-L135",
                 f"{REPO}/actions/runs/46566227483",
                 f"{REPO}/actions/runs/46566438227",
+                f"{REPO}/actions/runs/46427885118",
+                f"{REPO}/actions/runs/46564512859/attempts/2",
+                f"{REPO}/actions/runs/46570581275/job/142380434274",
+                f"{REPO}/pull/19",
             },
         )
 
@@ -93,6 +102,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
             (["src/self_improve/pytest_checks.py"], "scheduled", "hold-incomplete-pytest-cases"),
             (["src/self_improve/sandbox.py"], "scheduled", "hold-incomplete-pytest-cases"),
             (["maintenance/cleanup.py"], "scheduled", "hold-repeated-cleanup"),
+            (["app.html"], "feedback", "hold-stale-generation"),
             ([".github/workflows/checks.yml"], "scheduled", "review-automation-authority"),
             (
                 ["src/self_improve/maintenance_lessons.json"],
@@ -106,13 +116,21 @@ class MaintenanceLessonsTests(unittest.TestCase):
             ([], "permissions", "review-external-instructions"),
             (["tests/test_devices.py"], "scheduled", "hold-incomplete-platform-check"),
             (["tests/test_sandbox.py"], "scheduled", "hold-incomplete-platform-check"),
+            (["src/self_improve/sandbox.py"], "scheduled", "hold-unconfirmed-probe-cleanup"),
+            (["tests/test_sandbox.py"], "scheduled", "hold-unconfirmed-probe-cleanup"),
             ([], "github.ci", "hold-incomplete-platform-check"),
+            ([], "maintenance", "hold-incomplete-platform-check"),
             ([], "revision", "hold-stale-generation"),
+            ([], "python-import-cycle", "merge-observed-refactor"),
             (["src/self_improve/updates.py"], "scheduled", "hold-stale-generation"),
             ([], "pull_request", "merge-reviewed-head"),
             ([], "pull_request", "hold-unplanned-pr-backlog"),
             ([], "release", "hold-unplanned-pr-backlog"),
             (["maintenance/README.md"], "scheduled", "hold-unplanned-pr-backlog"),
+            (["src/self_improve/maintenance_feed.py"], "scheduled",
+             "hold-invalid-local-maintenance-evidence"),
+            (["benchmarks/compare.py"], "scheduled", "hold-unconfirmed-benchmark"),
+            ([], "benchmark.review", "hold-unconfirmed-benchmark"),
         ]
         for paths, kind, expected in cases:
             with self.subTest(paths=paths, kind=kind):
@@ -166,8 +184,23 @@ class MaintenanceLessonsTests(unittest.TestCase):
         engine.signal("issue-7", "github.issue", fake)
         from self_improve.maintenance_feed import FILE
 
-        decision = {"pr": 7, "decision": "hold", "lesson_id": "hold-incomplete-platform-check"}
-        (engine.directory / FILE).write_text(json.dumps({"decisions": [decision]}))
+        decision = {
+            "pr": 7,
+            "head": engine.load()["base"],
+            "decision": "hold",
+            "lesson_id": "hold-incomplete-platform-check",
+            "outcome": "merged",
+            "checks_at_decision": "unconfirmed",
+            "missing_checks": ["macos"],
+            "missing_receipts": [],
+            "source": f"{REPO}/pull/7",
+        }
+        (engine.directory / FILE).write_text(json.dumps({
+            "signal": "github-maintenance-42-1",
+            "source_revision": engine.load()["base"],
+            "schema": 1,
+            "decisions": [decision],
+        }))
         contexts = []
 
         def propose(context, timeout):

@@ -48,9 +48,13 @@ TRUSTED_FILES = {
             "architecture",
             "check_evidence",
             "delivery",
+            "devices",
             "deployment",
             "discovery",
             "engine",
+            "import_cycle",
+            "import_witness",
+            "maintenance_delivery",
             "maintenance_feed",
             "native_checks",
             "project",
@@ -61,6 +65,7 @@ TRUSTED_FILES = {
             "sandbox",
             "structure",
             "structure_proof",
+            "template_verification",
             "updates",
         )
     ),
@@ -335,14 +340,15 @@ def python_signals(path: str, source: str, signals: list[Signal]) -> str:
 
 def snapshot(
     repo: Path, files: dict[str, Entry], revision: str
-) -> tuple[list[Signal], list[Signal]]:
+) -> tuple[list[Signal], list[Signal], dict[str, int]]:
     sources = {}
     signals: list[Signal] = []
     gaps = []
-    size = attempted = 0
+    size = attempted = python_entries = 0
     for path, entry in sorted(files.items()):
         if not path.endswith(".py"):
             continue
+        python_entries += 1
         reason = coverage_limit(entry, attempted, size)
         if not reason:
             attempted += 1
@@ -367,7 +373,12 @@ def snapshot(
                 members=tuple(members),
             )
         )
-    return signals, gaps
+    return signals, gaps, {
+        "python_entries": python_entries,
+        "python_scanned": python_entries - len(gaps),
+        "python_gaps": len(gaps),
+        "other_entries": len(files) - python_entries,
+    }
 
 
 def delta(old: list[Signal], new: list[Signal], moved: dict[str, str]) -> list[Signal]:
@@ -425,18 +436,21 @@ def trusted_changes(old: dict[str, Entry], new: dict[str, Entry]) -> list[Signal
     return findings
 
 
-def compare_snapshots(repo: Path, head_id: str, base_id: str | None) -> tuple[list[Signal], bool]:
+def compare_snapshots(
+    repo: Path, head_id: str, base_id: str | None
+) -> tuple[list[Signal], bool, dict[str, dict[str, int]]]:
     head = tree(repo, head_id)
-    findings, gaps = snapshot(repo, head, head_id)
+    findings, gaps, head_coverage = snapshot(repo, head, head_id)
+    coverage = {"head": head_coverage}
     if base_id is not None:
         base = tree(repo, base_id)
-        previous, base_gaps = snapshot(repo, base, base_id)
+        previous, base_gaps, coverage["base"] = snapshot(repo, base, base_id)
         gaps.extend(base_gaps)
         if gaps:
-            return trusted_changes(base, head) + gaps, False
+            return trusted_changes(base, head) + gaps, False, coverage
         findings = delta(previous, findings, renames(repo, base_id, head_id))
         findings.extend(trusted_changes(base, head))
-    return findings + gaps, not gaps
+    return findings + gaps, not gaps, coverage
 
 
 def main() -> int:
@@ -448,8 +462,9 @@ def main() -> int:
     args = parser.parse_args()
     findings: list[Signal] = []
     complete = False
+    coverage: dict[str, dict[str, int]] = {}
     try:
-        findings, complete = compare_snapshots(args.repo, args.head, args.base)
+        findings, complete, coverage = compare_snapshots(args.repo, args.head, args.base)
     except (OSError, ScanError) as exc:
         findings.append(Signal("scan-coverage", "", "", str(exc), "block"))
     except (RecursionError, StopIteration, ValueError):
@@ -466,7 +481,13 @@ def main() -> int:
         item.report()
         for item in sorted(findings, key=lambda f: (f.rule, f.path, f.symbol, f.detail))
     ]
-    report = {"head": args.head, "base": args.base, "findings": rows, "complete": complete}
+    report = {
+        "head": args.head,
+        "base": args.base,
+        "findings": rows,
+        "complete": complete,
+        "coverage": coverage,
+    }
     try:
         args.output.write_text(
             json.dumps(report, ensure_ascii=True, indent=2) + "\n", encoding="utf-8"

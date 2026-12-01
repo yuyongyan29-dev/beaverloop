@@ -37,6 +37,11 @@ CASES: dict[str, ExperienceCase] = {
         "verification": "Trigger the real status and notice under both motion preferences. Check their message, animation and dismissal. Recheck the waiting indicator when improving the notice.",
         "example": "examples/agent_town_motion/README.md",
     },
+    "keyboard-motion": {
+        "task": "A pointer can start an animation that keyboard users cannot select or play.",
+        "verification": "Navigate from the page entry with Tab and activate the named control. Read the target animation in the browser. Compare pointer and keyboard playback on narrow and wide screens with normal and reduced motion.",
+        "example": "examples/animate_css/README.md",
+    },
     "empty-state": {
         "task": "A user needs to distinguish an empty selection from a populated one.",
         "verification": "Render the empty and non-empty states with more than one nonzero input. Read the visible text of the intended element.",

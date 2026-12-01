@@ -1,0 +1,23 @@
+{
+  "goal": "Keep the loader default configuration and its public type.",
+  "allow": [
+    "invoke/loader.py"
+  ],
+  "checks": [
+    {
+      "id": "invoke-loader-defaults",
+      "argv": [
+        "python3",
+        "-I",
+        "-S",
+        "-B",
+        "-c",
+        "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path.cwd()))\nfrom invoke import Config\nfrom invoke.loader import Loader\nloader = Loader()\nassert isinstance(loader.config, Config)\nassert loader.config.tasks.collection_name == 'tasks'\nprint('PASS')"
+      ],
+      "stdout": "PASS\n",
+      "edit_paths": [
+        "invoke/loader.py"
+      ]
+    }
+  ]
+}

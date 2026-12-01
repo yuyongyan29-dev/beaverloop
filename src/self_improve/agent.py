@@ -26,7 +26,11 @@ class Edit(TypedDict):
 
 
 Proposer = Callable[[dict[str, object], float], Proposal]
-SUPPORTED_HOSTS = ("codex", "pi")
+SUPPORTED_HOSTS = ("codex", "pi", "omp")
+TEXT_HOST_FLAGS = {
+    "pi": ("--no-mcp", "--no-prompt-templates", "--no-themes", "--no-approve"),
+    "omp": ("--mode", "text", "--no-rules", "--no-title", "--offline"),
+}
 
 
 @dataclass(frozen=True)
@@ -176,22 +180,21 @@ def validated_proposal(context: dict[str, object], data: object) -> Proposal:
 def host_proposer(host: str, model: str | None) -> Proposer:
     if host == "codex":
         return CommandProposer(host, codex_proposer(model))
-    if host != "pi":
+    if host not in TEXT_HOST_FLAGS:
         raise LoopError(f"Unsupported proposal host: {host}")
+
+    host_name = "Pi" if host == "pi" else "OMP"
 
     def propose(context: dict[str, object], timeout: float) -> Proposal:
         command = [
-            "pi",
+            host,
             "--print",
             "--no-session",
             "--no-tools",
-            "--no-mcp",
             "--no-extensions",
             "--no-skills",
             "--no-context-files",
-            "--no-prompt-templates",
-            "--no-themes",
-            "--no-approve",
+            *TEXT_HOST_FLAGS[host],
         ]
         if model:
             command.extend(["--model", model])
@@ -203,7 +206,7 @@ def host_proposer(host: str, model: str | None) -> Proposer:
             + json.dumps(context, ensure_ascii=False)
         )
         with (
-            tempfile.TemporaryDirectory(prefix="beaverloop-pi-") as folder,
+            tempfile.TemporaryDirectory(prefix=f"beaverloop-{host}-") as folder,
             tempfile.TemporaryFile() as output,
         ):
             with subprocess.Popen(
@@ -222,10 +225,10 @@ def host_proposer(host: str, model: str | None) -> Proposer:
                     except ProcessLookupError:
                         pass
                     process.wait()
-                    raise LoopError("Pi exceeded the proposal time limit.") from error
+                    raise LoopError(f"{host_name} exceeded the proposal time limit.") from error
             if process.returncode or output.tell() > 64_000:
                 raise LoopError(
-                    "Pi failed to return a bounded proposal. Check the model and login."
+                    f"{host_name} failed to return a bounded proposal. Check the model and login."
                 )
             output.seek(0)
             return validated_proposal(context, json.load(output))

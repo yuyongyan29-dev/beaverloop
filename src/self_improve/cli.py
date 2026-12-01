@@ -18,7 +18,7 @@ from typing import Any
 from .agent import SUPPORTED_HOSTS, Proposer, host_proposer
 from .check_evidence import CheckEvidence, evidence_line, readable
 from .delivery import check_signal_repo, export_reviewed, poll_github, publish_reviewed, queue_issue
-from .engine import ACTIVE_FOCI, TRIAL_FOCI, BusyError, Engine, State, now
+from .engine import ACTIVE_FOCI, TRIAL_FOCI, BusyError, Engine, Round, State, now
 from .inspection import default_state, inspect_project, inspection_text
 from .project import LoopError
 from .release import release_reviewed
@@ -58,6 +58,13 @@ def parser() -> argparse.ArgumentParser:
     inspect.add_argument(
         "--json", action="store_true", help="Print the complete machine-readable evidence."
     )
+    verify = commands.add_parser(
+        "verify-templates",
+        help="Check declared WeChat template states at one commit without a trial.",
+    )
+    verify.add_argument("repo", type=Path, nargs="?", default=Path("."))
+    verify.add_argument("--revision", default="HEAD")
+    verify.add_argument("--config", type=Path, required=True)
     initialize = commands.add_parser("init", help="Create a trial from a committed Git version.")
     initialize.add_argument("repo", type=Path)
     initialize.add_argument(
@@ -222,6 +229,7 @@ def watch(
                             engine = successor
                             state = engine.load()
                             local_stop = engine.directory / "stop.requested"
+                            next_github_read = 0.0
                             continue
                     _queue_daily_check(engine)
                 if github and time.monotonic() >= next_github_read:
@@ -371,6 +379,13 @@ def _print_status_summary(engine: Engine) -> None:
         f"Next proposal model: {status['model'] or 'host default'} ({status['host']})."
     )
     _pytest_summary(state)
+    if coverage := status["repository_scan_coverage"]:
+        print(
+            f"Repository scan {coverage['source_revision'][:12]}: "
+            f"{coverage['python_scanned']}/{coverage['python_entries']} Python files scanned, "
+            f"{coverage['python_gaps']} unconfirmed, "
+            f"{coverage['other_entries']} entries outside Python scanning."
+        )
     if checks := Engine.revision_notice(state).get("changed_or_unconfirmed_checks"):
         print(f"Recheck prior evidence for {checks} on this revision.")
     print(f"Trial revision: {status['base'][:12]}")
@@ -379,6 +394,25 @@ def _print_status_summary(engine: Engine) -> None:
             print(status[field])
     _print_check_evidence(status)
     print_pending_rounds(status["rounds"])
+    _print_blocked_replays(status["rounds"])
+
+
+def _print_blocked_replays(rounds: list[Round]) -> None:
+    blocked = [row for row in rounds if row["status"] == "blocked"]
+    if not blocked:
+        return
+    print(f"Blocked during replay: {len(blocked)}")
+    for row in blocked:
+        failure = row.get("replay_failure")
+        if failure is None:
+            detail = "No replay details were recorded."
+        elif failure["reason"] == "source-changed":
+            detail = f"Source changed: {', '.join(failure['paths'])}"
+        elif failure["reason"] == "check-failed":
+            detail = f"Check failed: {failure['check']}"
+        else:
+            detail = f"Checks unavailable: {', '.join(failure['checks'])}"
+        print(f"  {row['number']}. {detail}")
 
 
 def _print_check_evidence(status: dict[str, Any]) -> None:
@@ -406,17 +440,25 @@ def _check_start_settings(state: State, args: argparse.Namespace) -> None:
         )
 
 
+def _read_project(args: argparse.Namespace) -> int:
+    if args.command == "verify-templates":
+        from .template_verification import verify_templates
+
+        code, result = verify_templates(args.repo, args.revision, args.config)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return code
+    report = inspect_project(args.repo, args.revision)
+    print(
+        json.dumps(report, indent=2, ensure_ascii=False) if args.json else inspection_text(report)
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
-        if args.command == "inspect":
-            report = inspect_project(args.repo, args.revision)
-            print(
-                json.dumps(report, indent=2, ensure_ascii=False)
-                if args.json
-                else inspection_text(report)
-            )
-            return 0
+        if args.command in {"inspect", "verify-templates"}:
+            return _read_project(args)
         require_trial_platform(args.command)
         directory = args.state or default_state(args.repo if args.command == "init" else Path.cwd())
         engine = Engine(directory)

@@ -4,12 +4,26 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import tempfile
 from pathlib import Path
 from typing import cast
 
+from .check_evidence import record_probe, result_kind
 from .engine import Check, Engine, Event, State, contract_digest, now, verifier_paths
-from .project import LoopError, config_allows, content_at, git, read_json, snapshot, write_json
+from .maintenance_delivery import inherit_cleanup
+from .maintenance_feed import inherit_decisions
+from .project import (
+    LoopError,
+    committed_snapshot,
+    config_allows,
+    content_at,
+    git,
+    read_json,
+    safe_path,
+    snapshot,
+    write_json,
+)
 from .sandbox import SandboxError
 from .structure import structure_regression
 
@@ -119,8 +133,106 @@ def _inherit_schedule(engine: Engine, old: State, new: State) -> None:
         new["processed"].append(daily)
 
 
+def _cycle_guards(old: State, new: State, guarded: set[str]) -> None:
+    # A successful repair removes its own discovery signal. Reattach the original
+    # contract only when its independent behavior check is still available unchanged.
+    settings = new["settings"]
+    current = {c["id"]: c for c in settings["checks"]}
+    previous = {c["id"]: c for c in old["settings"]["checks"]}
+    for key in sorted(guarded - current.keys()):
+        check = previous.get(key)
+        if check and _has_cycle_witness(check, current, previous):
+            settings["checks"].append(check)
+            if new.get("auto_discovery"):
+                settings["allow"] = sorted(set(settings["allow"] + check.get("edit_paths", [])))
+
+
+def _has_cycle_witness(check: Check, current: dict[str, Check], previous: dict[str, Check]) -> bool:
+    platform = check.get("platform", {})
+    if platform.get("kind") != "python-import-cycle":
+        return False
+    key = platform["witness"]["id"]
+    return key in current and current[key] == previous.get(key)
+
+
+def _guard_outcome(child: Engine, root: Path, check: Check, state: State) -> str:
+    try:
+        result = child.check(root, check, state["settings"])
+    except SandboxError:
+        return "unconfirmed"
+    kind = result_kind(result, check["stdout"], "inconclusive_exit" in check)
+    return {"passed": "inherited", "inconclusive": "unconfirmed"}.get(kind, "failing")
+
+
+def _copy_revisions(fresh: Path, replay: Path, names: set[str]) -> None:
+    for name in sorted(names):
+        source, target = safe_path(fresh, name), safe_path(replay, name)
+        if source.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        else:
+            target.unlink(missing_ok=True)
+
+
+def _revision_guard(
+    parent: Engine,
+    child: Engine,
+    state: State,
+    fresh: Path,
+    check: Check,
+    changed: set[str],
+    outside: set[str],
+) -> str:
+    inputs = verifier_paths(check, fresh)
+    inputs.update(arg.removeprefix("./").casefold() for arg in check.get("preview", []))
+    if inputs.intersection(map(str.casefold, changed)):
+        return "unconfirmed"
+    if not outside:
+        return _guard_outcome(child, fresh, check, state)
+    if check.get("platform", {}).get("kind") != "python-import-cycle":
+        return "unconfirmed"
+    # Test the new implementation against both generations' verification inputs. A doc
+    # update can accompany adoption, but a changed expectation must never earn old credit.
+    prior = parent.load()
+    try:
+        with (
+            committed_snapshot(Path(prior["repo"]), prior["base"]) as old_inputs,
+            snapshot(fresh, set(state["tracked"])) as replay,
+        ):
+            _copy_revisions(old_inputs, replay, outside)
+            original = _guard_outcome(child, replay, check, state)
+    except (OSError, LoopError):
+        return "unconfirmed"
+    labels = {"passed": "inherited", "failed_once": "failing", "inconclusive": "unconfirmed"}
+    current = labels[_guard_result(child, state, fresh, check)]
+    if current == original:
+        return current
+    record_probe(
+        state, f"revision-{state['base']}", check, [],
+        SandboxError("Prior and current verification inputs disagree on the new implementation."),
+        None,
+    )
+    return "unconfirmed"
+
+
+def _compare_guard(
+    engine: Engine, child: Engine, state: State, fresh: Path, check: Check,
+    changed: set[str], changed_inputs: set[str],
+) -> str:
+    if changed_inputs:
+        result = _revision_guard(engine, child, state, fresh, check, changed, changed_inputs)
+        return {"inherited": "passed", "failing": "failed_once", "unconfirmed": "inconclusive"}[result]
+    protected = verifier_paths(check, fresh)
+    protected.update(arg.removeprefix("./").casefold() for arg in check.get("preview", []))
+    if protected.intersection(map(str.casefold, changed)):
+        return "inconclusive"
+    return _guard_result(child, state, fresh, check)
+
+
 def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
+    inherit_decisions(engine.directory, child.directory)
     _inherit_appended_checks(old, new)
+    inherit_cleanup(engine.directory, child.directory)
     new["predecessor"] = str(engine.directory)
     _inherit_schedule(engine, old, new)
     new["follow_head"] = old.get("follow_head", True)
@@ -141,17 +253,19 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     if old.get("pause_reason"):
         new["pause_reason"] = old["pause_reason"]
         new["guard_collisions"] = list(old.get("guard_collisions", []))
-    new["rejected_checks"] = sorted(
-        set(old.get("rejected_checks", []))
-        | {row["check"] for row in old["rounds"] if row["status"] == "rejected"}
-    )
+    rejected_checks, rejected_areas = engine.rejected_targets(old)
+    new["rejected_checks"] = sorted(rejected_checks)
+    new["rejected_areas"] = sorted(rejected_areas)
     for event in engine.events(old):
         # Related-check events belong to numbered rounds in the old trial.
         if (engine.inbox / (event["id"] + ".json")).is_file() and event["id"] != "startup":
             _event(child, event)
 
-    previous = {check["id"]: check for check in old["settings"]["checks"]}
     guarded = Engine.guards(old)
+    prior_notice = Engine.revision_notice(old).get("changed_or_unconfirmed_checks", "")
+    awaiting = set(prior_notice.split(", ")) if prior_notice else set()
+    _cycle_guards(old, new, guarded | awaiting)
+    previous = {check["id"]: check for check in old["settings"]["checks"]}
     _carry_structure_checks(engine, new, previous, guarded)
     new["contract_sha256"] = contract_digest(new["settings"])
     current = {check["id"]: check for check in new["settings"]["checks"]}
@@ -178,21 +292,16 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     unconfirmed: set[str] = set()
     failing: set[str] = set()
     outcomes = {"passed": inherited, "failed_once": failing, "inconclusive": unconfirmed}
-    prior_notice = Engine.revision_notice(old).get("changed_or_unconfirmed_checks", "")
-    awaiting = set(prior_notice.split(", ")) if prior_notice else set()
     if rechecks := guarded | awaiting:
-        with snapshot(child.worktree, set(new["tracked"])) as fresh:
+        with snapshot(child.worktree, child.snapshot_paths(new, set(new["tracked"]))) as fresh:
             for check_id in sorted(rechecks):
                 if check_id not in previous or current.get(check_id) != previous[check_id]:
                     unconfirmed.add(check_id)
                     continue
-                check = current[check_id]
-                protected_args = verifier_paths(check, fresh)
-                protected_args.update(arg.removeprefix("./").casefold() for arg in check.get("preview", []))
-                if changed_inputs or protected_args.intersection(map(str.casefold, changed)):
-                    unconfirmed.add(check_id)
-                    continue
-                outcomes[_guard_result(child, new, fresh, check)].add(check_id)
+                outcome = _compare_guard(
+                    engine, child, new, fresh, current[check_id], changed, changed_inputs
+                )
+                outcomes[outcome].add(check_id)
     new["inherited_guards"] = sorted(inherited)
     new["revision_notice"] = {
         "sha": new["base"],

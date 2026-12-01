@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>体验改动对照</title>
+  <style>
+    :root { color-scheme: light dark; font: 100% system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; margin: 0; }
+    header, h2 { background: Canvas; color: CanvasText; }
+    header { flex: none; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+             gap: .25rem 1rem; padding: .5rem 1rem; border-bottom: 1px solid GrayText; }
+    h1, h2 { margin: 0; font-size: 1rem; }
+    fieldset { display: flex; flex-wrap: wrap; gap: .125rem; min-width: 0; border: 0; margin: 0; padding: 0; }
+    legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    label { display: inline-flex; align-items: center; gap: .3rem; padding: .375rem .5rem;
+            min-height: 2.5rem; border-radius: .3rem; cursor: pointer; }
+    input { margin: 0; }
+    label:has(:checked) { font-weight: 650; }
+    label:has(:focus-visible) { outline: 2px solid Highlight; outline-offset: -2px; }
+    main { display: grid; flex: 1; min-height: 12rem; grid-template-columns: minmax(0, 1fr); }
+    section { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    iframe { display: block; flex: 1; width: 100%; min-height: 0; border: 0; }
+    h2 { display: none; padding: .25rem 1rem; font-size: .875rem; }
+    body:has(#after:checked) #original, body:has(#before:checked) #proposal { display: none; }
+    body:has(#both:checked) main { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    body:has(#both:checked) #proposal { border-inline-start: 1px solid GrayText; }
+    body:has(#both:checked) h2 { display: block; }
+    .stacked { display: none; }
+    @media (max-width: 48rem) {
+      body:has(#both:checked) main {
+        min-height: 24rem;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: repeat(2, minmax(0, 1fr));
+      }
+      body:has(#both:checked) #proposal { border-inline-start: 0; border-top: 1px solid GrayText; }
+      .side-by-side { display: none; }
+      .stacked { display: inline; }
+    }
+    @media (max-width: 30rem) {
+      header { padding: .375rem .5rem; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>体验改动对照</h1>
+    <fieldset>
+      <legend>查看方式</legend>
+      <label><input type="radio" name="view" id="before" tabindex="0">改动前</label>
+      <label><input type="radio" name="view" id="after" tabindex="0" checked>本轮方案</label>
+      <label><input type="radio" name="view" id="both" tabindex="0"><span class="side-by-side">并排对照（各占半宽）</span><span class="stacked">上下对照</span></label>
+    </fieldset>
+  </header>
+  <main>
+    <section id="original"><h2>改动前</h2><iframe sandbox title="改动前" srcdoc="$before"></iframe></section>
+    <section id="proposal"><h2>本轮方案</h2><iframe sandbox title="本轮方案" srcdoc="$after"></iframe></section>
+  </main>
+</body>
+</html>
