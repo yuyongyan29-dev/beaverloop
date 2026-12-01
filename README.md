@@ -1,136 +1,150 @@
 # BeaverLoop
 
-<img src="assets/beaverloop.png" alt="BeaverLoop 的河狸吉祥物" width="144">
+<img src="assets/beaverloop.png" alt="BeaverLoop beaver mascot" width="112" align="right">
 
-中文 · [English quick start](#quick-start-in-english)
+English · [简体中文](README.zh-CN.md)
 
-BeaverLoop 帮你从现有项目中找出值得改的问题。打开项目目录，可以先看它识别了哪些入口、测试和复杂函数。开启持续改进后，Codex 或 Pi 在独立工作树提出修改，每轮都要重跑冻结的检查。你可以离开对话，回来逐轮查看、采纳或退回。
+BeaverLoop turns reproducible problems in existing software into changes you can review. It checks the project's current behavior, asks Codex or Pi for a scoped change in a separate Git worktree, and reruns saved checks before showing you the result.
 
-## 第一次使用
+[Quick start](#quick-start) · [Before and after](#before-and-after) · [Assistant setup](#use-with-your-assistant) · [Review and continue](#review-and-continue) · [Contribute](#contributing)
 
-想先看看一轮改动怎么影响下一轮，可以在克隆本仓库后运行 `python3 examples/report/replay.py`，Windows 可用 `py -3 examples/report/replay.py`。只需 Git 和 Python 3.11 或更新版本。[离线重放与完整试跑](#复跑双路径样板)
+## Quick start
 
-已有 Git、Python 3.11 或更新版本和 uv 时，在想检查的 Git 项目目录运行下面两行。安装包来自 GitHub 正式版本。只读诊断可在 macOS、Linux 和 Windows 上使用，无需模型账户。它读取已提交的代码，显示入口、候选检查、Python 模块的循环导入与复杂函数。
+**Inspect your own project.** With Git, Python 3.11 or later, and uv installed, run this in a Git checkout on macOS, Linux, or Windows. It uses the published release in an isolated environment and requires no model account.
+
+```sh
+uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.2/beaverloop-0.3.2-py3-none-any.whl beaverloop inspect .
+```
+
+Inspection reads committed source and reports recognized entry points, test files, candidate checks, and Python architecture findings. Candidates still need to run before they count as verified. Add `--json` for output a tool or assistant can read.
+
+**Replay two rounds without a model.** From a fresh checkout of this repository, run the report sample. Use `py -3` if that is your Python launcher on Windows.
+
+```sh
+git clone https://github.com/yuyongyan29-dev/beaverloop.git
+cd beaverloop
+python3 examples/report/replay.py
+```
+
+[Start a local trial](#start-a-local-trial) · [Use a check from your own application](#use-your-own-checks)
+
+## Before and after
+
+These results come from pinned baselines and independently checked candidates. The links lead to the replay, recorded results, or the source revision used for the trial.
+
+| Case | Before | After | Evidence or replay |
+| --- | --- | --- | --- |
+| Report export and retry | The CSV columns were out of order. A retry wrote 2 files. | Round 1 fixed the columns and retries still wrote duplicate files. Round 2 returned the first file without rewriting it and passed the original export check. | [Offline replay](#replay-the-report-example) |
+| Agent Town playback | An empty response and a 503 produced the same message. | The page distinguished failure from an empty list, supported keyboard retry, and sent 1 request while playback was already loading. | [Browser replay](examples/agent_town_replay/README.md) · [Recorded results](examples/agent_town_replay/evidence/results.json) |
+| Agent Town reduced motion | The waiting marker bounced every 0.9 s and notices still slid for 0.3 s with reduced motion enabled. | The marker became still and notices appeared and disappeared without sliding. The second round rechecked the marker, and standard motion kept its original behavior. | [Browser replay](examples/agent_town_motion/README.md) |
+| Linkding bookmark archive and restore | Repeated requests updated timestamps, so incremental sync received the same bookmark again. | Single and bulk operations updated only records whose state changed. The trial also verified migration from an older SQLite database and replay after restoring a backup. | [Three-phase replay](examples/linkding_archive/README.md) |
+| JMESPath lexer | The target function had 22 branch decisions. | The candidate had 17. Before and after, 991 upstream tests passed with the same test skipped. | [Pinned source](https://github.com/jmespath/jmespath.py/tree/2812594e69d43098ef60f81f4efc404c071b0418) · [Trial record](https://github.com/yuyongyan29-dev/beaverloop/pull/4) |
+| BeaverLoop's own controller | Later events could omit an earlier regression check, and a routine inspection could go ahead of a runtime error. | The saved run passed both the history and urgent-signal checks. | [Frozen checks](examples/self_host/config.py) · [Recorded results](benchmarks/reference-results.json) |
+| Mistune command line | An explicit empty message could fall back to piped text. Tab expansion on ordinary Markdown exceeded the test's limit. | Explicit empty input stayed empty, and the tab-expansion candidate passed the same-input timing check. Both checks passed at the end. | [Frozen checks](examples/mistune/config.py) · [Replay guide](benchmarks/README.md) |
+| humanize fractional formatting | 7 of 25 upstream fraction cases failed on the original source. | The complete loop passed all 25 after the two fixes in each of 3 replays. | [Three runs and offline verification](examples/humanize/README.md) |
+
+### Benchmark replays
+
+The report, BeaverLoop, and Mistune [reference replays](benchmarks/reference-results.json) each recorded the results below under a fixed signal sequence and call budget. Each repair counts one distinct check that failed at the baseline and passed at the end.
+
+| Strategy | Checks repaired per task | Proposal calls per task |
+| --- | ---: | ---: |
+| Complete loop | 2 | 2 |
+| Scheduled prompt | 2 | 4 |
+| Loop without cross-round memory | 2 | 2 |
+| One prompt | 1 | 1 |
+
+The scheduled prompt also called the model in slots with no new signal. The complete loop and the loop without memory shared their first successful round, with that call counted for both. The comparison measures calls and passing checks. The observed results leave the effect of memory on long-term quality open. [Method and reproduction](benchmarks/README.md)
+
+### Platform checks
+
+| Environment | Verified behavior |
+| --- | --- |
+| [Extension popup](examples/extension/README.md) | A temporary Chromium profile loaded the static extension and read the expected popup text. |
+| [macOS desktop](examples/platforms/README.md) | The probe toggled a native checkbox, read its state, and reported task time and peak process memory. |
+| [WeChat template and iOS preview](examples/devices/README.md) | Frozen checks compile and read bound WeChat template text. The isolated iOS simulator rendered a local page and read back a target element. The example documents the separate WeChat simulator click trial and its current verification boundary. |
+
+## Start a local trial
+
+On macOS, sign in to Codex CLI or Pi and run these commands from the Git project you want to improve.
 
 ```sh
 uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.2/beaverloop-0.3.2-py3-none-any.whl
-beaverloop inspect
+uv tool run --offline beaverloop start
+uv tool run --offline beaverloop status --summary
 ```
 
-也可以在现有 Python 虚拟环境里用 `python -m pip install` 安装同一地址。如果已安装 BeaverLoop，在 uv 安装命令中加入 `--upgrade`。要从其他目录检查项目，可把项目路径传给 `beaverloop inspect`。其他工具可通过 `inspect --json` 读取同一份结果，包括分析范围及未解析文件。
+The last two commands use the uv-installed release even if another executable appears first in your shell. Add `--upgrade` to the install command when updating. With an existing Python virtual environment, you can install the same URL with `python -m pip install` and use that interpreter to run `python -I -m self_improve`. The examples below use `beaverloop` as shorthand for your selected launcher.
 
-诊断结果分别列出找到的测试文件和可直接运行的候选检查。候选仍待实际执行。若有测试文件却没有候选，先看诊断给出的原因。可以请编程助手从项目的使用说明和现有测试选一个实际操作，写下可重复执行的检查，再按[自定义验收步骤](#指定自己的验收方式)启动独立试跑。例如，[Linkding 的公开样例](examples/linkding_archive/)用同一个书签核对归档、恢复、增量查询和旧库升级，可以先在本地重放三阶段结果，无需模型账户。
+If both assistants are installed, append `--host pi` on first start to choose Pi. The controller puts candidate changes in a separate worktree and stores state outside the original project. Run `beaverloop stop` to stop after the current attempt, then `beaverloop start` to resume with the same state.
 
-### 在编程助手里使用
+For Python complexity work, start a fresh trial with `beaverloop start --focus structure`. It looks for a complex function reached by a passing standard-library test, then checks original behavior, the function signature, nearby definitions, and the complexity of any new helpers. To try structure mode alongside an existing trial, use a separate state directory and initialize it with `init . --focus structure`.
 
-先按上方步骤安装 BeaverLoop。[通用技能](skills/beaverloop/SKILL.md)的安装工具需要 Node.js 22.20.0 或更新版本和 npm。以下命令以 Pi 为例，使用 Claude Code 或 Cursor 时，把 `--agent pi` 改为 `--agent claude-code` 或 `--agent cursor`。
+## Use with your assistant
 
-**个人安装**
-
-个人在多个仓库使用同一个助手时，只需安装一次。技能保存在当前用户的目录里，项目文件保持原样。
+Install BeaverLoop first. The [portable skill](skills/beaverloop/SKILL.md) installer uses Node.js 22.20.0 or later and npm. Replace `pi` with `claude-code` or `cursor` for those assistants.
 
 ```sh
+# Use in this project
+npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent pi --yes
+
+# Use across your projects
 npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent pi --global --yes
 ```
 
-**项目安装**
+Open a new assistant session in the project and ask it to inspect with BeaverLoop and say which checks ran. To continue, ask it to start an improvement trial in a separate worktree. Assistants with a shell can also use the inspection command directly with `--json`.
 
-在项目根目录运行以下命令，团队可以将技能和 `skills-lock.json` 一起纳入版本管理。
-
-```sh
-npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent pi --yes
-```
-
-安装结果列出 `beaverloop` 后，到要检查的项目里新开所选助手的会话，说「用 BeaverLoop 检查这个项目，告诉我发现了哪些测试，哪些已经跑过」。首次只读诊断会列出候选检查。想让它实际运行检查并持续改进时，再说「在独立工作树里开始持续改进」。后台试跑由 Codex CLI 或 Pi 执行，所需环境见下节。
-
-其他能运行本地命令的助手也可以直接执行 `beaverloop inspect . --json`。
-
-使用 Codex 时也可以安装对话插件。要让会话钩子生效，请在 Codex 的 Hooks 设置中审阅并启用。
+For Codex, you can install the optional plugin and review and enable its session hooks in Codex Hooks settings.
 
 ```sh
 codex plugin marketplace add yuyongyan29-dev/beaverloop
 codex plugin add beaverloop@beaverloop
 ```
 
-## 让项目持续改进
+## Use your own checks
 
-在 macOS 上，用已登录的 Codex CLI 或 Pi，进入自己的 Git 项目目录。只安装了 Pi 时会自动选用它；两个助手都安装时，可在首次启动时指定 `beaverloop start --host pi`。
+Automatic discovery recognizes offline Python standard-library tests, standalone Node built-in tests, and some static HTML forms and fragment links. It checks whether a fragment target or its enclosing elements are hidden in supported cases. Checks that require computed browser styles are skipped. Older trials keep their frozen checks.
 
-```sh
-beaverloop start
-beaverloop status --summary
-```
+For an application workflow, copy the [report configuration](examples/report/config.json) outside your checkout. Fill in the goal, allowed paths, and checks for real task entry points. Each check specifies a command, expected standard output, and the events that trigger it. A check must exit successfully and match that output. Use `"on": ["*"]` to run a check at startup and on later events. Once a target check passes, later rounds recheck it when applicable.
 
-首次启动会为当前项目创建独立工作树，并在项目外保存进度。再次从项目或其子目录启动会找到同一个试跑。摘要显示正在做什么、哪些检查无法确认、还有哪些轮次等你审阅。使用 `beaverloop stop` 暂停后台，`beaverloop start` 恢复。默认试跑在本机运行，生成的修改保留在独立工作树里。
-
-如果重点是拆解难维护的 Python 函数，可在**第一次启动**时运行 `beaverloop start --focus structure`。工具从已提交源码寻找分支较多的函数，先用现有标准库单测核对具体执行到的源码行，再选择一项改进。验收会复核原测试、函数签名、周边定义和新增辅助函数的分支数。缺少可验证的用例时会给出原因。分支决策数统计条件、循环、短路表达式和异常分支，8 个决策起列入候选；只记录实际跑到目标函数的测试。已有试跑时可用 `beaverloop --state ~/trial-structure init . --focus structure` 新建独立试验，再用相同的状态目录启动。
-
-## 指定自己的验收方式
-
-自动发现支持离线 Python 标准库单测、独立 Node 内置测试，以及带表单和页内链接的静态 HTML 项目。页内链接的检查会核对目标及其外层是否隐藏。需要浏览器计算样式才能确定的情形会跳过，已冻结的旧试跑继续使用原检查。其他项目可提供自己的验收配置。
-
-自定义流程可从 [报表配置](examples/report/config.json) 复制一份配置到项目外。设置任务目标 `goal`、允许改动的路径 `allow`，再填写 `checks`。一个检查包含独立运行的命令、预期的标准输出和可触发它的事件类型。退出码为零且标准输出与预期一致才算通过。`on` 写 `"*"` 时会在启动和后续事件上运行，目标检查通过后也会用于验证后续改动。
-
-用实际任务入口验证文件、状态或输出。可在每项检查填写 `edit_paths`，将该轮的修改限制在项目 `allow` 和当前检查都允许的文件里。检查及其依赖的辅助文件应放在允许修改的范围之外，直接出现在检查命令中的源码文件也会被控制器保护。测试启动及写入使用测试数据与临时目录 `TMPDIR`。
+Use `edit_paths` to narrow a check's edits within the project allowance. Keep checks and their dependencies outside the writable paths, use test data, and write temporary output under `TMPDIR`.
 
 ```sh
 beaverloop --state ~/trial-my-app init ~/code/my-app --config ~/my-app-trial.json
 beaverloop --state ~/trial-my-app start
 beaverloop --state ~/trial-my-app status
+beaverloop --state ~/trial-my-app signal export-284 report.retry 'A retry wrote two files for one export'
 ```
 
-启动会自动检查选定的 Git 版本。测试程序或应用观察到异常后，可以把事件交给已经运行的控制器。每个真实事件用一个稳定编号，重复提交同一编号会被去重。
+Give each real event a stable ID so retries of the same event are deduplicated. The [Linkding replay](examples/linkding_archive/README.md) shows how to follow the same bookmark through an application request, an incremental query, a database migration, and backup restoration.
 
-```sh
-beaverloop --state ~/trial-my-app signal export-284 report.retry '同一次重试产生了两份文件'
-```
+## Review and continue
 
-`status` 会给出独立工作树地址、已核验的检查、待审轮次和模型调用数。用 `git diff` 查看工作树里的已跟踪文件差异，新文件也保留在工作树里。`accept 1` 会标记第一轮已审，`reject 1 --reason '原因'` 会移除该轮并在重放时保护当时适用、在新基线上仍通过的检查。`stop` 会在当前尝试结束后停下，你可以用 `start` 在后台恢复，或用 `watch` 在前台恢复。升级时可继续使用原来的试跑状态目录。
+- Use `status` to see the trial worktree, baseline evidence, verified checks, pending rounds, and model calls. Review changes in that worktree. Use `accept 1` to mark a round reviewed or `reject 1 --reason '…'` to remove it and replay applicable later rounds.
+- The default review limit is three pending rounds. Repeated failures cool down, and changes that repeatedly break earlier checks in overlapping files pause the controller. Use `resume` after reviewing the reason. An interrupted verification resumes from its saved attempt. Set a budget with `configure --daily-calls 3 --max-pending 2`.
+- Checks can refer to reusable `cases` for retries, explicit empty values, latency, form navigation, and empty states. A current source installation also includes `status-motion`. Use `related` to recheck similar entry points and `area` plus `preview` to review an offline before-and-after HTML preview. Use `preview 1` after the candidate passes. The preview supports native HTML interaction, and project scripts are disabled.
+- When the source gains commits, the watcher can start a new worktree and carry forward repeatable regressions, feedback, and the current day's usage. Pending review or manual edits can hold the transition. An explicit historical commit pins the starting point. Use an explicit old state directory to review or export historical rounds.
+- `host` selects Codex or Pi and `model` selects an available model in that host. The assistants return text edits, and the controller executes the independent checks. `max_calls_per_day` uses UTC and `agent_timeout` limits proposal time. Use test data and a small source scope.
+- Use `export <new-directory>` to write reviewed rounds as local commits in a separate copy. Use the [delivery and rollback guide](examples/deployment/README.md) for supported deployment gateways. Sending changes to a fork through `publish-pr` and publishing a release require authorization for the named repository.
+- Add `start --github owner/repo` to read labeled issues and failed checks for the source repository. The poll runs every five minutes and deduplicates repeated issue contents and check attempts. Use `issue owner/repo number` to read one issue. The release command rechecks the reviewed commit and required checks before publication.
 
-## 复跑双路径样板
+## Replay the report example
 
-**离线重放。** 在仓库根目录运行 `python3 examples/report/replay.py`。脚本把样板复制到临时目录，逐轮应用之前试跑生成的两份补丁，每次都调用实际的报表命令，检查输出和文件。原版会报表头顺序错误。第一轮正常导出通过，重复请求仍生成两份文件。第二轮正常导出依然通过，重复请求只返回首份报表且不重写。脚本结束会清理临时目录。重放不调用模型，适合先核对这两轮证据。 [原试跑记录](https://github.com/yuyongyan29-dev/beaverloop/pull/36)
+The [quick-start replay](#quick-start) runs the real report command against the original source and each of two saved patches. It checks both normal export and the retry path after each patch.
 
-**从头运行。** 让 BeaverLoop 复现错误、调用模型并重新生成两轮提案。
-
-在 macOS 上登录 Codex CLI 或 Pi 后，克隆本仓库，在仓库根目录运行下面这条命令。
+To generate two fresh proposals, sign in to Codex CLI or Pi on macOS and run this from the repository root.
 
 ```sh
 uv run --no-project --with . python examples/report/run_demo.py
 ```
 
-默认用 Codex。用 Pi 时在命令末尾加 `--host pi`，需要指定模型时再加 `--model <已登录助手可用的模型名>`。样板会创建临时仓库和独立工作树。正常路径验证只生成一份内容正确的报表，且调用数保持不变。重试路径把实际产生的重复报表事件交给后台程序，验证同一请求只保留首份报表且不会重写它，再重跑首轮检查。运行结束会显示本地试跑地址。
+Codex is the default. Add `--host pi` to use Pi, or `--model <available-model>` to choose a model explicitly. The demo creates a temporary repository and trial worktree and prints their location. [Original trial](https://github.com/yuyongyan29-dev/beaverloop/pull/36)
 
-## 跨轮迭代与审核
+## Contributing
 
-- `status` 展示各轮的文件、改前证据、通过的检查和验证结果。待审默认最多三轮。同一失败两次进入冷却，连续试改在重叠文件上破坏原有检查会暂停。审阅原因后可以用 `resume` 解除暂停。已返回的提案在核验中被中断时，恢复会接着核验。用 `configure --daily-calls 3 --max-pending 2` 可以调整额度和待审上限，已发生的调用仍计入当日用量。
-- 检查可用 `cases` 引用从可复跑用例整理的验收方法，包含 `retry`、`explicit-empty`、`latency`、`form-navigation`、`empty-state`。从当前源码安装时，还可以引用 `status-motion` 检查状态提醒的动效。只有当前检查引用的案例才进入助手上下文。检查可用 `related` 指定同类入口的检查编号，某轮修复后会自动排查。给体验检查同时设置 `area` 和 `preview`，后者为在只读快照中生成离线 HTML 的命令。通过后用 `preview 1` 查看改前和候选方案，审核前暂停同一区域的新提案。预览支持原生 HTML 交互，禁止运行项目脚本。
-- 后台监测以当前提交启动的试跑。原项目有后续提交时，新版本在另一工作树继续，继承可复验的回归、反馈和当日用量。待审轮次和手改会先保留，状态中列出处理原因。显式指定历史提交可固定起点。从项目目录查看、审阅和导出时，指向当前版本的轮次。要回看历史轮次，可以用 `--state <旧试跑目录>` 指定其预览、审阅或导出。
-- `host` 支持 `codex`（默认）和 `pi`，`model` 填已登录宿主可用的模型名。两种宿主都只返回文本编辑，控制器独立运行检查。配置中的 `max_calls_per_day` 按 UTC 日限制调用次数，`agent_timeout` 限制一次提案耗时。请使用测试数据，并缩小可发给模型的源码范围。
-- 已审轮次可用 `export <新目录>` 在独立副本生成逐轮提交。授权交付某个本人 GitHub 复刻时，`publish-pr <所有者/仓库> <新目录>` 在该复刻中创建合并请求。`issue <所有者/仓库> <编号>` 只读导入问题单。`release <所有者/仓库> <请求编号> <标签> --head <完整提交号>` 要求通过检查、匹配已审源码与交付凭据，并回读 GitHub 版本。自动正常合并要求单提交及服务器严格的最新分支保护；已正常合并的多提交请求可以核对后发布 GitHub 版本。
-- 启动时额外指定 `start --github 所有者/仓库`，后台每五分钟只读查询该源码仓库最近更新的 30 个带 `beaverloop` 标签的开放问题和当前提交最近的 30 条失败检查。同一问题内容和同一检查尝试各入队一次。
-- 已有发布网关的项目可以按应用单独授权部署。发布后从实际应用核对版本与就绪情况，遇到明确失败且发布仍归本次操作所有时，可回退并复核旧版本。接入条件见[应用发布与回退](examples/deployment/README.md)。
+Start with [the contribution guide](CONTRIBUTING.md) for public reproductions, verification, and the merge process. Include a small reproducible example, your version, and the expected output when [reporting a usage problem](https://github.com/yuyongyan29-dev/beaverloop/issues/new?template=usage-problem.yml).
 
-## 已运行的用例
-
-| 项目 | 验收内容 |
-| --- | --- |
-| [BeaverLoop 自身](examples/self_host/config.py) | 在旧版本上复现换事件时遗漏历史回归、运行错误排在巡检后，逐轮改进控制器 |
-| [humanize 历史修复对照](examples/humanize/README.md) | 同一数字格式化函数的两次真实修复，公开三次完整回放及可独立复验的改动 |
-| [Mistune 开源复刻](examples/mistune/config.py) | 修复显式空参数被管道内容替换，优化普通 Markdown 的制表符处理；按固定输入重复采样 |
-| [JMESPath](https://github.com/jmespath/jmespath.py/tree/2812594e69d43098ef60f81f4efc404c071b0418) | 在该提交以结构模式启动，已有词法分析单测实际执行了目标函数的 54 行；候选改动将该函数的分支决策从 22 个降到 17 个，改前改后各通过 991 项原项目测试 |
-| [换模型继续修复回放](examples/agent_town_replay/) | 在真实前端与本机后端验收失败、空状态和恢复，核对两种模型交接时保留的实际行为 |
-| [Linkding 归档与旧库升级](examples/linkding_archive/) | 在独立工作树对照单条和批量归档与恢复，核对真实接口、旧库迁移和备份恢复 |
-| [Agent 小镇的动效](examples/agent_town_motion/) | 真实界面的等待标记和通知分两轮适配系统动效偏好。可直接重放验证过的补丁，也可让 BeaverLoop 从原版重新试跑 |
-| [报表双路径](examples/report/config.json) | 正常路径保持安静，重复导出触发第二轮，第一轮结果持续通过 |
-| [扩展弹窗](examples/extension/README.md)与[桌面窗口](examples/platforms/README.md) | 在临时测试浏览器核对静态扩展的实际文字；在 macOS 原生窗口点击控件、读取状态和耗时 |
-| [小程序模板与手机预览](examples/devices/) | 微信开发者工具离线编译并渲染绑定数据；iOS 独立模拟器已回读本地静态页面元素。微信模拟器另有专用游客实例的计数点击验收入口 |
-
-[四组对照评测](benchmarks/README.md)对同一代码、模型、权限、预算和事件流比较有效修复与代价。出厂的自动发现覆盖可识别的离线测试和静态页面入口，其他业务流程需提供验收。平台的本地试跑与 GitHub 的版本发布都可以在不接入生产数据的情况下使用。
-
-## 开发
-
-欢迎提交问题复现、文档修正、测试和代码改进。参与前请读[贡献指南](CONTRIBUTING.md)，了解如何验证改动，以及哪些材料适合公开。
+Open a pull request from a fork branch based on current `main`. Include the before-and-after behavior, the checks you ran, and any coverage gaps. Use public test data and keep credentials and private project files out of reproductions.
 
 ```sh
 python -m pip install . mypy ruff
@@ -139,56 +153,4 @@ python -m ruff check
 python -m unittest discover -s tests -v
 ```
 
-本仓库每天在 GitHub 检查代码债务、风险改动和最近合并的验证记录。在首次启动、且 Git 远端 origin 指向本仓库时，使用 `beaverloop start --github yuyongyan29-dev/beaverloop`，下一轮提案就会读到近期 PR 的结论和缺失的验证证据。如果本地试跑已在后台运行，先执行 `beaverloop stop`，等 `beaverloop status` 显示已停止，再用上述命令启动。每项清理的补丁、检查和合并依据见[维护说明](maintenance/README.md)。
-
-使用时遇到问题，可以在 GitHub 填写[问题反馈表](https://github.com/yuyongyan29-dev/beaverloop/issues/new?template=usage-problem.yml)。提交改进时，PR 页面会提示填写改动前后的验证结果。
-
-设计详见 [PRD](PRD.md)，采用 [MIT 许可证](LICENSE)。
-
-## Quick start in English
-
-BeaverLoop finds improvable behavior in Git projects, proposes changes in a separate worktree, and rechecks earlier fixes on later rounds. You review each verified round before sharing it.
-
-### Inspect your own project
-
-With Git, Python 3.11 or later, and uv available, open your project directory and run this command on macOS, Linux, or Windows. It runs the published version in an isolated environment, even if another version is already installed. [How uv runs tools](https://docs.astral.sh/uv/guides/tools/#running-tools)
-
-```sh
-uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.2/beaverloop-0.3.2-py3-none-any.whl beaverloop inspect .
-```
-
-Inspection reads the selected Git commit and reports recognizable entry points, test files, candidate checks, and Python architecture findings. Found tests and candidate checks have yet to run. Inspection uses no model account. Add `--json` for output that another tool or assistant can read.
-
-### See two rounds without a model account
-
-Clone this repository and run the report replay from its root. Use `py -3` in place of `python3` if that is your Python launcher.
-
-```sh
-git clone https://github.com/yuyongyan29-dev/beaverloop.git
-cd beaverloop
-python3 examples/report/replay.py
-```
-
-The replay runs the report command before and after each saved change. The first round fixes the CSV columns. The second stops a retry from writing over the first report and reruns the original export check.
-
-### Start a trial on macOS
-
-Sign in to Codex CLI or Pi, then install BeaverLoop for continued use. Run the commands in the Git project you want to improve.
-
-```sh
-uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.2/beaverloop-0.3.2-py3-none-any.whl
-beaverloop start
-beaverloop status --summary
-```
-
-Use `beaverloop start --host pi` to select Pi on the first run. BeaverLoop creates a separate worktree and keeps proposals there for local review. `beaverloop stop` stops the background controller after its current attempt. Run `beaverloop start` again to resume.
-
-If your shell cannot find `beaverloop` after installation, run `uv tool update-shell` and open a new terminal. [Installing tools with uv](https://docs.astral.sh/uv/guides/tools/#installing-tools)
-
-A check can use a real entry point from your own project. Start with the [report configuration](examples/report/config.json), choose the writable paths, and specify a command and its expected output. Use [the custom check commands](#指定自己的验收方式) to initialize a separately named trial.
-
-### Use it with a coding assistant
-
-Any assistant that can run local shell commands can use `beaverloop inspect . --json`. The [English skill](skills/beaverloop/SKILL.md) explains inspection, trial setup, and review to the assistant. Install it with the [skill commands for Pi, Claude Code, or Cursor](#在编程助手里使用). The same section shows how to install the optional Codex plugin.
-
-To report a problem, include your BeaverLoop version, a small public reproduction, and the output you expected. [Usage issue form](https://github.com/yuyongyan29-dev/beaverloop/issues/new?template=usage-problem.yml)
+BeaverLoop uses its own maintenance loop to check code debt and review evidence. For a local trial of this repository with its GitHub origin configured, use `beaverloop start --github yuyongyan29-dev/beaverloop`. Stop a running local trial before restarting it with GitHub polling enabled. [Maintenance guide](maintenance/README.md) · [Product requirements](PRD.md) · [MIT license](LICENSE)
