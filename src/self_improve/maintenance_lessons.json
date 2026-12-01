@@ -56,6 +56,15 @@
       "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/3", "https://github.com/yuyongyan29-dev/beaverloop/pull/4"]
     },
     {
+      "id": "hold-worsened-complexity",
+      "decision": "hold",
+      "kinds": ["python-maintainability"],
+      "paths": ["src/self_improve/inspection.py", "examples/self_host/complexity*.py"],
+      "when": "行为修复通过，但同一函数的分支决策增加，或改动引入了新的复杂函数。",
+      "evidence": ["把可信审计规则和当前试跑提交上的实现冻结在独立检查中。保留扫描报告中的文件、函数和改前改后计数。", "下一轮按失败原因调整实现，复跑新行为、旧行为和复杂度检查。用实际职责边界减少复杂度，保留原有断言。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/26", "https://github.com/yuyongyan29-dev/beaverloop/pull/60"]
+    },
+    {
       "id": "hold-incomplete-platform-check",
       "decision": "hold",
       "kinds": ["github.ci", "ios", "ios-simulator", "ci_failure"],
@@ -79,8 +88,8 @@
       "kinds": ["structure", "python-structure", "refactor"],
       "paths": ["src/self_improve/structure*.py", "src/self_improve/architecture.py", "tests/test_structur*.py", "tests/test_architecture.py"],
       "when": "结构调整已达到既定改进目标，且原有测试在调整前后实际执行了目标函数。",
-      "evidence": ["固定原有测试，核对目标文件、函数、调用次数及实际执行行。", "核对函数签名、周边定义和拆分后的复杂度，在候选提交重跑行为检查。"],
-      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/4"]
+      "evidence": ["固定原有测试，核对目标文件、函数、调用次数及实际执行行。", "核对函数签名、周边定义和拆分后的复杂度，在候选提交重跑行为检查。", "项目已有严格类型检查时，在同一试跑冻结原本能通过的检查。候选新增缺少参数的类型注解等错误时保留报错，让下一轮修复后同时复跑结构与类型检查。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/4", "https://github.com/yuyongyan29-dev/beaverloop/pull/60"]
     },
     {
       "id": "merge-reviewed-head",

@@ -135,16 +135,19 @@ def run_codex(context: dict[str, object], timeout: float, model: str | None) -> 
         return validated_proposal(context, data)
 
 
+def _is_valid_edit(edit: object) -> bool:
+    return (
+        isinstance(edit, dict)
+        and set(edit) == {"path", "old", "new"}
+        and all(isinstance(value, str) for value in edit.values())
+    )
+
+
 def validated_proposal(context: dict[str, object], data: object) -> Proposal:
     if not isinstance(data, dict) or not isinstance(data.get("summary"), str):
         raise LoopError("Expected a proposal with a summary and edits.")
     edits = data.get("edits")
-    if not isinstance(edits, list) or any(
-        not isinstance(edit, dict)
-        or set(edit) != {"path", "old", "new"}
-        or not all(isinstance(value, str) for value in edit.values())
-        for edit in edits
-    ):
+    if not isinstance(edits, list) or not all(_is_valid_edit(edit) for edit in edits):
         raise LoopError("Expected exact path, old and new text for every edit.")
     sources = context["sources"]
     if not isinstance(sources, dict):

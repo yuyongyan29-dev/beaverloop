@@ -43,6 +43,8 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 f"{REPO}/pull/3",
                 f"{REPO}/pull/4",
                 f"{REPO}/pull/6",
+                f"{REPO}/pull/26",
+                f"{REPO}/pull/60",
                 f"{REPO}/actions/runs/46409119810",
                 f"{REPO}/actions/runs/46418216613",
             },
@@ -54,6 +56,9 @@ class MaintenanceLessonsTests(unittest.TestCase):
             return {item["id"] for item in lessons_for(paths, kind, **kwargs)}
 
         self.assertEqual(ids(["app.py"], "scheduled"), {"merge-preserved-behavior"})
+        self.assertIn(
+            "hold-worsened-complexity", ids(["src/self_improve/inspection.py"], "startup")
+        )
         cases = [
             ([".github/workflows/checks.yml"], "scheduled", "review-automation-authority"),
             (
