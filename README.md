@@ -94,6 +94,8 @@ npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent
 
 Open a new assistant session in the project and ask it to inspect with BeaverLoop and say which checks ran. To continue, ask it to start an improvement trial in a separate worktree. Assistants with a shell can also use the inspection command directly with `--json`.
 
+If an assistant session uses a different uv tool directory, run `uv tool list --show-paths` in the shell where you installed BeaverLoop and give the new session the full path to the executable.
+
 For Codex, you can install the optional plugin and review and enable its session hooks in Codex Hooks settings.
 
 ```sh
@@ -152,5 +154,7 @@ python -m mypy src
 python -m ruff check
 python -m unittest discover -s tests -v
 ```
+
+Continuous integration tests the first install on macOS, Linux, and Windows. To replay that check locally, install `uv` and `hatchling` in the development environment and set `BEAVERLOOP_UV_SMOKE=1` when running the tests.
 
 BeaverLoop uses its own maintenance loop to check code debt and review evidence. For a local trial of this repository with its GitHub origin configured, use `beaverloop start --github yuyongyan29-dev/beaverloop`. Stop a running local trial before restarting it with GitHub polling enabled. [Maintenance guide](maintenance/README.md) · [Product requirements](PRD.md) · [MIT license](LICENSE)

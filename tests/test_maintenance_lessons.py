@@ -39,6 +39,8 @@ class MaintenanceLessonsTests(unittest.TestCase):
             sources,
             {
                 "https://html.spec.whatwg.org/multipage/interaction.html#the-hidden-attribute",
+                f"{REPO}/pull/13",
+                "https://docs.astral.sh/uv/concepts/tools/#relationship-to-uv-run",
                 f"{REPO}/pull/2",
                 f"{REPO}/pull/3",
                 f"{REPO}/pull/4",
@@ -62,6 +64,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 "review-automation-authority",
             ),
             (["src/self_improve/web_entry.py"], "scheduled", "hold-hidden-fragment-destination"),
+            ([], "onboarding", "hold-unverified-tool-installation"),
             ([], "permissions", "review-external-instructions"),
             (["tests/test_devices.py"], "scheduled", "hold-incomplete-platform-check"),
             ([], "github.ci", "hold-incomplete-platform-check"),

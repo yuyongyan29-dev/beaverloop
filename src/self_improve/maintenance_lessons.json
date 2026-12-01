@@ -2,6 +2,15 @@
   "version": 1,
   "lessons": [
     {
+      "id": "hold-unverified-tool-installation",
+      "decision": "hold",
+      "kinds": ["installation", "onboarding"],
+      "paths": ["README.md", "skills/beaverloop/SKILL.md", "tests/test_inspection.py"],
+      "when": "安装报告成功，使用者所在的终端尚未验证实际调用的版本。",
+      "evidence": ["用 test_uv_quickstart_runs_the_installed_tool_with_missing_or_shadowed_command 验证首次诊断实际调用的版本，覆盖命令缺失、同名旧版优先，以及带着安装路径进入另一份 uv 工具目录的会话。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/13", "https://docs.astral.sh/uv/concepts/tools/#relationship-to-uv-run"]
+    },
+    {
       "id": "hold-hidden-fragment-destination",
       "decision": "hold",
       "kinds": ["form-navigation"],

@@ -18,7 +18,7 @@ beaverloop = "self_improve.cli:main"
 packages = ["src/self_improve"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/maintenance", "/AGENTS.md", "/examples", "/benchmarks", "/tests", "/hooks", "/.codex-plugin", "/.agents/plugins", "/PRD.md", "/skills", "/assets/beaverloop.png", "/LICENSE", "/README.md", "/pyproject.toml"]
+include = ["/src", "/maintenance", "/AGENTS.md", "/examples", "/benchmarks", "/tests", "/hooks", "/.codex-plugin", "/.agents/plugins", "/PRD.md", "/skills", "/assets/beaverloop.png", "/LICENSE", "/README.md", "/README.zh-CN.md", "/pyproject.toml"]
 
 [tool.mypy]
 strict = true

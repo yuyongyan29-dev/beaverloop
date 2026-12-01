@@ -5,7 +5,16 @@ description: Start, inspect, or review an evidence-driven local improvement tria
 
 # BeaverLoop
 
-Run `beaverloop inspect . --json` from the user's Git checkout. This reads the selected commit on macOS, Linux or Windows without running project code or calling a model. Report the recognized entries, candidate checks, import cycles and complex functions together with the number of modules examined and any limitations. A candidate check becomes verified only after it runs.
+Use the selected installation to inspect the user's original Git checkout.
+
+- Use an explicitly supplied BeaverLoop executable with `inspect . --json`. For a selected Python virtual environment, run `python -I -m self_improve inspect . --json` with its interpreter.
+- For a uv tool installation, run `uv tool run --offline beaverloop inspect . --json`. When the installation method is unknown and uv is available, check `uv tool list --show-paths` for BeaverLoop before relying on a bare command.
+
+When handing an installation in a custom uv directory to another session, get the installed executable's full path from `uv tool list --show-paths` in the installing shell and pass it to the next session. That session may use a different uv directory. Verify a requested version with the selected launcher's `--version` before inspecting.
+
+Use that same launcher wherever the commands below say `beaverloop` in the original checkout. In a Codex session bound to a trial worktree, follow the hook's command form. If its executable is unavailable, manage that trial from the original checkout with the selected launcher and the same `--state` directory.
+
+Inspection reads the selected commit on macOS, Linux or Windows without running project code or calling a model. Report the recognized entries, candidate checks, import cycles and complex functions together with the number of modules examined and any limitations. A candidate check becomes verified only after it runs.
 
 For local unattended trials, use macOS with Git, Python 3.11+, and the installed, authenticated Codex CLI or Pi host. The GitHub README links the release wheel. Any assistant with a shell can use the inspection and control commands. The Codex plugin additionally supplies session hooks.
 

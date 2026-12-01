@@ -104,6 +104,8 @@ npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent
 
 其他能运行本地命令的助手也可以沿用[只读诊断](#第一次使用)的命令并加上 `--json`。
 
+如果助手会话使用另一份 uv 工具目录，在安装 BeaverLoop 的终端运行 `uv tool list --show-paths`，把可执行文件的完整路径交给新会话。
+
 使用 Codex 时也可以安装对话插件。要让会话钩子生效，请在 Codex 的 Hooks 设置中审阅并启用。
 
 ```sh
@@ -167,6 +169,8 @@ python -m mypy src
 python -m ruff check
 python -m unittest discover -s tests -v
 ```
+
+持续集成会在 macOS、Linux 和 Windows 上复验首次安装。在本机复跑时，先在开发环境安装 `uv` 和 `hatchling`，再设置 `BEAVERLOOP_UV_SMOKE=1` 运行测试。
 
 本仓库每天在 GitHub 检查代码债务、风险改动和最近合并的验证记录。在首次启动、且 Git 远端 origin 指向本仓库时，使用 `beaverloop start --github yuyongyan29-dev/beaverloop`，下一轮提案就会读到近期 PR 的结论和缺失的验证证据。如果本地试跑已在后台运行，先执行 `beaverloop stop`，等 `beaverloop status` 显示已停止，再用上述命令启动。每项清理的补丁、检查和合并依据见[维护说明](maintenance/README.md)。
 
