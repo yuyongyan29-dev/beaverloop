@@ -1,0 +1,19 @@
+diff --git a/public/js/main.js b/public/js/main.js
+index f9d6a90..905240c 100644
+--- a/public/js/main.js
++++ b/public/js/main.js
+@@ -349,0 +350 @@ renderer.domElement.addEventListener('dblclick', () => { if (document.body.class
++let replayLoading = false;
+@@ -350,0 +352,2 @@ async function startReplay(speed = 30) {
++  if (replayLoading) return;
++  replayLoading = true;
+@@ -352 +355,8 @@ async function startReplay(speed = 30) {
+-  try { events = await getJSON(`/api/events?since=${Date.now() - 3600e3}`); } catch { events = []; }
++  try {
++    events = await getJSON(`/api/events?since=${Date.now() - 3600e3}`);
++  } catch {
++    hud.toast({ kind: 'error', title: '回放加载失败', body: '请再次点击回放重试' });
++    return;
++  } finally {
++    replayLoading = false;
++  }
