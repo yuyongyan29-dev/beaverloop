@@ -187,6 +187,62 @@ class GateTests(unittest.TestCase):
                 }
             )
 
+    def test_owner_receipt_requires_the_authored_head_and_current_sole_writer(self):
+        own_pr = {**self.pr, "user": {"login": gate.OWNER}}
+        receipt = replace(self.receipt, review_needed=True, owner_authorized=True)
+        owner = {"login": gate.OWNER, "permissions": {"push": True}}
+        eligible = ({"login": gate.OWNER}, [owner])
+        with (
+            patch.object(gate, "approval", return_value=False),
+            patch.object(gate, "api", side_effect=eligible),
+        ):
+            gate.check_votes(own_pr, receipt)
+        for responses in (
+            ({"login": "alice"}, [owner]),
+            ({"login": gate.OWNER}, [owner, {"login": "alice", "permissions": {"push": True}}]),
+            ({"login": gate.OWNER}, [owner] * 100),
+        ):
+            with (
+                patch.object(gate, "approval", return_value=False),
+                patch.object(gate, "api", side_effect=responses),
+                self.assertRaises(gate.Hold),
+            ):
+                gate.check_votes(own_pr, receipt)
+        with (
+            patch.object(gate, "approval", return_value=False),
+            self.assertRaises(gate.Hold),
+        ):
+            gate.check_votes(self.pr, receipt)
+        with (
+            patch.object(gate, "approval", side_effect=gate.Hold("requests changes")),
+            self.assertRaisesRegex(gate.Hold, "requests changes"),
+        ):
+            gate.check_votes(own_pr, receipt)
+
+    def test_owner_route_keeps_branch_protection_and_records_the_exact_merge(self):
+        receipt = replace(self.receipt, review_needed=True, owner_authorized=True)
+        with patch.object(gate, "api", return_value=self.rules):
+            gate.strict_protection(receipt)
+        weakened = {**self.rules, "enforce_admins": {"enabled": False}}
+        with patch.object(gate, "api", return_value=weakened), self.assertRaises(gate.Hold):
+            gate.strict_protection(receipt)
+        with (
+            patch.object(gate, "pull", return_value=self.pr),
+            patch.object(gate, "verified_ci"),
+            patch.object(gate, "strict_protection"),
+            patch.object(gate, "check_votes") as votes,
+            patch.object(gate, "verify_base"),
+            patch.object(gate, "read_squash", return_value="observed") as observed,
+            patch.object(gate, "run") as command,
+        ):
+            self.assertEqual(gate.merge(receipt), "observed")
+        args = command.call_args.args
+        self.assertNotIn("--admin", args)
+        self.assertEqual(args[args.index("--match-head-commit") + 1], self.head)
+        self.assertIn(f"PR #{receipt.number}, head {receipt.head}, base {receipt.base}", args[-1])
+        votes.assert_called_once_with(self.pr, receipt)
+        observed.assert_called_once_with(receipt)
+
     def test_required_jobs_must_belong_to_github_actions(self):
         checks = self.rules["required_status_checks"]
         self.assertTrue(gate.required_ci(checks))
