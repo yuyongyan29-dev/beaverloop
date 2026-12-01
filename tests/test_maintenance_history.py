@@ -126,6 +126,28 @@ class MergeEvidenceTests(unittest.TestCase):
         self.job_sets[(1, 2)] = deepcopy(self.jobs)
         return second
 
+    def test_partial_rerun_cannot_reuse_successful_jobs_from_the_first_attempt(self):
+        later = "2026-01-03T01:00:00Z"
+        self.add_attempt(RERUN, later, "success")
+        jobs = self.job_sets[(1, 2)]["jobs"]
+        mac = jobs[0]
+        for row in (mac, *mac["steps"]):
+            row.update(started_at=RERUN, completed_at=later)
+        with patch.dict(self.pr, state="open", merged_at=None):
+            result = self.check()
+            self.assertEqual(result["status"], "unconfirmed")
+            self.assertEqual(
+                result["missing"],
+                [
+                    "inspection (ubuntu-latest): successful receipt from an earlier attempt",
+                    "inspection (windows-latest): successful receipt from an earlier attempt",
+                ],
+            )
+            for item in jobs[1:]:
+                for row in (item, *item["steps"]):
+                    row.update(started_at=RERUN, completed_at=later)
+            self.assertEqual(self.check()["status"], "verified")
+
     def test_later_rerun_does_not_overwrite_or_create_historical_evidence(self):
         self.add_attempt(RERUN, RERUN, "failure")
         result = self.check()

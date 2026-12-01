@@ -43,8 +43,11 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 f"{REPO}/pull/3",
                 f"{REPO}/pull/4",
                 f"{REPO}/pull/6",
+                f"{REPO}/pull/10",
                 f"{REPO}/actions/runs/46409119810",
                 f"{REPO}/actions/runs/46418216613",
+                f"{REPO}/actions/runs/46427885118",
+                f"{REPO}/actions/runs/46564512859/attempts/2",
             },
         )
         self.assertLess(len(json.dumps(lessons, ensure_ascii=False).encode()), 10_000)
@@ -65,6 +68,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
             ([], "permissions", "review-external-instructions"),
             (["tests/test_devices.py"], "scheduled", "hold-incomplete-platform-check"),
             ([], "github.ci", "hold-incomplete-platform-check"),
+            ([], "maintenance", "hold-incomplete-platform-check"),
             ([], "revision", "hold-stale-generation"),
             (["src/self_improve/updates.py"], "scheduled", "hold-stale-generation"),
             ([], "pull_request", "merge-reviewed-head"),

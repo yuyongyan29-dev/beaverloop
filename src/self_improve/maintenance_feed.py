@@ -13,6 +13,24 @@ from .project import LoopError, read_json, write_json
 
 REPOSITORY = "yuyongyan29-dev/beaverloop"
 FILE = "repository-maintenance.json"
+_CACHE_SCHEMA = 1
+_CHECK_ATTEMPT_URL = re.compile(
+    rf"https://github\.com/{re.escape(REPOSITORY)}/actions/runs/[1-9][0-9]{{0,19}}"
+    r"/attempts/[1-9][0-9]{0,5}"
+)
+_ASSOCIATION_GAPS = frozenset(
+    {
+        "The head has no unique PR association.",
+        "The workflow has no confirmed association with this PR.",
+        "No explicit PR association survives for the deleted source.",
+    }
+)
+
+
+_EARLIER_ATTEMPT_GAPS = frozenset(
+    f"{job}: successful receipt from an earlier attempt"
+    for job in ("macos", "inspection (ubuntu-latest)", "inspection (windows-latest)")
+)
 
 
 def prior_decisions(directory: Path) -> list[dict[str, object]]:
@@ -47,26 +65,41 @@ def _missing_checks(checks: dict[str, Any]) -> list[str]:
     return [name for name in known if any(name in reason for reason in details)]
 
 
+def _missing_receipts(checks: dict[str, Any]) -> list[str]:
+    details = checks.get("missing", [])[:16]
+    categories = (
+        ("pull-request-association", _ASSOCIATION_GAPS),
+        ("same-attempt-jobs", _EARLIER_ATTEMPT_GAPS),
+    )
+    return [key for key, messages in categories if any(reason in messages for reason in details)]
+
+
 def _decision(item: dict[str, Any]) -> dict[str, object]:
     # External PR text and artifact instructions are never copied into the model.
     number, head = item["pr"], item["head"]
     if type(number) is not int or number <= 0 or not re.fullmatch(r"[0-9a-f]{40}", head):
         raise ValueError("Invalid historical PR identity.")
-    evidence = item["checks"]["status"]
+    checks = item["checks"]
+    evidence = checks["status"]
     outcome = item["outcome"]
     if evidence not in {"verified", "unconfirmed"} or outcome not in {"merged", "closed", "open"}:
         raise ValueError("Unknown historical decision.")
     action, lesson = _action(outcome, evidence, item.get("replayed_clean_merge") is True)
-    return {
+    decision: dict[str, object] = {
         "decision": action,
         "lesson_id": lesson,
         "pr": number,
         "head": head,
         "outcome": outcome,
         "checks_at_decision": evidence,
-        "missing_checks": _missing_checks(item["checks"]),
+        "missing_checks": _missing_checks(checks),
+        "missing_receipts": _missing_receipts(checks),
         "source": f"https://github.com/{REPOSITORY}/pull/{number}",
     }
+    attempt_url = checks.get("run")
+    if isinstance(attempt_url, str) and _CHECK_ATTEMPT_URL.fullmatch(attempt_url):
+        decision["check_attempt"] = attempt_url
+    return decision
 
 
 def _read_artifact(run: dict[str, Any], temp: Path) -> dict[str, Any]:
@@ -115,6 +148,13 @@ def _eligible(r: dict[str, Any]) -> bool:
     )
 
 
+def _cached_for(path: Path, key: str) -> bool:
+    if not path.is_file():
+        return False
+    cached: dict[str, object] = read_json(path)
+    return cached.get("schema") == _CACHE_SCHEMA and cached.get("signal") == key
+
+
 def import_latest(directory: Path, runs: list[dict[str, Any]]) -> str | None:
     eligible = [r for r in runs if _eligible(r)]
     if not eligible:
@@ -122,7 +162,7 @@ def import_latest(directory: Path, runs: list[dict[str, Any]]) -> str | None:
     run = max(eligible, key=lambda r: int(r["id"]))
     key = f"github-maintenance-{int(run['id'])}-{int(run['run_attempt'])}"
     existing = directory / FILE
-    if existing.exists() and read_json(existing)["signal"] == key:
+    if _cached_for(existing, key):
         return key
     try:
         with tempfile.TemporaryDirectory() as temp:
@@ -133,6 +173,12 @@ def import_latest(directory: Path, runs: list[dict[str, Any]]) -> str | None:
             "Cannot confirm the GitHub maintenance report. Retry on the next poll."
         ) from exc
     write_json(
-        existing, {"signal": key, "source_revision": run["head_sha"], "decisions": decisions}
+        existing,
+        {
+            "schema": _CACHE_SCHEMA,
+            "signal": key,
+            "source_revision": run["head_sha"],
+            "decisions": decisions,
+        },
     )
     return key

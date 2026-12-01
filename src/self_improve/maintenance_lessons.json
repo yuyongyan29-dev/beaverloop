@@ -58,11 +58,11 @@
     {
       "id": "hold-incomplete-platform-check",
       "decision": "hold",
-      "kinds": ["github.ci", "ios", "ios-simulator", "ci_failure"],
+      "kinds": ["maintenance", "github.ci", "ios", "ios-simulator", "ci_failure"],
       "paths": ["src/self_improve/devices.py", "src/self_improve/ios_preview.m", "tests/test_devices.py", "examples/devices/*", ".github/workflows/checks.yml"],
-      "when": "所需平台检查超时、跳过、未启动或只完成准备工作。主分支运行 46409119810 曾在读取 iOS 模拟器应用数据容器时超时。",
-      "evidence": ["保留未完成的步骤和对应提交，报告本次已有结果。", "在相同提交、目标平台和正常入口重新运行，读回受测应用的实际输出后再记录通过。"],
-      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46409119810", "https://github.com/yuyongyan29-dev/beaverloop/pull/3"]
+      "when": "所需平台检查超时、跳过、未启动、只完成准备工作，或检查回执无法唯一对应当时的 PR 与提交，或汇总沿用了更早尝试的作业。主分支运行 46409119810 曾在读取 iOS 模拟器应用数据容器时超时。",
+      "evidence": ["保留未完成的步骤和对应提交，报告本次已有结果。", "缺少 PR 对应关系时，核对最终提交、请求编号及当时运行的检查回执。", "平台验证未完成时，在相同提交和平台重跑正常入口，读回受测应用的实际输出。", "部分重跑沿用旧作业时，重新跑整套检查并核对同次尝试的作业时间。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46409119810", "https://github.com/yuyongyan29-dev/beaverloop/pull/3", "https://github.com/yuyongyan29-dev/beaverloop/pull/10", "https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46427885118", "https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46564512859/attempts/2"]
     },
     {
       "id": "hold-stale-generation",
