@@ -1,15 +1,18 @@
+import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
 from self_improve.sandbox import OUTPUT_LIMIT, ProbeResult, SandboxError, run_probe
 
 
-@unittest.skipUnless(sys.platform == "darwin", "requires macOS Seatbelt")
+@unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
 class ProbeSandboxTests(unittest.TestCase):
     def setUp(self) -> None:
         workspace = self.enterContext(tempfile.TemporaryDirectory())
@@ -57,7 +60,7 @@ class ProbeSandboxTests(unittest.TestCase):
     def test_source_and_neighbor_writes_are_denied_and_neighbor_cannot_be_read(self) -> None:
         result = self.probe(
             """
-            import sys
+            import errno, sys
             from pathlib import Path
 
             outside = Path(sys.argv[1])
@@ -70,7 +73,9 @@ class ProbeSandboxTests(unittest.TestCase):
             for operation in operations:
                 try:
                     operation()
-                except PermissionError:
+                except OSError as error:
+                    if error.errno not in {errno.ENOENT, errno.EACCES, errno.EPERM, errno.EROFS}:
+                        raise
                     print("denied")
                 else:
                     sys.exit(1)
@@ -88,36 +93,66 @@ class ProbeSandboxTests(unittest.TestCase):
             listener.listen()
             result = self.probe(
                 """
-                import socket, sys
+                import errno, socket, sys
 
                 try:
                     socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=1)
-                except PermissionError:
+                except OSError as error:
+                    if error.errno not in {errno.EPERM, errno.EACCES, errno.ECONNREFUSED, errno.ENETUNREACH}:
+                        raise
                     print("denied")
                 """,
                 str(listener.getsockname()[1]),
             )
+            listener.settimeout(0.1)
+            with self.assertRaises(TimeoutError):
+                listener.accept()
         self.assertEqual((result.returncode, result.stdout), (0, "denied\n"))
 
     def test_timeout_and_output_overflow_are_reported_as_sandbox_errors(self) -> None:
         with self.assertRaisesRegex(SandboxError, "timed out"):
             self.probe("import time; time.sleep(60)", timeout=0.1)
-        with self.assertRaisesRegex(SandboxError, "timed out"):
-            self.probe(
-                """
-                import subprocess
-                subprocess.Popen(["python3", "-c", "import time; time.sleep(60)"])
-                """,
-                timeout=0.5,
-            )
         with self.assertRaisesRegex(SandboxError, "output limit"):
             self.probe(
                 "import sys; sys.stderr.write('a' * int(sys.argv[1]))",
                 str(OUTPUT_LIMIT + 1),
             )
 
+    def test_signal_termination_is_inconclusive_and_regular_exits_remain_observable(self) -> None:
+        with self.assertRaises(SandboxError):
+            self.probe("import os, signal; os.kill(os.getpid(), signal.SIGTERM)")
+        self.assertEqual(self.probe("raise SystemExit(3)").returncode, 3)
+        self.assertEqual(self.probe("raise SystemExit(128)").returncode, 128)
+        if sys.platform == "linux":
+            # Bubblewrap reports SIGTERM and an explicit exit(143) with the same status.
+            for code in (143, 128 + signal.NSIG - 1):
+                with self.subTest(code=code), self.assertRaises(SandboxError):
+                    self.probe(f"raise SystemExit({code})")
+        else:
+            self.assertEqual(self.probe("raise SystemExit(143)").returncode, 143)
+
+    def test_descendants_are_gone_after_their_parent_exits(self) -> None:
+        marker = "beaverloop-probe-" + uuid4().hex
+        source = """
+            import subprocess, sys
+            child = subprocess.Popen(
+                ["python3", "-c", "import time; print('ready', flush=True); time.sleep(60)", sys.argv[1]],
+                stdout=subprocess.PIPE, text=True,
+            )
+            print(child.stdout.readline(), end="", flush=True)
+        """
+        if sys.platform == "linux":
+            # Ending the PID namespace also closes the child's inherited stderr.
+            result = self.probe(source, marker, timeout=2)
+            self.assertEqual((result.returncode, result.stdout), (0, "ready\n"))
+        else:
+            with self.assertRaisesRegex(SandboxError, "timed out"):
+                self.probe(source, marker, timeout=2)
+        processes = subprocess.check_output(["ps", "-A", "-o", "args="])
+        self.assertFalse(marker.encode() in processes, "a verification child is still running")
+
     def test_missing_command_or_mutable_repository_never_runs(self) -> None:
-        with self.assertRaisesRegex(SandboxError, "unavailable"):
+        with self.assertRaisesRegex(SandboxError, "unknown-verification-command"):
             run_probe(self.snapshot, ("unknown-verification-command",), "", 2)
         (self.snapshot / ".git").touch()
         with self.assertRaisesRegex(SandboxError, "independent source snapshot"):

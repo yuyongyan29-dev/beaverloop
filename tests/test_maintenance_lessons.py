@@ -12,6 +12,9 @@ from self_improve.lessons import lessons_for
 from self_improve.project import git
 
 REPO = "https://github.com/yuyongyan29-dev/beaverloop"
+AGENT_TOWN = (
+    "https://github.com/yuyongyan29-dev/agent-town/blob/b2f685a9bdbc32ba70f3405b249ef8e268497d34"
+)
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "report"
 
 
@@ -39,22 +42,57 @@ class MaintenanceLessonsTests(unittest.TestCase):
             sources,
             {
                 "https://html.spec.whatwg.org/multipage/interaction.html#the-hidden-attribute",
+                "https://docs.pytest.org/en/stable/reference/reference.html#pytest.hookspec.pytest_runtest_protocol",
+                f"{REPO}/actions/runs/46483954842/job/142078395967",
+                f"{REPO}/pull/13",
+                "https://docs.astral.sh/uv/concepts/tools/#relationship-to-uv-run",
                 f"{REPO}/pull/2",
                 f"{REPO}/pull/3",
                 f"{REPO}/pull/4",
                 f"{REPO}/pull/6",
+                f"{REPO}/blob/fbce824dfb27b1a88b6849a4dc03566bd67d53d8/src/self_improve/engine.py#L610-L639",
+                f"{REPO}/pull/26",
+                f"{REPO}/pull/60",
+                f"{REPO}/pull/66",
+                f"{REPO}/pull/10",
+                f"{REPO}/pull/11",
+                f"{REPO}/pull/14",
+                f"{REPO}/pull/43",
                 f"{REPO}/actions/runs/46409119810",
+                f"{REPO}/actions/runs/46455787764/job/141978285454",
                 f"{REPO}/actions/runs/46418216613",
+                f"{AGENT_TOWN}/README.md#L71-L87",
+                f"{AGENT_TOWN}/server/store.js#L127-L135",
+                f"{REPO}/actions/runs/46566227483",
+                f"{REPO}/actions/runs/46566438227",
             },
         )
-        self.assertLess(len(json.dumps(lessons, ensure_ascii=False).encode()), 10_000)
+
+    def test_large_match_requests_review_without_dropping_an_arbitrary_rule(self):
+        document = json.loads(files("self_improve").joinpath("maintenance_lessons.json").read_text())
+        paths = {
+            pattern.replace("*", "example")
+            for lesson in document["lessons"]
+            for pattern in lesson["paths"]
+        }
+        result = lessons_for(sorted(paths), "permissions", purpose="check-evidence")
+        self.assertEqual([item["id"] for item in result], ["review-large-scope"])
+
+        focused = lessons_for(["maintenance/cleanup.py"], "periodic-cleanup")
+        self.assertIn("hold-repeated-cleanup", {item["id"] for item in focused})
 
     def test_matches_paths_kind_and_purpose_while_retaining_the_general_behavior_case(self):
         def ids(paths, kind, **kwargs):
             return {item["id"] for item in lessons_for(paths, kind, **kwargs)}
 
         self.assertEqual(ids(["app.py"], "scheduled"), {"merge-preserved-behavior"})
+        self.assertIn(
+            "hold-worsened-complexity", ids(["src/self_improve/inspection.py"], "startup")
+        )
         cases = [
+            (["src/self_improve/pytest_checks.py"], "scheduled", "hold-incomplete-pytest-cases"),
+            (["src/self_improve/sandbox.py"], "scheduled", "hold-incomplete-pytest-cases"),
+            (["maintenance/cleanup.py"], "scheduled", "hold-repeated-cleanup"),
             ([".github/workflows/checks.yml"], "scheduled", "review-automation-authority"),
             (
                 ["src/self_improve/maintenance_lessons.json"],
@@ -62,12 +100,19 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 "review-automation-authority",
             ),
             (["src/self_improve/web_entry.py"], "scheduled", "hold-hidden-fragment-destination"),
+            (["examples/agent_town/completion.mjs"], "scheduled", "hold-partial-session-completion"),
+            ([], "session.completed", "hold-partial-session-completion"),
+            ([], "onboarding", "hold-unverified-tool-installation"),
             ([], "permissions", "review-external-instructions"),
             (["tests/test_devices.py"], "scheduled", "hold-incomplete-platform-check"),
+            (["tests/test_sandbox.py"], "scheduled", "hold-incomplete-platform-check"),
             ([], "github.ci", "hold-incomplete-platform-check"),
             ([], "revision", "hold-stale-generation"),
             (["src/self_improve/updates.py"], "scheduled", "hold-stale-generation"),
             ([], "pull_request", "merge-reviewed-head"),
+            ([], "pull_request", "hold-unplanned-pr-backlog"),
+            ([], "release", "hold-unplanned-pr-backlog"),
+            (["maintenance/README.md"], "scheduled", "hold-unplanned-pr-backlog"),
         ]
         for paths, kind, expected in cases:
             with self.subTest(paths=paths, kind=kind):
@@ -75,6 +120,10 @@ class MaintenanceLessonsTests(unittest.TestCase):
         self.assertEqual(
             ids(["app.py"], "github.issue", purpose="python-structure"),
             {"review-external-instructions", "merge-preserved-behavior", "merge-observed-refactor"},
+        )
+        self.assertIn(
+            "hold-partial-session-completion",
+            ids(["server/store.js"], "related", purpose="completed-turn"),
         )
 
     def test_oversize_scope_cannot_hide_sensitive_files_after_the_cutoff(self):
@@ -88,7 +137,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 self.assertEqual([item["decision"] for item in result], ["review"])
                 self.assertEqual(result[0]["id"], "review-large-scope")
 
-    @unittest.skipUnless(sys.platform == "darwin", "requires the macOS verification sandbox")
+    @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
     def test_real_proposal_uses_packaged_lessons_despite_project_and_issue_content(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         repo = root / "project"

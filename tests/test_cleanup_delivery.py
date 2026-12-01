@@ -13,6 +13,16 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "maintenance"))
 import deliver_cleanup as delivery
 
+# Expected bytes are independent of the developer's Git diff settings.
+REPORT_PATCH = b"""diff --git a/src/pkg/report.py b/src/pkg/report.py
+index e2655a0..3288e2e 100644
+--- a/src/pkg/report.py
++++ b/src/pkg/report.py
+@@ -1 +1 @@
+-description = f"report"
++description = "report"
+"""
+
 
 class CleanupDeliveryTests(unittest.TestCase):
     def setUp(self):
@@ -27,9 +37,7 @@ class CleanupDeliveryTests(unittest.TestCase):
         self.git("add", ".")
         self.git("-c", "user.name=Test", "-c", "user.email=test@invalid", "commit", "-qm", "base")
         self.head = self.git("rev-parse", "HEAD").decode().strip()
-        self.file.write_text('description = "report"\n')
-        self.patch = self.git("diff")
-        self.git("restore", self.path)
+        self.patch = REPORT_PATCH
         self.meta = {
             "base": self.head,
             "path": self.path,
@@ -60,6 +68,7 @@ class CleanupDeliveryTests(unittest.TestCase):
         }
         self.enterContext(patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}))
         self.enterContext(patch.object(delivery, "main_sha", return_value=self.head))
+        self.history = self.enterContext(patch.object(delivery, "read_history", return_value=[]))
 
     @unittest.skipUnless(shutil.which("ruff"), "requires the cleanup tool")
     def test_real_nonempty_patch_under_default_temp_directory(self):
@@ -70,6 +79,40 @@ class CleanupDeliveryTests(unittest.TestCase):
         self.assertEqual(meta["path"], self.path)
         self.assertEqual(meta["status"], "candidate")
         self.assertEqual((out / "cleanup.patch").read_bytes(), self.patch)
+        self.assertEqual(self.git("status", "--porcelain"), b"")
+
+    @unittest.skipUnless(shutil.which("ruff"), "requires the cleanup tool")
+    def test_unrelated_main_revisions_advance_beyond_previously_proposed_patches(self):
+        candidate = runpy.run_path(
+            str(Path(__file__).resolve().parents[1] / "maintenance/cleanup.py")
+        )["candidate"]
+        out = self.temp / "recomputed"
+        old = {
+            "pr": 14, "base": self.head, "head": "c" * 40, "status": "open",
+            "path": self.path, "sha256": self.meta["sha256"],
+        }
+        history = [{**old, "pr": 10, "status": "closed-unmerged"}, old]
+        next_path = "src/pkg/second.py"
+        (self.repo / next_path).write_text('name = f"second"\n')
+        self.git("add", next_path)
+        self.git("-c", "user.name=Test", "-c", "user.email=test@invalid", "commit", "-qm", "second")
+        base = self.git("rev-parse", "HEAD").decode().strip()
+        selected = candidate(self.repo, base, out, history)
+        self.assertEqual((selected["status"], selected["path"]), ("candidate", next_path))
+        self.assertEqual(selected["skipped"], history)
+        patch_bytes = (out / "cleanup.patch").read_bytes()
+        self.assertNotIn(self.path.encode(), patch_bytes)
+        self.assertEqual(hashlib.sha256(patch_bytes).hexdigest(), selected["sha256"])
+        seen = {**old, "pr": 15, "base": base, "path": next_path, "sha256": selected["sha256"]}
+        exhausted = candidate(self.repo, base, out, [*history, seen])
+        self.assertEqual((exhausted["status"], exhausted["path"]), ("no-new-cleanup", None))
+        self.assertEqual(exhausted["skipped"], [*history, seen])
+        self.assertEqual((out / "cleanup.patch").read_bytes(), b"")
+        self.file.write_text('description = f"new display"\n')
+        self.git("-c", "user.name=Test", "-c", "user.email=test@invalid", "commit", "-qam", "new")
+        changed = candidate(self.repo, self.git("rev-parse", "HEAD").decode().strip(), out, history)
+        self.assertEqual(changed["path"], self.path)
+        self.assertNotEqual(changed["sha256"], old["sha256"])
         self.assertEqual(self.git("status", "--porcelain"), b"")
 
     def git(self, *args):
@@ -87,7 +130,7 @@ class CleanupDeliveryTests(unittest.TestCase):
         for name, content in contents.items():
             (copy / name).write_bytes(content)
         if tamper:
-            (copy / "cleanup.patch").write_bytes(b"different")
+            (copy / tamper).write_bytes(b"different")
         jobs = {
             "jobs": [
                 {
@@ -107,7 +150,64 @@ class CleanupDeliveryTests(unittest.TestCase):
 
     def test_requires_authentic_artifact_bytes(self):
         with self.assertRaisesRegex(ValueError, "originating artifact"):
-            self.artifact(tamper=True)
+            self.artifact(tamper="cleanup.patch")
+
+    def test_history_snapshot_is_part_of_the_authenticated_artifact(self):
+        (self.reports / "cleanup-history.json").write_text("[]")
+        contents = delivery.read_files(self.reports)
+        self.assertEqual(contents["cleanup-history.json"], b"[]")
+        with self.assertRaisesRegex(ValueError, "originating artifact"):
+            self.artifact(tamper="cleanup-history.json")
+        self.meta["skipped"] = []
+        self.save()
+        (self.reports / "cleanup-history.json").unlink()
+        with self.assertRaisesRegex(ValueError, "frozen cleanup history"):
+            delivery.verify_metadata(delivery.read_files(self.reports), self.repo)
+
+    @unittest.skipUnless(shutil.which("ruff"), "requires the cleanup tool")
+    def test_replay_requires_the_exact_history_queries_including_empty_answers(self):
+        folder = self.repo / "maintenance"
+        folder.mkdir()
+        selector = folder / "cleanup.py"
+        shutil.copyfile(Path(delivery.__file__).with_name("cleanup.py"), selector)
+        version = delivery.output("ruff", "--version").decode().split()[1]
+        (folder / "requirements-cleanup.txt").write_text(f"ruff=={version}\n")
+        next_path = "src/pkg/second.py"
+        (self.repo / next_path).write_text('name = f"second"\n')
+        self.git("add", "maintenance", next_path)
+        self.git("-c", "user.name=Test", "-c", "user.email=test@invalid", "commit", "-qm", "tools")
+        base = self.git("rev-parse", "HEAD").decode().strip()
+        original = self.temp / "original"
+        capture = runpy.run_path(str(selector))["capture_candidate"]
+        prior = {
+            "pr": 14, "path": self.path, "sha256": self.meta["sha256"],
+            "base": self.head, "head": "c" * 40, "status": "open",
+        }
+        meta = capture(
+            self.repo, base, original, lambda sha: [prior] if sha == prior["sha256"] else []
+        )
+        self.assertEqual((meta["skipped"], meta["path"]), ([prior], next_path))
+        frozen = json.loads((original / "cleanup-history.json").read_bytes())
+        self.assertEqual(frozen, {prior["sha256"]: [prior], meta["sha256"]: []})
+        patch_bytes = (original / "cleanup.patch").read_bytes()
+        replay = self.temp / "replay"
+        personal = self.temp / "xdg" / "git"
+        personal.mkdir(parents=True)
+        (personal / "attributes").write_text("*.py -diff\n")
+        with patch.dict(os.environ, {
+            "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "core.abbrev",
+            "GIT_CONFIG_VALUE_0": "12", "GIT_CONFIG_KEY_1": "diff.noprefix",
+            "GIT_CONFIG_VALUE_1": "true", "GIT_DIFF_OPTS": "--unified=0",
+            "XDG_CONFIG_HOME": str(personal.parent),
+        }):
+            delivery.reproduce(self.repo, replay, meta, patch_bytes, frozen)
+        self.assertEqual((replay / "cleanup.patch").read_bytes(), patch_bytes)
+        with self.assertRaisesRegex(ValueError, "frozen lookup"):
+            delivery.reproduce(self.repo, replay, meta, patch_bytes, None)
+        with self.assertRaises(KeyError):
+            delivery.reproduce(self.repo, replay, meta, patch_bytes, {prior["sha256"]: [prior]})
+        with self.assertRaisesRegex(ValueError, "history queries differ"):
+            delivery.reproduce(self.repo, replay, meta, patch_bytes, {**frozen, "f" * 64: []})
 
     def test_fork_cannot_supply_artifact(self):
         self.run["head_repository"] = {"full_name": "unknown/fork"}
@@ -167,7 +267,9 @@ class CleanupDeliveryTests(unittest.TestCase):
             "-c", "user.name=Test", "-c", "user.email=test@invalid", "commit", "-qm", "another"
         )
         other.write_text("a = 1\n")
-        both = self.patch + self.git("diff")
+        both = self.patch + self.git(
+            "-c", f"core.attributesFile={os.devnull}", "diff", "--src-prefix=a/", "--dst-prefix=b/"
+        )
         self.git("restore", ".")
         with self.assertRaisesRegex(ValueError, "exactly one"):
             delivery.apply_candidate(self.repo, self.meta, both)
@@ -200,6 +302,29 @@ class CleanupDeliveryTests(unittest.TestCase):
         ):
             delivery.reproduce(self.repo, self.temp / "new", self.meta, self.patch)
 
+    def test_linux_cleanup_propagates_a_failed_trial_suite_without_publisher_credentials(self):
+        tests = self.repo / "tests"
+        tests.mkdir()
+        for name in ("inspection", "architecture", "maintenance_lessons", "cleanup_delivery"):
+            (tests / f"test_{name}.py").touch()
+        seen = []
+
+        def execute(command, **kwargs):
+            seen.append(command)
+            self.assertNotIn("GH_TOKEN", kwargs["env"])
+            if command[-1] == "maintenance/linux_trials.py":
+                raise subprocess.CalledProcessError(23, command)
+
+        with (
+            patch.object(sys, "platform", "linux"),
+            patch.dict(os.environ, GH_TOKEN="fixture"),
+            patch.object(delivery.subprocess, "run", side_effect=execute),
+            self.assertRaises(subprocess.CalledProcessError) as failure,
+        ):
+            delivery.validate(self.repo, self.temp)
+        self.assertEqual(failure.exception.returncode, 23)
+        self.assertEqual(seen[-1], [sys.executable, "-I", "maintenance/linux_trials.py"])
+
     def test_no_patch_and_failed_checks_never_publish(self):
         with (
             patch.object(delivery, "verify_artifact"),
@@ -223,25 +348,125 @@ class CleanupDeliveryTests(unittest.TestCase):
     def test_repeated_or_previously_closed_delivery_is_not_reopened(self):
         delivery.apply_candidate(self.repo, self.meta, self.patch)
         sha = delivery.make_commit(self.repo, self.head, self.path)
+        repo = {"full_name": delivery.REPOSITORY}
+        branch_name = f"maintenance/cleanup-{self.head[:12]}-{self.meta['sha256'][:12]}"
+        owner = delivery.REPOSITORY.partition("/")[0]
+        pr = {
+            "user": {"id": 41898282, "type": "Bot"},
+            "base": {"repo": repo, "ref": "main"},
+            "head": {"repo": repo, "ref": branch_name, "label": f"{owner}:{branch_name}", "sha": sha},
+            "state": "closed", "merged_at": None,
+            "html_url": f"https://github.com/{delivery.REPOSITORY}/pull/14",
+        }
         with (
             patch.object(delivery, "ensure_branch") as branch,
-            patch.object(
-                delivery,
-                "api",
-                return_value=[
-                    {
-                        "head": {"repo": {"full_name": delivery.REPOSITORY}, "sha": sha},
-                        "state": "closed",
-                        "html_url": "https://github.com/example",
-                    }
-                ],
-            ) as api,
+            patch.object(delivery, "api", return_value=[pr]) as api,
         ):
             self.assertEqual(
                 delivery.publish(self.repo, self.meta, self.review)["status"], "closed"
             )
             branch.assert_not_called()
             self.assertEqual(api.call_count, 1)
+            with patch.dict(pr["user"], id=123), self.assertRaisesRegex(ValueError, "unrelated"):
+                delivery.publish(self.repo, self.meta, self.review)
+            branch.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("ruff"), "requires the cleanup tool")
+    def test_history_appearing_after_selection_stops_publication_and_guides_the_next_run(self):
+        delivery.apply_candidate(self.repo, self.meta, self.patch)
+        old = {
+            "path": self.path, "sha256": self.meta["sha256"], "pr": 14, "status": "open",
+            "base": "a" * 40, "head": "b" * 40,
+        }
+        self.history.return_value = [old]
+        with (
+            patch.object(delivery, "existing_pr", return_value=None),
+            patch.object(delivery, "ensure_branch") as create,
+            patch.object(delivery, "api") as write,
+        ):
+            result = delivery.publish(self.repo, self.meta, self.review)
+        self.assertEqual(result, {"status": "already-proposed", "skipped": [old]})
+        self.history.assert_called_once_with(delivery.REPOSITORY, only_digest=self.meta["sha256"])
+        create.assert_not_called()
+        write.assert_not_called()
+        summary = delivery.delivery_summary({**result, "base": self.head, "path": self.path})
+        self.assertIn("/pull/14", summary)
+        self.assertIn("主线已前进", summary)
+        self.assertIn("下次巡检", summary)
+        self.git("restore", "--staged", "--worktree", "--", self.path)
+        second = "src/pkg/second.py"
+        (self.repo / second).write_text('item = f"next"\n')
+        self.git("add", second)
+        self.git("-c", "user.name=Test", "-c", "user.email=test@invalid", "commit", "-qm", "next")
+        selector = Path(delivery.__file__).with_name("cleanup.py")
+        capture = runpy.run_path(str(selector))["capture_candidate"]
+        fresh = capture(
+            self.repo, self.git("rev-parse", "HEAD").decode().strip(), self.temp / "next",
+            lambda digest: [row for row in result["skipped"] if row["sha256"] == digest],
+        )
+        self.assertEqual((fresh["path"], fresh["skipped"]), (second, [old]))
+
+    def test_delivery_summary_distinguishes_waiting_for_check_approval(self):
+        receipt = {
+            "status": "open",
+            "pr": f"https://github.com/{delivery.REPOSITORY}/pull/43",
+            "head": self.head,
+            "base": self.head,
+            "path": self.path,
+            "skipped": [],
+            "platform_checks": {"state": "approval-required", "run": 123},
+        }
+        summary = delivery.delivery_summary(receipt)
+        self.assertIn("平台检查仍待批准", summary)
+        self.assertIn("/actions/runs/123", summary)
+
+    def test_platform_check_report_only_accepts_the_exact_pull_request(self):
+        branch = "maintenance/cleanup-example"
+        repo = {"full_name": delivery.REPOSITORY}
+        run = {
+            "id": 123,
+            "run_attempt": 1,
+            "event": "pull_request",
+            "head_repository": repo,
+            "head_branch": branch,
+            "head_sha": self.head,
+            "pull_requests": [{"number": 43}],
+            "conclusion": "action_required",
+        }
+        payload = {"total_count": 1, "workflow_runs": [run]}
+        with patch.object(delivery, "api", return_value=payload) as api:
+            self.assertEqual(
+                delivery.platform_checks(branch, self.head, 43),
+                {
+                    "state": "approval-required",
+                    "run": 123,
+                },
+            )
+            self.assertIn("head_sha=" + self.head, api.call_args.args[0])
+            self.assertEqual(
+                delivery.platform_checks(branch, self.head, 14),
+                {
+                    "state": "not-observed",
+                },
+            )
+        with patch.object(delivery, "api", side_effect=OSError("unavailable")):
+            self.assertEqual(
+                delivery.platform_checks(branch, self.head, 43),
+                {
+                    "state": "unconfirmed",
+                },
+            )
+
+    def test_unreadable_publication_history_cannot_create_a_branch(self):
+        delivery.apply_candidate(self.repo, self.meta, self.patch)
+        self.history.side_effect = OSError("unavailable")
+        with (
+            patch.object(delivery, "existing_pr", return_value=None),
+            patch.object(delivery, "ensure_branch") as create,
+            self.assertRaises(OSError),
+        ):
+            delivery.publish(self.repo, self.meta, self.review)
+        create.assert_not_called()
 
     def test_existing_branch_has_to_match_and_lost_pr_response_is_reconciled(self):
         delivery.apply_candidate(self.repo, self.meta, self.patch)

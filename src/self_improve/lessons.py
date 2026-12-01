@@ -7,6 +7,8 @@ from fnmatch import fnmatchcase
 from importlib.resources import files
 from typing import Literal, TypedDict, cast
 
+MAX_PROPOSAL_LESSON_BYTES = 10_000
+
 
 class Lesson(TypedDict):
     id: str
@@ -40,7 +42,10 @@ def lessons_for(paths: list[str], kind: str, *, purpose: str = "") -> list[Lesso
     if document["version"] != 1:
         raise ValueError("Unsupported maintenance lessons version.")
     lessons = cast(list[Lesson], document["lessons"])
-    if not _within_scope(paths, kind, purpose):
-        return [lesson for lesson in lessons if lesson["id"] == "review-large-scope"]
-    triggers = {kind, purpose, "*"}
-    return [lesson for lesson in lessons if _applies(lesson, paths, triggers)]
+    if _within_scope(paths, kind, purpose):
+        triggers = {kind, purpose, "*"}
+        matched = [lesson for lesson in lessons if _applies(lesson, paths, triggers)]
+        size = len(json.dumps(matched, ensure_ascii=False).encode("utf-8"))
+        if size < MAX_PROPOSAL_LESSON_BYTES:
+            return matched
+    return [lesson for lesson in lessons if lesson["id"] == "review-large-scope"]

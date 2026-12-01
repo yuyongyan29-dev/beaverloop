@@ -60,6 +60,23 @@ class DiscoveryTests(unittest.TestCase):
             check["argv"], cwd=self.repo, capture_output=True, text=True, timeout=10, check=False
         )
 
+    def test_repository_documentation_link_does_not_hide_runnable_tests(self):
+        self.revision({
+            "calc.py": "def add(a, b): return a + b\n",
+            "test_calc.py": PYTHON_TEST,
+            "docs/intro.md": "Usage\n",
+        })
+        self.write("README.md", "docs/intro.md")
+        blob = git(self.repo, "hash-object", "-w", "README.md").strip()
+        git(self.repo, "update-index", "--add", "--cacheinfo", f"120000,{blob},README.md")
+        git(
+            self.repo, "-c", "user.name=Test", "-c", "user.email=test@invalid",
+            "commit", "-qm", "documentation link",
+        )
+        checks = discover_config(self.repo, "HEAD")["checks"]
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(checks[0]["edit_paths"], ["calc.py"])
+
     def test_package_reexport_of_unittest_can_discover_and_run_real_cases(self):
         revision = self.revision(
             {
@@ -148,6 +165,20 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 77)
                 self.assertTrue(result.stdout.startswith("UNCONFIRMED "), result.stdout)
 
+    def test_missing_python_module_is_reported_without_a_repair_signal(self):
+        module = "beaverloop_fixture_missing_dependency"
+        self.revision(
+            {
+                "calc.py": "def add(a,b): return a+b\n",
+                "test_calc.py": f"import {module}\n" + PYTHON_TEST,
+            }
+        )
+        check = discover_config(self.repo, "HEAD")["checks"][0]
+        result = self.run_check(check)
+        self.assertEqual(result.returncode, check["inconclusive_exit"])
+        self.assertEqual(result.stdout, f"UNCONFIRMED missing Python module: {module}\n")
+        self.assertEqual(result.stderr, "")
+
     def test_child_process_is_classified_before_it_can_run(self):
         test = PYTHON_TEST.replace(
             "self.assertEqual(add(3, 2), 5)",
@@ -187,6 +218,20 @@ class DiscoveryTests(unittest.TestCase):
             result = self.run_check(check)
             self.assertEqual(result.returncode, 77, result)
 
+    def test_many_unsupported_test_files_do_not_hide_a_supported_check(self):
+        files = {f"tests/test_{number:02}.py": "import pytest\n" for number in range(40)}
+        files["tests/test_working.py"] = PYTHON_TEST
+        files["calc.py"] = "def add(a,b): return a+b\n"
+        self.revision(files)
+
+        settings = discover_config(self.repo, "HEAD")
+        self.assertEqual(settings["allow"], ["calc.py"])
+        self.assertEqual(len(settings["checks"]), 1)
+        self.assertEqual(settings["checks"][0]["argv"][-1], "tests/test_working.py")
+        self.assertEqual(project_map(self.repo, "HEAD")["test_file_count"], 41)
+        result = self.run_check(settings["checks"][0])
+        self.assertEqual((result.returncode, result.stdout), (0, "PASS\n"))
+
     def test_network_or_unresolved_js_dependencies_never_generate_repairs(self):
         files = {
             "lib/calc.cjs": "exports.add = () => fetch('https://example.invalid');",
@@ -199,6 +244,74 @@ class DiscoveryTests(unittest.TestCase):
         self.revision(files)
         with self.assertRaisesRegex(LoopError, "--config"):
             discover_config(self.repo, "HEAD")
+
+    def test_package_inventory_reads_nested_exports_and_typescript_tests_from_commit(self):
+        files = {
+            "package.json": json.dumps({"exports": "./lib/public.mjs"}),
+            "lib/public.mjs": "",
+            "packages/core/package.json": json.dumps({
+                "main": "./lib/compat.cjs",
+                "bin": "./bin/run",
+                "exports": {
+                    ".": {"import": "./src/public.ts", "require": "./dist/absent.cjs"},
+                    "./widget": [None, {"development": "./src/widget.tsx"}],
+                    "./item/*": "./src/*.ts",
+                    "./manifest": "./package.json",
+                    "./outside": "./../outside.ts",
+                },
+            }),
+            "packages/core/lib/compat.cjs": "",
+            "packages/core/bin/run": "",
+            "packages/core/src/public.ts": "",
+            "packages/core/src/widget.tsx": "",
+            "packages/core/src/internal.ts": "",
+            "packages/outside.ts": "",
+            "packages/broken/package.json": "{",
+            "build/package.json": json.dumps({"exports": "./bundle.js"}),
+            "build/bundle.js": "",
+            "tests/test_calc.py": PYTHON_TEST,
+            "calc.py": "def add(a,b): return a+b\n",
+            **{f"packages/core/src/suite-{n:02}.test.ts": "" for n in range(41)},
+            "packages/core/tests/widget.cts": "",
+        }
+        sha = self.revision(files)
+        self.write("packages/core/dist/absent.cjs", "")
+        self.write("packages/core/src/dirty.spec.mts", "")
+        inventory = project_map(self.repo, sha)
+        self.assertEqual(inventory["entrypoints"], [
+            "lib/public.mjs",
+            "packages/core/bin/run",
+            "packages/core/lib/compat.cjs",
+            "packages/core/src/public.ts",
+            "packages/core/src/widget.tsx",
+        ])
+        self.assertEqual(inventory["test_file_count"], 43)
+        self.assertEqual(inventory["omitted_package_manifests"], 1)
+        self.assertNotIn("packages/core/src/dirty.spec.mts", inventory["test_files"])
+        self.assertTrue(inventory["truncated"])
+        checks = discover_config(self.repo, sha)["checks"]
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(checks[0]["edit_paths"], ["calc.py"])
+
+    def test_type_checks_are_listed_without_declarations_or_runnable_checks(self):
+        sha = self.revision({
+            "packages/core/test-d/api.ts": "export {};\n",
+            "src/api.test-d.ts": "export {};\n",
+            "src/surface.spec-d.mts": "export {};\n",
+            "test/helpers.d.ts": "export {};\n",
+            "test/helpers.d.cts": "export {};\n",
+            "test-d/helpers.d.mts": "export {};\n",
+            "test-d/build.js": "export {};\n",
+        })
+        inventory = project_map(self.repo, sha)
+        self.assertEqual(inventory["test_files"], [
+            "packages/core/test-d/api.ts",
+            "src/api.test-d.ts",
+            "src/surface.spec-d.mts",
+        ])
+        self.assertEqual(inventory["test_file_count"], 3)
+        with self.assertRaisesRegex(LoopError, "--config"):
+            discover_config(self.repo, sha)
 
     def test_discovery_refuses_oversized_scope_but_map_is_bounded(self):
         files = {f"tests/test_{n:02}.py": PYTHON_TEST for n in range(41)}

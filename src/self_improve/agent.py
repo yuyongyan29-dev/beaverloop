@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import tempfile
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
 
@@ -24,6 +26,22 @@ class Edit(TypedDict):
 
 
 Proposer = Callable[[dict[str, object], float], Proposal]
+SUPPORTED_HOSTS = ("codex", "pi")
+
+
+@dataclass(frozen=True)
+class CommandProposer:
+    executable: str
+    propose: Proposer
+
+    def __call__(self, context: dict[str, object], timeout: float) -> Proposal:
+        return self.propose(context, timeout)
+
+
+def missing_proposal_host(propose: Proposer) -> str | None:
+    if isinstance(propose, CommandProposer) and not shutil.which(propose.executable):
+        return propose.executable
+    return None
 
 
 def codex_proposer(model: str | None) -> Proposer:
@@ -135,16 +153,19 @@ def run_codex(context: dict[str, object], timeout: float, model: str | None) -> 
         return validated_proposal(context, data)
 
 
+def _is_valid_edit(edit: object) -> bool:
+    return (
+        isinstance(edit, dict)
+        and set(edit) == {"path", "old", "new"}
+        and all(isinstance(value, str) for value in edit.values())
+    )
+
+
 def validated_proposal(context: dict[str, object], data: object) -> Proposal:
     if not isinstance(data, dict) or not isinstance(data.get("summary"), str):
         raise LoopError("Expected a proposal with a summary and edits.")
     edits = data.get("edits")
-    if not isinstance(edits, list) or any(
-        not isinstance(edit, dict)
-        or set(edit) != {"path", "old", "new"}
-        or not all(isinstance(value, str) for value in edit.values())
-        for edit in edits
-    ):
+    if not isinstance(edits, list) or not all(_is_valid_edit(edit) for edit in edits):
         raise LoopError("Expected exact path, old and new text for every edit.")
     sources = context["sources"]
     if not isinstance(sources, dict):
@@ -154,7 +175,7 @@ def validated_proposal(context: dict[str, object], data: object) -> Proposal:
 
 def host_proposer(host: str, model: str | None) -> Proposer:
     if host == "codex":
-        return codex_proposer(model)
+        return CommandProposer(host, codex_proposer(model))
     if host != "pi":
         raise LoopError(f"Unsupported proposal host: {host}")
 
@@ -209,7 +230,7 @@ def host_proposer(host: str, model: str | None) -> Proposer:
             output.seek(0)
             return validated_proposal(context, json.load(output))
 
-    return propose
+    return CommandProposer(host, propose)
 
 
 def apply_edits(sources: Mapping[str, str], edits: list[Edit]) -> dict[str, str]:

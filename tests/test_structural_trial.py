@@ -13,9 +13,10 @@ from self_improve.engine import Engine, editable
 from self_improve.inspection import default_state
 from self_improve.project import git, snapshot
 from self_improve.structure import verify_structure
+from self_improve.updates import observe_revision
 
 
-@unittest.skipUnless(sys.platform == "darwin", "requires the real local read-only sandbox")
+@unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
 class StructuralTrialTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -83,6 +84,70 @@ class StructuralTrialTests(unittest.TestCase):
             (engine.worktree / self.name).write_text(replacement)
             with snapshot(engine.worktree, set(state["tracked"])) as frozen:
                 self.assertNotEqual(verify_structure(frozen, spec, 10).returncode, 0)
+
+    def test_adopted_structure_guards_allow_a_different_cleanup_in_the_same_file(self):
+        shipping = (
+            "\ndef shipping(zone):\n"
+            + "".join(f"    if zone == {i}:\n        return {i + 200}\n" for i in range(8))
+            + "    return 0\n"
+        )
+        (self.repo / self.name).write_text(self.source + shipping)
+        witness = self.repo / self.test
+        witness.write_text(
+            witness.read_text().replace("import tariff", "import shipping, tariff")
+            + " def test_shipping(self):\n"
+            + "  self.assertEqual([shipping(i) for i in range(9)], [*range(200,208),0])\n"
+        )
+
+        def commit(message):
+            git(self.repo, "add", ".")
+            git(
+                self.repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "commit", "-qm", message,
+            )
+
+        commit("Add a second witnessed behavior")
+        parent = Engine(self.root / "structure")
+        parent.initialize(self.repo, None, "HEAD", focus="structure")
+        first_body = "def tariff(category):\n    return 100 + category if category in range(9) else 0\n"
+        first = parent.load()["settings"]["checks"][-1]
+        self.assertEqual(first["platform"]["function"], "tariff")
+        self.assertTrue(parent.step(lambda *_: {"summary": "Simplify the tariff.", "files": {
+            self.name: first_body + shipping
+        }}))
+        parent.review(1, None)
+        (self.repo / self.name).write_text((parent.worktree / self.name).read_text())
+        commit("Adopt the tariff refactor")
+        child = observe_revision(parent)
+        self.assertIsNotNone(child)
+        state = child.load()
+        structure = {
+            check["platform"]["function"]: check
+            for check in state["settings"]["checks"]
+            if check.get("platform", {}).get("kind") == "python-structure"
+        }
+        old = structure["tariff"]
+        self.assertEqual(old["id"], first["id"])
+        self.assertEqual(old["platform"]["regression_limits"], {"tariff": 1})
+        self.assertIn(old["id"], Engine.guards(state))
+        self.assertNotIn("changed_or_unconfirmed_checks", child.status()["revision_notice"])
+
+        with snapshot(child.worktree, set(state["tracked"])) as reopened:
+            (reopened / self.name).write_text(self.source + shipping)
+            failure = verify_structure(reopened, old["platform"], 10)
+        self.assertIn("preserve the accepted limit of 1 decisions", failure.stdout)
+
+        def next_proposal(context, _timeout):
+            self.assertEqual(context["failed_check"]["id"], structure["shipping"]["id"])
+            self.assertIn(old["id"], context["protected_checks"])
+            return {"summary": "Simplify shipping.", "files": {self.name: first_body + (
+                "\ndef shipping(zone):\n    return 200 + zone if zone in range(8) else 0\n"
+            )}}
+
+        self.assertTrue(child.step(next_proposal))
+        (round_,) = child.load()["rounds"]
+        self.assertIn(old["id"], round_["verified_checks"])
+        self.assertEqual(round_["check"], structure["shipping"]["id"])
 
     def test_repeated_start_uses_the_same_project_trial_and_explicit_status_stays_json(self):
         with (

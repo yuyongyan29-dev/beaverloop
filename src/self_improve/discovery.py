@@ -8,13 +8,18 @@ import json
 import posixpath
 import re
 import tomllib
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 from .project import LoopError, git
+from .pytest_discovery import PytestLayout, layout
 from .web_entry import static_checks
 
+_DEFAULT_PYTEST = PytestLayout()
 _JS = {".js", ".mjs", ".cjs"}
+_TS = {".ts", ".tsx", ".mts", ".cts"}
+_JS_INVENTORY = _JS | _TS | {".jsx"}
 _EXCLUDED = {"node_modules", "vendor", "dist", "build", "coverage", "__pycache__"}
 _PROTECTED = {
     "test",
@@ -105,6 +110,13 @@ def run():
 
 try:
     status, message = run()
+except ModuleNotFoundError as exc:
+    name = exc.name
+    status, message = 77, "UNCONFIRMED test setup: ModuleNotFoundError"
+    if isinstance(name, str) and len(name) <= 200 and all(
+        part.isidentifier() for part in name.split(".")
+    ):
+        message = "UNCONFIRMED missing Python module: " + name
 except (Exception, SystemExit) as exc:
     status, message = 77, "UNCONFIRMED test setup: " + type(exc).__name__
 print(message.replace(str(root) + "/", ""))
@@ -192,15 +204,25 @@ def _visible(name: str) -> bool:
     return not any(p.startswith(".") or p in _EXCLUDED for p in PurePosixPath(name).parts)
 
 
-def _test_file(name: str) -> bool:
+def _test_file(name: str, *, js_suffixes: set[str] = _JS) -> bool:
     path = PurePosixPath(name)
     if path.suffix == ".py":
         return path.stem.startswith("test_") or path.stem.endswith("_test") or path.stem == "test"
-    return path.suffix in _JS and (
+    return path.suffix in js_suffixes and (
         path.stem.endswith((".test", ".spec"))
         or path.stem in {"test", "spec"}
         or any(part in {"test", "tests", "__tests__"} for part in path.parts[:-1])
     )
+
+
+def _inventory_test_file(name: str) -> bool:
+    path = PurePosixPath(name)
+    if path.suffix in _TS:
+        if path.name.endswith((".d.ts", ".d.mts", ".d.cts")):
+            return False
+        if path.stem.endswith((".test-d", ".spec-d")) or "test-d" in path.parts[:-1]:
+            return True
+    return _test_file(name, js_suffixes=_JS_INVENTORY)
 
 
 def _source(name: str) -> bool:
@@ -224,6 +246,81 @@ def _module_paths(module: str) -> list[str]:
     ]
 
 
+def _config_at(repo: Path, base: str, files: dict[str, tuple[str, int]], path: str) -> str:
+    if files[path][1] > _MAX_CONTEXT:
+        raise LoopError("Pytest configuration exceeds the discovery reading budget.")
+    try:
+        return git(repo, "cat-file", "blob", f"{base}:{path}")
+    except UnicodeDecodeError as error:
+        raise LoopError(f"Could not read {path} as UTF-8.") from error
+
+
+def _mapped_tests(
+    repo: Path, base: str, files: dict[str, tuple[str, int]], names: set[str]
+) -> list[str]:
+    try:
+        selection = layout(names, lambda path: _config_at(repo, base, files, path))
+    except LoopError:
+        selection = PytestLayout()
+    return sorted(n for n in names if _inventory_test_file(n) or selection.selected(n))
+
+
+def _package_exports(value: object) -> set[str]:
+    paths: set[str] = set()
+    pending = [value]
+    while pending:
+        target = pending.pop()
+        if isinstance(target, dict):
+            pending.extend(target.values())
+        elif isinstance(target, list):
+            pending.extend(target)
+        elif isinstance(target, str) and target.startswith("./") and "*" not in target:
+            paths.add(target)
+    return paths
+
+
+def _manifest_entry_paths(data: dict[str, object], directory: PurePosixPath) -> set[str]:
+    bins = data.get("bin")
+    legacy = list(bins.values()) if isinstance(bins, dict) else [bins]
+    legacy.append(data.get("main"))
+    targets = _package_exports(data.get("exports"))
+    targets.update(path for path in legacy if isinstance(path, str))
+    return {
+        path.as_posix()
+        for path in map(directory.joinpath, targets)
+        if not path.is_absolute() and ".." not in path.parts and path.name != "package.json"
+    }
+
+
+def _package_entries(
+    repo: Path, base: str, names: set[str], files: dict[str, tuple[str, int]]
+) -> tuple[set[str], int]:
+    manifests = sorted(
+        (name for name in names if PurePosixPath(name).name == "package.json"),
+        key=lambda name: (name != "package.json", name),
+    )
+    entries: set[str] = set()
+    omitted = max(0, len(manifests) - _MAP_LIMIT)
+    total = 0
+    for manifest in manifests[:_MAP_LIMIT]:
+        size = files[manifest][1]
+        if size > _MAX_CONTEXT or total + size > _MAX_SCAN_BYTES:
+            omitted += 1
+            continue
+        total += size
+        try:
+            data = json.loads(git(repo, "cat-file", "blob", f"{base}:{manifest}"))
+        except (ValueError, RecursionError):
+            omitted += 1
+            continue
+        if not isinstance(data, dict):
+            omitted += 1
+            continue
+        directory = PurePosixPath(manifest).parent
+        entries.update(names.intersection(_manifest_entry_paths(data, directory)))
+    return entries, omitted
+
+
 def project_map(repo: Path, revision: str) -> dict[str, object]:
     base, files = _tree(repo, revision)
     names = {n for n, (mode, _) in files.items() if _ordinary(mode) and _visible(n)}
@@ -233,20 +330,8 @@ def project_map(repo: Path, revision: str) -> dict[str, object]:
         for n in names
         if PurePosixPath(n).name in {"index.html", "index.htm"} and len(PurePosixPath(n).parts) <= 2
     )
-    if "package.json" in names and files["package.json"][1] <= _MAX_CONTEXT:
-        try:
-            data = json.loads(git(repo, "cat-file", "blob", f"{base}:package.json"))
-            if isinstance(data, dict):
-                bins = data.get("bin", {})
-                paths = list(bins.values()) if isinstance(bins, dict) else [bins]
-                paths.append(data.get("main"))
-                entries.update(
-                    p.removeprefix("./")
-                    for p in paths
-                    if isinstance(p, str) and p.removeprefix("./") in names
-                )
-        except (ValueError, RecursionError):
-            pass
+    package_entries, omitted_manifests = _package_entries(repo, base, names, files)
+    entries.update(package_entries)
     if "pyproject.toml" in names and files["pyproject.toml"][1] <= _MAX_CONTEXT:
         try:
             project = tomllib.loads(git(repo, "cat-file", "blob", f"{base}:pyproject.toml")).get(
@@ -259,13 +344,14 @@ def project_map(repo: Path, revision: str) -> dict[str, object]:
                         entries.update(names.intersection(_module_paths(target.partition(":")[0])))
         except ValueError:
             pass
-    tests = sorted(n for n in names if _test_file(n))
+    tests = _mapped_tests(repo, base, files, names)
     return {
         "revision": base,
         "entrypoints": sorted(entries)[:_MAP_LIMIT],
         "test_files": tests[:_MAP_LIMIT],
         "entrypoint_count": len(entries),
         "test_file_count": len(tests),
+        "omitted_package_manifests": omitted_manifests,
         "truncated": max(len(entries), len(tests)) > _MAP_LIMIT,
     }
 
@@ -318,22 +404,154 @@ def _python_modules(source: str, path: str = "") -> tuple[set[str], bool, bool]:
     )
 
 
+_UNITTEST_CASE_NAMES = {"TestCase", "IsolatedAsyncioTestCase", "FunctionTestCase"}
+
+
+def _unittest_module_aliases(node: ast.Import) -> set[str]:
+    modules = {
+        alias.asname or alias.name
+        for alias in node.names
+        if alias.name == "unittest" or alias.name.endswith(".unittest")
+    }
+    if any(alias.name.startswith("unittest.") and alias.asname is None for alias in node.names):
+        modules.add("unittest")
+    return modules
+
+
+def _unittest_from_aliases(node: ast.ImportFrom) -> tuple[set[str], set[str]]:
+    imported = {alias.name: alias.asname or alias.name for alias in node.names}
+    modules = {imported["unittest"]} if "unittest" in imported else set()
+    cases: set[str] = set()
+    if node.module in {"unittest", "unittest.case", "unittest.async_case"}:
+        cases.update(imported[name] for name in _UNITTEST_CASE_NAMES.intersection(imported))
+    return modules, cases
+
+
+def _unittest_bases(tree: ast.Module) -> set[str]:
+    modules: set[str] = set()
+    cases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(_unittest_module_aliases(node))
+        elif isinstance(node, ast.ImportFrom):
+            module_aliases, case_aliases = _unittest_from_aliases(node)
+            modules.update(module_aliases)
+            cases.update(case_aliases)
+    return cases | {f"{module}.{name}" for module in modules for name in _UNITTEST_CASE_NAMES}
+
+
+def _base_name(node: ast.expr) -> str:
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return ""
+
+
+def _is_test_function(node: ast.stmt) -> bool:
+    return isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(
+        "test"
+    )
+
+
+def _is_pytest_class(node: ast.ClassDef, test_classes: set[str]) -> bool:
+    return node.name.startswith("Test") and (not node.bases or node.name in test_classes)
+
+
+def _has_pytest_class(tree: ast.Module) -> bool:
+    unittest_bases = _unittest_bases(tree)
+    test_classes: set[str] = set()
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        bases = {_base_name(base) for base in node.bases}
+        if bases & unittest_bases:
+            unittest_bases.add(node.name)
+            continue
+        if bases & test_classes or any(map(_is_test_function, node.body)):
+            test_classes.add(node.name)
+        if _is_pytest_class(node, test_classes):
+            return True
+    return False
+
+
+def _pytest_cases(source: str) -> bool:
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    return any(map(_is_test_function, tree.body)) or _has_pytest_class(tree)
+
+
+def _test_sources(
+    imports: set[str], files: dict[str, tuple[str, int]], read: Callable[[str], str]
+) -> set[str]:
+    return {
+        path
+        for module in imports
+        for path in _module_paths(module)
+        if path in files and _source(path) and _python_modules(read(path))[2]
+    }
+
+
+def _python_trial(
+    name: str,
+    source: str,
+    files: dict[str, tuple[str, int]],
+    read: Callable[[str], str],
+    selection: PytestLayout = _DEFAULT_PYTEST,
+) -> tuple[str, set[str], dict[str, object]] | None:
+    imports, is_unittest, _ = _python_modules(source, name)
+    if selection.applies(name, files) or "pytest" in imports:
+        if not selection.selected(name):
+            return None
+        return (
+            "pytest",
+            _test_sources(imports, files, read),
+            {"platform": {"kind": "pytest", "test": name}},
+        )
+    pytest_cases = _pytest_cases(source)
+    if not is_unittest and not pytest_cases:
+        return None
+    sources = _test_sources(imports, files, read)
+    if is_unittest and not pytest_cases:
+        return (
+            "unittest",
+            sources,
+            {"argv": ["python3", "-I", "-S", "-B", "-c", _PYTHON_RUNNER, name]},
+        )
+    return "pytest", sources, {"platform": {"kind": "pytest", "test": name}}
+
+
 def _js_paths(name: str, module: str) -> list[str]:
     stem = posixpath.normpath(posixpath.join(posixpath.dirname(name), module))
     return [stem, *(stem + ext for ext in sorted(_JS)), *(f"{stem}/index{e}" for e in sorted(_JS))]
 
 
+def _candidate_file(name: str, files: dict[str, tuple[str, int]], selection: PytestLayout) -> bool:
+    if not _visible(name):
+        return False
+    if name.endswith(".py") and selection.applies(name, files):
+        return selection.selected(name)
+    return _test_file(name)
+
+
+def _candidates(files: dict[str, tuple[str, int]], selection: PytestLayout) -> list[str]:
+    return sorted(n for n in files if _candidate_file(n, files, selection))
+
+
+def _discovery_files(tree: dict[str, tuple[str, int]]) -> dict[str, tuple[str, int]]:
+    if any(mode == "160000" for mode, _ in tree.values()):
+        raise LoopError("Automatic discovery requires a snapshot without submodules.")
+    return {name: item for name, item in tree.items() if _ordinary(item[0])}
+
+
 def discover_config(repo: Path, revision: str) -> dict[str, object]:
-    base, files = _tree(repo, revision)
-    if any(not _ordinary(mode) for mode, _ in files.values()):
-        raise LoopError(
-            "Automatic discovery requires an ordinary-file snapshot without links or submodules."
-        )
-    tests = sorted(n for n in files if _visible(n) and _test_file(n))
-    if len(tests) > _MAX_CHECKS:
-        raise LoopError(
-            f"Found {len(tests)} test files; supply --config to select at most {_MAX_CHECKS} automatic checks."
-        )
+    base, tree = _tree(repo, revision)
+    files = _discovery_files(tree)
     cache: dict[str, str] = {}
     total = 0
 
@@ -354,22 +572,18 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
                 ) from error
         return cache[name]
 
+    selection = layout(files, read)
+    tests = _candidates(files, selection)
     checks: list[dict[str, object]] = []
     allowed: set[str] = set()
     for name in tests:
         test_source = read(name)
+        contract: dict[str, object]
         if name.endswith(".py"):
-            imports, is_unittest, _ = _python_modules(test_source, name)
-            if not is_unittest:
+            python = _python_trial(name, test_source, files, read, selection)
+            if python is None:
                 continue
-            sources = {
-                path
-                for module in imports
-                for path in _module_paths(module)
-                if path in files and _source(path) and _python_modules(read(path))[2]
-            }
-            runner = ["python3", "-I", "-S", "-B", "-c", _PYTHON_RUNNER, name]
-            framework = "unittest"
+            framework, sources, contract = python
         else:
             modules = _JS_IMPORT.findall(test_source)
             if "node:test" not in modules or _JS_ENVIRONMENT.search(test_source):
@@ -398,7 +612,7 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
             if not offline:
                 continue
             reporter = "--test-reporter=data:text/javascript," + quote(_NODE_REPORTER, safe="")
-            runner = ["node", "--test", reporter, "./" + name]
+            contract = {"argv": ["node", "--test", reporter, "./" + name]}
             framework = "node-test"
         if not sources:
             continue
@@ -411,12 +625,17 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
         checks.append(
             {
                 "id": f"auto-{framework}-{label}-{digest}",
-                "argv": runner,
+                **contract,
                 "stdout": "PASS\n",
                 "edit_paths": sorted(sources),
                 "inconclusive_exit": 77,
             }
         )
+        if len(checks) > _MAX_CHECKS:
+            raise LoopError(
+                f"Found more than {_MAX_CHECKS} supported automatic test checks. "
+                "Select the checks for this trial with beaverloop init <project> --config <file>."
+            )
         allowed.update(sources)
     for page in static_checks(repo, base, set(files)):
         if len(checks) >= _MAX_CHECKS:
@@ -428,7 +647,7 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
     if not checks:
         raise LoopError(
             "No supported offline test with directly imported implementation source was found. "
-            "Automatic discovery supports Python unittest, self-contained node:test suites, and static HTML entries with forms or links. "
+            "Automatic discovery supports Python unittest and pytest, self-contained node:test suites, and static HTML entries with forms or links. "
             "Supply --config for other runners, layouts or service dependencies."
         )
     return {

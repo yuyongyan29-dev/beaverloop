@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 from dataclasses import dataclass
@@ -28,7 +29,9 @@ class ProbeResult:
 
 OUTPUT_LIMIT = 64 * 1024
 _SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
-_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+_BWRAP = Path("/usr/bin/bwrap")
+_LINUX_PYTHON = Path("/usr/bin/python3")
+_MAC_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 _MACOS_PROFILE = """
 (version 1)
 (deny default)
@@ -96,7 +99,7 @@ def _execute(
     environment = {
         "HOME": str(home),
         "LC_ALL": "C",
-        "PATH": _PATH,
+        "PATH": _MAC_PATH if sys.platform == "darwin" else "/usr/bin:/bin",
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONUTF8": "1",
         "TMPDIR": str(scratch),
@@ -120,22 +123,146 @@ def _execute(
                 returncode = process.wait(timeout=max(0, deadline - time.monotonic()))
             finally:
                 _stop_process_group(process)
+    return _interpret_probe_result(returncode, stdout, stderr)
+
+
+def _interpret_probe_result(returncode: int, stdout: bytes, stderr: bytes) -> ProbeResult:
     if returncode < 0:
         raise SandboxError(f"verification command ended by signal {-returncode}")
-    # sandbox-exec emits this diagnostic when the policy or executable fails to load.
-    if returncode and stderr.startswith(b"sandbox-exec:"):
+    diagnostic_prefix = b"bwrap:" if sys.platform == "linux" else b"sandbox-exec:"
+    if returncode and stderr.startswith(diagnostic_prefix):
         raise SandboxError(stderr.splitlines()[0][:240].decode("utf-8", "replace"))
+    # Bubblewrap encodes a signal as 128 + its number, which a command can also return.
+    if sys.platform == "linux" and 128 < returncode < 128 + signal.NSIG:
+        raise SandboxError(f"ambiguous Bubblewrap exit status {returncode}")
     try:
         return ProbeResult(returncode, stdout.decode("utf-8"), stderr.decode("utf-8"))
     except UnicodeDecodeError as error:
         raise SandboxError("verification command output must be UTF-8") from error
 
 
-def run_probe(root: Path, argv: tuple[str, ...], stdin: str, timeout: float) -> ProbeResult:
-    """Run a UTF-8 probe on macOS using an isolated scratch directory."""
+_PYTHON_PROFILE = """
+(allow process-exec file-read* (literal (param "PYTHON")) (literal (param "PYTHONAPP")))
+(allow file-read* (literal (param "PYLIB")) (literal (param "PYFRAMEWORK")))
+(allow file-read* (require-all (subpath (param "STDLIB"))
+                  (require-not (subpath (param "SITES")))
+                  (require-not (subpath (param "DISTPACKAGES")))))
+"""
 
-    if sys.platform != "darwin" or not _SANDBOX_EXEC.is_file():
-        raise SandboxError("verification requires macOS with sandbox-exec available")
+
+def _python_parameters() -> list[str]:
+    stdlib = Path(sysconfig.get_path("stdlib")).resolve(strict=True)
+    if not stdlib.name.startswith(f"python{sys.version_info.major}.{sys.version_info.minor}"):
+        raise SandboxError("Could not locate the installed Python standard library in isolation.")
+    libdir = Path(sysconfig.get_config_var("LIBDIR") or sys.base_prefix)
+    executable = Path(sys.executable).resolve(strict=True)
+    # macOS framework launchers hand off to this executable before Python can start.
+    app = Path(sys.base_prefix) / "Resources/Python.app/Contents/MacOS/Python"
+    parameters = {
+        "PYTHON": executable,
+        "PYTHONAPP": (
+            app.resolve()
+            if sysconfig.get_config_var("PYTHONFRAMEWORK") and app.is_file()
+            else executable
+        ),
+        "STDLIB": stdlib,
+        "SITES": stdlib / "site-packages",
+        "DISTPACKAGES": stdlib / "dist-packages",
+        "PYLIB": (libdir / (sysconfig.get_config_var("LDLIBRARY") or "libpython.dylib")).resolve(),
+        "PYFRAMEWORK": (Path(sys.base_prefix) / "Python").resolve(),
+    }
+    return [item for key, value in parameters.items() for item in ("-D", f"{key}={value}")]
+
+
+def _executable(snapshot: Path, name: str) -> str:
+    if "/" in name:
+        target = (snapshot / name).resolve(strict=True)
+        if not target.is_file() or not os.access(target, os.X_OK):
+            raise SandboxError(f"Verification command is not executable: {name}")
+        return str(target)
+    detected = shutil.which(name, path=_MAC_PATH)
+    if detected is None:
+        raise SandboxError(f"verification command is unavailable: {name}")
+    return detected
+
+
+def _macos_command(
+    root: Path, scratch: Path, argv: tuple[str, ...], installed_python: bool
+) -> list[str]:
+    if not _SANDBOX_EXEC.is_file():
+        raise SandboxError("macOS verification requires sandbox-exec.")
+    profile = _MACOS_PROFILE
+    parameters: list[str] = []
+    if installed_python:
+        parameters = _python_parameters()
+        profile += _PYTHON_PROFILE
+        executable = str(Path(sys.executable).resolve(strict=True))
+    else:
+        executable = _executable(root, argv[0])
+    return [
+        str(_SANDBOX_EXEC), "-D", f"ROOT={root}", "-D", f"SCRATCH={scratch}",
+        *parameters, "-p", profile, executable, *argv[1:],
+    ]
+
+
+def _linux_command(root: Path, argv: tuple[str, ...]) -> list[str]:
+    if not _BWRAP.is_file():
+        raise SandboxError("Linux verification requires the distribution's /usr/bin/bwrap.")
+    command = [
+        str(_BWRAP),
+        "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-net", "--unshare-uts",
+        "--disable-userns", "--cap-drop", "ALL", "--die-with-parent", "--new-session",
+    ]
+    # Expose the distribution toolchain only. User installs, configuration, runtime sockets
+    # and the controller's checkout do not belong to the verification filesystem.
+    for directory in ("/bin", "/lib", "/lib64", "/usr/bin", "/usr/lib", "/usr/lib64", "/usr/share"):
+        command.extend(("--ro-bind-try", directory, directory))
+    command.extend((
+        "--proc", "/proc", "--dev", "/dev",
+        "--size", "67108864", "--tmpfs", "/tmp", "--dir", "/tmp/home",
+        "--setenv", "HOME", "/tmp/home", "--setenv", "TMPDIR", "/tmp",
+        "--ro-bind", str(root), "/workspace", "--remount-ro", "/", "--chdir", "/workspace",
+        "--", *argv,
+    ))
+    return command
+
+
+def require_trial_platform(command: str) -> None:
+    if sys.platform == "darwin":
+        return
+    if sys.platform != "linux":
+        raise SandboxError("Local trials require macOS or Linux. Use 'beaverloop inspect' here.")
+    if command in {"init", "start", "run", "watch", "refresh", "export", "publish-pr"}:
+        # Existence and version checks cannot confirm the caller's namespace permissions.
+        with tempfile.TemporaryDirectory(prefix="beaverloop-readiness-") as root:
+            try:
+                result = run_probe(Path(root), ("true",), "", 5)
+                if result.returncode:
+                    raise SandboxError(f"readiness check exited {result.returncode}")
+            except SandboxError as error:
+                raise SandboxError(
+                    f"Cannot start an isolated Linux trial: {error} "
+                    "Use a Linux environment where distribution Bubblewrap can run as your user, "
+                    "or use 'beaverloop inspect' for read-only diagnosis."
+                ) from error
+
+
+def _probe_command(
+    snapshot: Path, scratch: Path, argv: tuple[str, ...], installed_python: bool
+) -> list[str]:
+    if sys.platform == "linux":
+        if installed_python:
+            argv = (str(_LINUX_PYTHON), *argv[1:])
+        return _linux_command(snapshot, argv)
+    return _macos_command(snapshot, scratch, argv, installed_python)
+
+
+def run_probe(
+    root: Path, argv: tuple[str, ...], stdin: str, timeout: float, *, installed_python: bool = False
+) -> ProbeResult:
+    """Run a bounded command in a read-only snapshot and private temporary storage."""
+    if sys.platform not in {"darwin", "linux"}:
+        raise SandboxError("Isolated command verification requires macOS or Linux.")
     if not argv or not argv[0] or not math.isfinite(timeout) or timeout <= 0:
         raise SandboxError("a command and a positive finite timeout are required")
     try:
@@ -145,30 +272,10 @@ def run_probe(root: Path, argv: tuple[str, ...], stdin: str, timeout: float) -> 
         snapshot = root.resolve(strict=True)
         if snapshot == Path("/") or not snapshot.is_dir() or (snapshot / ".git").exists():
             raise SandboxError("verification requires an independent source snapshot")
-        executable = argv[0]
-        if "/" in executable:
-            target = snapshot / executable
-            executable = str(target.resolve(strict=True))
-            if not target.is_file() or not os.access(target, os.X_OK):
-                raise SandboxError(f"verification command is not executable: {argv[0]}")
-        else:
-            detected = shutil.which(executable, path=_PATH)
-            if detected is None:
-                raise SandboxError(f"verification command is unavailable: {argv[0]}")
-            executable = detected
-        with tempfile.TemporaryDirectory(prefix="self-improve-probe-", dir="/private/tmp") as path:
+        temp_parent = "/private/tmp" if sys.platform == "darwin" else None
+        with tempfile.TemporaryDirectory(prefix="self-improve-probe-", dir=temp_parent) as path:
             scratch = Path(path)
-            command = [
-                str(_SANDBOX_EXEC),
-                "-D",
-                f"ROOT={snapshot}",
-                "-D",
-                f"SCRATCH={scratch}",
-                "-p",
-                _MACOS_PROFILE,
-                executable,
-                *argv[1:],
-            ]
+            command = _probe_command(snapshot, scratch, argv, installed_python)
             return _execute(command, snapshot, scratch, input_bytes, timeout)
     except subprocess.TimeoutExpired as error:
         raise SandboxError("verification command timed out") from error

@@ -1,19 +1,26 @@
+import contextlib
+import io
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from self_improve.agent import Proposal, apply_edits
+from self_improve.agent import CommandProposer, Proposal, apply_edits
+from self_improve.cli import main
+from self_improve.delivery import export_reviewed
 from self_improve.engine import Engine, contract_digest
-from self_improve.project import LoopError, git, safe_path
+from self_improve.project import LoopError, git, safe_path, snapshot
+from self_improve.sandbox import run_probe
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "report"
 
 
-@unittest.skipUnless(sys.platform == "darwin", "requires the macOS probe sandbox")
+@unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
 class TrialTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
@@ -79,6 +86,60 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(git(self.repo, "remote"), "")
         self.assertEqual(git(self.engine.worktree, "rev-parse", "HEAD"), self.base)
 
+    def test_committed_links_are_readable_in_verification_and_kept_in_export(self) -> None:
+        (self.repo / "check-entry.py").symlink_to("probe.py")
+        (self.repo / "docs-link.py").symlink_to("other.py")
+        git(self.repo, "add", "check-entry.py", "docs-link.py")
+        git(
+            self.repo, "-c", "user.name=Trial", "-c", "user.email=trial@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "add verification link",
+        )
+        self.base = git(self.repo, "rev-parse", "HEAD")
+        config = json.loads(self.config.read_text())
+        config["allow"].append("docs-link.py")
+        check = config["checks"][0]
+        check["argv"][1] = "check-entry.py"
+        check["edit_paths"].append("docs-link.py")
+        self.config.write_text(json.dumps(config))
+        self.engine = Engine(self.repo.parent / "linked-trial")
+        self.engine.initialize(self.repo, self.config, "HEAD")
+
+        def propose(context, timeout):
+            self.assertNotIn("docs-link.py", context["sources"])
+            return self.proposer(context, timeout)
+
+        self.drain(propose)
+        self.assertEqual(self.requests, ["normal"])
+        self.engine.review(1, None)
+        result = export_reviewed(self.engine, self.repo.parent / "linked-export")
+        self.assertEqual((result / "check-entry.py").readlink(), Path("probe.py"))
+        self.assertEqual((result / "docs-link.py").readlink(), Path("other.py"))
+        self.assert_original_untouched()
+
+    def test_snapshot_rejects_external_and_uncommitted_links(self) -> None:
+        external = self.repo.parent / "external.txt"
+        external.write_text("outside the project\n")
+        link = self.repo / "report.py"
+        link.unlink()
+        link.symlink_to("../external.txt")
+        with (
+            self.assertRaisesRegex(LoopError, "outside the trial's editable scope"),
+            snapshot(self.repo, {"report.py"}),
+        ):
+            self.fail("uncommitted link was copied")
+
+        git(self.repo, "add", "report.py")
+        git(
+            self.repo, "-c", "user.name=Trial", "-c", "user.email=trial@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "add external link",
+        )
+        with (
+            self.assertRaisesRegex(LoopError, "outside the project"),
+            snapshot(self.repo, {"report.py"}),
+        ):
+            self.fail("out-of-project link was copied")
+        self.assertEqual(external.read_text(), "outside the project\n")
+
     def test_both_paths_retain_previous_behavior_and_do_not_commit(self) -> None:
         self.drain()
         self.assertEqual(self.requests, ["normal"])
@@ -94,6 +155,96 @@ class TrialTests(unittest.TestCase):
         self.engine.signal("retry-again", "report.retry", "repeat after the fix")
         self.drain()
         self.assertEqual(self.requests, ["normal", "retry"])
+        self.assert_original_untouched()
+
+    def test_missing_host_keeps_reproduced_failure_queued_without_a_model_call(self) -> None:
+        propose = CommandProposer("pi", self.proposer)
+        with patch("self_improve.agent.shutil") as host_tools:
+            host_tools.which.return_value = None
+            self.drain(propose)
+            waiting = self.engine.status()
+            self.assertIn("Waiting for proposal host 'pi'", waiting["activity"])
+            self.assertEqual(waiting["agent_calls_today"], 0)
+            self.assertEqual(waiting["pending_signals"], 1)
+            self.assertEqual(waiting["latest_attempts"], [])
+            self.assertEqual(self.requests, [])
+
+            with patch.object(self.engine, "check", wraps=self.engine.check) as verify:
+                for _ in range(4):
+                    self.assertFalse(self.engine.step(propose))
+                verify.assert_not_called()
+
+            host_tools.which.return_value = "/example/pi"
+            self.drain(propose)
+            finished = self.engine.status()
+            self.assertEqual(finished["agent_calls_today"], 1)
+            self.assertEqual(finished["pending_signals"], 0)
+            self.assertEqual(finished["rounds"][0]["verified_checks"], ["normal"])
+            self.assertEqual(self.requests, ["normal"])
+
+            host_tools.which.return_value = None
+            self.engine.signal("healthy", "report.normal", "One correct report.")
+            self.drain(propose)
+            self.assertEqual(self.engine.status()["agent_calls_today"], 1)
+            self.assertEqual(self.engine.status()["pending_signals"], 0)
+
+    def test_cli_rechecks_reviewed_rounds_on_export_after_a_background_restart(self) -> None:
+        def cli(*args: str) -> str:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(["--state", str(self.engine.directory), *args]), 0)
+            return out.getvalue()
+
+        with patch("self_improve.cli.host_proposer", return_value=self.proposer):
+            cli("run")
+            cli("signal", "retry", "report.retry", "duplicate file")
+            cli("run")
+        self.assertEqual(self.requests, ["normal", "retry"])
+        subprocess.run(
+            [sys.executable, "-m", "self_improve", "--state", str(self.engine.directory), "start"],
+            check=True, capture_output=True, text=True,
+        )
+        try:
+            self.assertTrue(json.loads(cli("status"))["background_running"])
+        finally:
+            cli("stop")
+            deadline = time.monotonic() + 8
+            while self.engine.running() and time.monotonic() < deadline:
+                time.sleep(0.1)
+        status = json.loads(cli("status"))
+        self.assertFalse(status["background_running"])
+        self.assertEqual(status["agent_calls_today"], 2)
+        self.assertEqual(status["rounds"][1]["verified_checks"], ["normal", "retry"])
+        cli("accept", "1")
+        cli("accept", "2")
+        exported = self.engine.directory.parent / "reviewed"
+        cli("export", str(exported))
+        self.assertEqual(git(exported, "rev-list", "--count", f"{self.base.strip()}..HEAD").strip(), "2")
+        self.assertEqual(git(exported, "remote"), "")
+    def test_second_round_rejects_one_report_that_overwrites_the_first_write(self) -> None:
+        self.drain()
+        report = self.engine.worktree / "report.py"
+        first_round = report.read_text()
+        overwrites_report = first_round.replace(
+            'f"{request_id}-{attempt}.csv"', 'f"{request_id}.csv"'
+        )
+        with snapshot(self.engine.worktree, {"report.py", "probe.py"}) as baseline:
+            (baseline / "report.py").write_text(overwrites_report)
+            observation = run_probe(baseline, ("python3", "probe.py", "observe-retry"), "", 20)
+        self.assertEqual(observation.returncode, 0, observation.stderr)
+        self.assertIn("Retry rewrote the report already saved", json.loads(observation.stdout)["message"])
+
+        self.engine.signal("overwrite", "report.retry", "Retry must preserve the first written report.")
+        self.assertTrue(self.engine.step(lambda *_: {
+            "summary": "Use one filename but write twice",
+            "files": {"report.py": overwrites_report},
+        }))
+        status = self.engine.status()
+        self.assertEqual(len(status["rounds"]), 1)
+        self.assertIn("retry overwrote the report already saved", status["latest_attempts"][0])
+        self.assertEqual(report.read_text(), first_round)
+
+        self.drain()
+        self.assertEqual(self.engine.load()["rounds"][1]["verified_checks"], ["normal", "retry"])
         self.assert_original_untouched()
 
     def test_verifier_write_is_rejected_and_the_candidate_cools_down(self) -> None:

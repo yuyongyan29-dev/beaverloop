@@ -142,6 +142,36 @@ class MaintenanceAuditTests(unittest.TestCase):
         self.assertNotIn("payload", self.output.read_text())
         self.assertNotIn("@owner", self.output.read_text())
 
+    def test_changes_to_evidence_verification_and_removed_execute_bit_require_review(self):
+        sources = [
+            "src/self_improve/check_evidence.py",
+            "src/self_improve/native_checks.py",
+            "src/self_improve/structure.py",
+        ]
+        for source in sources:
+            self.write(source, "value = 1\n")
+        self.write("tool", "fixture")
+        self.git("add", "tool")
+        self.git("update-index", "--chmod=+x", "tool")
+        self.git("add", "src")
+        self.git("commit", "-qm", "trusted-before")
+        base = self.git("rev-parse", "HEAD")
+        for source in sources:
+            self.write(source, "value = 2\n")
+        self.git("add", "src")
+        self.git("update-index", "--chmod=-x", "tool")
+        self.git("commit", "-qm", "trusted-after")
+        head = self.git("rev-parse", "HEAD")
+
+        code, report = self.scan(head, base)
+
+        self.assertEqual(code, 1)
+        self.assertTrue(report["complete"])
+        self.assertEqual(
+            [(finding["path"], finding["severity"]) for finding in report["findings"]],
+            [(path, "review") for path in (*sources, "tool")],
+        )
+
     def test_explicit_network_access_and_secret_lookup_require_review(self):
         self.write("feature.py", "pass")
         base = self.commit()

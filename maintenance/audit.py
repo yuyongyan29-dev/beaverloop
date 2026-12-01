@@ -46,14 +46,20 @@ TRUSTED_FILES = {
             "cli",
             "agent",
             "architecture",
+            "check_evidence",
             "delivery",
             "deployment",
             "discovery",
             "engine",
             "maintenance_feed",
+            "native_checks",
             "project",
+            "_pytest_probe",
+            "pytest_checks",
+            "pytest_discovery",
             "release",
             "sandbox",
+            "structure",
             "structure_proof",
             "updates",
         )
@@ -393,11 +399,11 @@ def regressions(
     return findings
 
 
-def trusted_input(path: str, entry: Entry) -> bool:
+def trusted_input(path: str, entry: Entry | None) -> bool:
     return (
         path in TRUSTED_FILES
         or path.startswith(TRUSTED_DIRS)
-        or entry.mode in {b"100755", b"120000", b"160000"}
+        or (entry is not None and entry.mode in {b"100755", b"120000", b"160000"})
         or path.endswith(
             (".sh", ".bash", ".ps1", ".js", ".mjs", ".ts", ".m", ".pth", ".so", ".dylib", ".whl")
         )
@@ -408,11 +414,11 @@ def trusted_input(path: str, entry: Entry) -> bool:
 def trusted_changes(old: dict[str, Entry], new: dict[str, Entry]) -> list[Signal]:
     findings = []
     for path in sorted(old.keys() | new.keys()):
-        if old.get(path) == new.get(path):
+        before, after = old.get(path), new.get(path)
+        if before == after:
             continue
-        entry = new.get(path) or old[path]
-        if trusted_input(path, entry):
-            change = "Added" if path not in old else "Deleted" if path not in new else "Changed"
+        if trusted_input(path, before) or trusted_input(path, after):
+            change = "Added" if before is None else "Deleted" if after is None else "Changed"
             findings.append(
                 Signal("trusted-path", path, "", f"{change} a trusted project path.", "review")
             )

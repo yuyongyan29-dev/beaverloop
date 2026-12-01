@@ -8,8 +8,9 @@ import subprocess
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
+from itertools import dropwhile
 from pathlib import Path, PurePosixPath
-from typing import Any, TypedDict
+from typing import Any, BinaryIO, TypedDict
 
 
 class LoopError(RuntimeError):
@@ -39,9 +40,13 @@ def write_json(path: Path, value: object) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def git(repo: Path, *args: str) -> str:
+def _git_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def git(repo: Path, *args: str) -> str:
     result = subprocess.run(
         [
             "git",
@@ -53,7 +58,7 @@ def git(repo: Path, *args: str) -> str:
             "core.fsmonitor=false",
             *args,
         ],
-        env=env,
+        env=_git_env(),
         capture_output=True,
         timeout=60,
         check=False,
@@ -84,6 +89,15 @@ def safe_path(root: Path, name: str) -> Path:
 
 def config_allows(name: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+
+
+def resolved_project_path(root: Path | None, value: str) -> str:
+    if root is None or Path(value).is_absolute():
+        return ""
+    try:
+        return (root / value).resolve(strict=True).relative_to(root).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        return ""
 
 
 def content_at(root: Path, name: str) -> str | None:
@@ -131,11 +145,113 @@ def tracked(repo: Path, revision: str) -> list[str]:
     ]
 
 
+def _copy_blob(stream: BinaryIO, target: Path, oid: str) -> None:
+    header = stream.readline(150).split()
+    if len(header) != 3 or header[:2] != [oid.encode(), b"blob"]:
+        raise LoopError("The committed verification input is missing.")
+    remaining = int(header[2])
+    with target.open("xb") as out:
+        while remaining:
+            block = stream.read(min(1024 * 1024, remaining))
+            if not block:
+                raise LoopError("Incomplete committed verification input.")
+            out.write(block)
+            remaining -= len(block)
+    if stream.read(1) != b"\n":
+        raise LoopError("Invalid committed verification input.")
+
+
+@contextmanager
+def committed_snapshot(repo: Path, base: str) -> Iterator[Path]:
+    """Read the chosen Git objects without checkout filters or persistent worktree registration."""
+    entries = []
+    links: dict[str, str] = {}
+    for row in git(repo, "ls-tree", "--full-tree", "-rz", base).split("\0")[:-1]:
+        header, name = row.split("\t", 1)
+        mode, kind, oid = header.split()
+        if kind != "blob" or mode not in {"100644", "100755", "120000"}:
+            raise LoopError("Verification requires committed files or internal relative links.")
+        if mode == "120000":
+            links[name] = oid
+        else:
+            entries.append((name, mode, oid))
+    with (
+        tempfile.TemporaryDirectory(prefix="self-improve-baseline-") as folder,
+        tempfile.TemporaryFile() as objects,
+        tempfile.TemporaryFile() as blobs,
+    ):
+        root = Path(folder).resolve()
+        objects.writelines((oid + "\n").encode() for _, _, oid in entries)
+        objects.seek(0)
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "cat-file", "--batch"],
+            stdin=objects,
+            stdout=blobs,
+            stderr=subprocess.PIPE,
+            env=_git_env(),
+            timeout=60,
+            check=False,
+        )
+        if proc.returncode:
+            raise LoopError("Git could not read the committed verification inputs.")
+        blobs.seek(0)
+        for name, mode, oid in entries:
+            target = safe_path(root, name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _copy_blob(blobs, target, oid)
+            target.chmod(int(mode, 8) & 0o777)
+        _copy_snapshot_links(repo, root, links)
+        yield root
+
+
+def _committed_links(root: Path, names: set[str]) -> dict[str, str]:
+    if not (root / ".git").exists():
+        return {}  # Isolated fixtures have no committed links to preserve.
+    links = {}
+    for row in git(root, "ls-tree", "-rz", "HEAD").split("\0"):
+        if row.startswith("120000 blob "):
+            header, _, name = row.partition("\t")
+            if name in names:
+                links[name] = header.split()[2]
+    return links
+
+
+def _snapshot_link_value(target: Path, path: Path, value: str) -> str:
+    relative = PurePosixPath(value)
+    lexical_target = Path(os.path.normpath(path.parent / value))
+    if (
+        not value
+        or relative.is_absolute()
+        or ".." in dropwhile(lambda part: part == "..", relative.parts)
+        or not lexical_target.is_relative_to(target)
+    ):
+        raise LoopError(f"Snapshot link points outside the project: {path.relative_to(target)}")
+    return value
+
+
+def _copy_snapshot_links(root: Path, target: Path, links: dict[str, str]) -> None:
+    destinations = {}
+    for name, object_id in links.items():
+        path = safe_path(target, name)
+        destinations[path] = _snapshot_link_value(target, path, git(root, "cat-file", "blob", object_id))
+    for path, value in destinations.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(value)
+    for path in destinations:
+        try:
+            resolved = path.resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            raise LoopError(f"Snapshot link cannot be resolved: {path.relative_to(target)}") from error
+        if not resolved.is_relative_to(target):
+            raise LoopError(f"Snapshot link points outside the project: {path.relative_to(target)}")
+
+
 @contextmanager
 def snapshot(root: Path, names: set[str]) -> Iterator[Path]:
     with tempfile.TemporaryDirectory(prefix="self-improve-snapshot-") as temporary:
         target = Path(temporary).resolve()
-        for name in sorted(names):
+        links = _committed_links(root, names)
+        for name in sorted(names - links.keys()):
             source = safe_path(root, name)
             if not source.exists():
                 continue
@@ -145,4 +261,5 @@ def snapshot(root: Path, names: set[str]) -> Iterator[Path]:
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
             os.chmod(destination, source.stat().st_mode & 0o777)
+        _copy_snapshot_links(root, target, links)
         yield target
