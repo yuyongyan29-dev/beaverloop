@@ -12,12 +12,12 @@ from pathlib import Path
 
 from .agent import host_proposer
 from .delivery import check_signal_repo, export_reviewed, poll_github, publish_reviewed, queue_issue
-from .engine import BusyError, Engine
+from .engine import BusyError, Engine, now
 from .inspection import default_state, inspect_project, inspection_text
 from .project import LoopError
 from .release import release_reviewed
 from .sandbox import SandboxError
-from .updates import active_trial, observe_revision, refresh_trial
+from .updates import active_trial, observe_revision, refresh_trial, schedule_origin_day
 
 
 def parser() -> argparse.ArgumentParser:
@@ -127,6 +127,20 @@ def parser() -> argparse.ArgumentParser:
     return cli
 
 
+def _queue_daily_check(engine: Engine) -> None:
+    day = now()[:10]
+    state = engine.load()
+    first = schedule_origin_day(engine, state)
+    event_id = f"scheduled-{day}"
+    if (
+        first
+        and first < day
+        and event_id not in state["processed"]
+        and not (engine.inbox / f"{event_id}.json").exists()
+    ):
+        engine.signal(event_id, "scheduled", "Recheck the project's daily offline checks.")
+
+
 def watch(
     engine: Engine, stop: Path, *, preserve_stop: bool = False, github: str | None = None
 ) -> None:
@@ -135,7 +149,7 @@ def watch(
     if github:
         check_signal_repo(engine, github)
     next_github_read = 0.0
-    next_inspection = 0.0
+    next_local_check = 0.0
     local_stop = stop
     with ExitStack() as locks:
         locks.enter_context(engine.controller("watcher"))
@@ -143,28 +157,19 @@ def watch(
             stop.unlink(missing_ok=True)
         while not stop.exists() and not local_stop.exists():
             try:
-                if state.get("follow_head") and time.monotonic() >= next_inspection:
-                    next_inspection = time.monotonic() + 10
-                    successor = observe_revision(engine)
-                    if successor:
-                        if successor.running():
-                            return
-                        locks.enter_context(successor.controller("watcher"))
-                        engine = successor
-                        state = engine.load()
-                        local_stop = engine.directory / "stop.requested"
-                        continue
-                    from .engine import now
-                    from .project import read_json
-
-                    day = now()[:10]
-                    first = read_json(engine.inbox / "startup.json")["created"][:10]
-                    if day != first:
-                        event_id = f"scheduled-{day}"
-                        if not (engine.inbox / f"{event_id}.json").exists():
-                            engine.signal(
-                                event_id, "scheduled", "Recheck the project's daily offline checks."
-                            )
+                if time.monotonic() >= next_local_check:
+                    next_local_check = time.monotonic() + 10
+                    if state.get("follow_head"):
+                        successor = observe_revision(engine)
+                        if successor:
+                            if successor.running():
+                                return
+                            locks.enter_context(successor.controller("watcher"))
+                            engine = successor
+                            state = engine.load()
+                            local_stop = engine.directory / "stop.requested"
+                            continue
+                    _queue_daily_check(engine)
                 if github and time.monotonic() >= next_github_read:
                     next_github_read = time.monotonic() + 300
                     try:

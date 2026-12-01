@@ -54,8 +54,26 @@ def _event(child: Engine, event: Event) -> None:
     write_json(child.inbox / (event["id"] + ".json"), event)
 
 
+def schedule_origin_day(engine: Engine, state: State) -> str:
+    if recorded := state.get("schedule_origin_day"):
+        return recorded
+    try:
+        return str(read_json(engine.inbox / "startup.json")["created"])[:10]
+    except FileNotFoundError:
+        return ""
+
+
+def _inherit_schedule(engine: Engine, old: State, new: State) -> None:
+    if origin_day := schedule_origin_day(engine, old):
+        new["schedule_origin_day"] = origin_day
+    daily = f"scheduled-{now()[:10]}"
+    if daily in old["processed"]:
+        new["processed"].append(daily)
+
+
 def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     new["predecessor"] = str(engine.directory)
+    _inherit_schedule(engine, old, new)
     new["follow_head"] = old.get("follow_head", True)
     new["feedback"] = list(old["feedback"])
     new_settings, old_settings = new["settings"], old["settings"]

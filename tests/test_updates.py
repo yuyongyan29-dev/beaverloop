@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from self_improve.cli import main
+from self_improve.cli import _queue_daily_check, main
 from self_improve.engine import Engine, now
 from self_improve.project import LoopError, git
 from self_improve.sandbox import ProbeResult
@@ -202,6 +202,36 @@ class RevisionTests(unittest.TestCase):
         child = observe_revision(self.engine).load()
         self.assertEqual(child["inherited_guards"], [])
         self.assertIn("value", child["revision_notice"]["changed_or_unconfirmed_checks"])
+
+    def test_daily_check_stays_due_and_is_not_repeated_after_version_changes(self):
+        started, day = "2026-04-01T23:55:00+00:00", "2026-04-02T00:01:00+00:00"
+        startup = self.engine.inbox / "startup.json"
+        event = json.loads(startup.read_text())
+        startup.write_text(json.dumps({**event, "created": started}))
+        scheduled = "scheduled-2026-04-02"
+        (self.repo / "value").write_text("Update the source before the first poll")
+        self.commit("Change source on the next date")
+        with (
+            patch("self_improve.engine.now", return_value=day),
+            patch("self_improve.cli.now", return_value=day),
+            patch("self_improve.updates.now", return_value=day),
+        ):
+            child = observe_revision(self.engine)
+            self.assertIsNotNone(child)
+            _queue_daily_check(child)
+            _queue_daily_check(child)
+            pending = [item["id"] for item in child.events(child.load())]
+            self.assertEqual(pending.count(scheduled), 1)
+            while child.step(lambda *_: self.fail("No candidate needed for these events")):
+                pass
+            self.assertIn(scheduled, child.load()["processed"])
+            (self.repo / "value").write_text("Update the source again on the same date")
+            self.commit("Change source after the daily check is done")
+            further = observe_revision(child)
+            self.assertIsNotNone(further)
+            _queue_daily_check(further)
+            self.assertIn(scheduled, further.load()["processed"])
+            self.assertNotIn(scheduled, [item["id"] for item in further.events(further.load())])
 
     def test_pending_and_manual_changes_survive_and_can_unblock(self):
         self.previous_round("pending")

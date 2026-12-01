@@ -105,6 +105,7 @@ class State(TypedDict):
     failures: dict[str, int]
     failure_notes: dict[str, str]
     budget_day: str
+    schedule_origin_day: NotRequired[str]
     calls_today: int
     feedback: list[str]
     activity: str
