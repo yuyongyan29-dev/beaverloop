@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from self_improve.agent import Proposal, apply_edits
+from self_improve.agent import CommandProposer, Proposal, apply_edits
 from self_improve.engine import Engine, contract_digest
 from self_improve.project import LoopError, git, safe_path
 
@@ -95,6 +95,37 @@ class TrialTests(unittest.TestCase):
         self.drain()
         self.assertEqual(self.requests, ["normal", "retry"])
         self.assert_original_untouched()
+
+    def test_missing_host_keeps_reproduced_failure_queued_without_a_model_call(self) -> None:
+        propose = CommandProposer("pi", self.proposer)
+        with patch("self_improve.agent.shutil") as host_tools:
+            host_tools.which.return_value = None
+            self.drain(propose)
+            waiting = self.engine.status()
+            self.assertIn("Waiting for proposal host 'pi'", waiting["activity"])
+            self.assertEqual(waiting["agent_calls_today"], 0)
+            self.assertEqual(waiting["pending_signals"], 1)
+            self.assertEqual(waiting["latest_attempts"], [])
+            self.assertEqual(self.requests, [])
+
+            with patch.object(self.engine, "check", wraps=self.engine.check) as verify:
+                for _ in range(4):
+                    self.assertFalse(self.engine.step(propose))
+                verify.assert_not_called()
+
+            host_tools.which.return_value = "/example/pi"
+            self.drain(propose)
+            finished = self.engine.status()
+            self.assertEqual(finished["agent_calls_today"], 1)
+            self.assertEqual(finished["pending_signals"], 0)
+            self.assertEqual(finished["rounds"][0]["verified_checks"], ["normal"])
+            self.assertEqual(self.requests, ["normal"])
+
+            host_tools.which.return_value = None
+            self.engine.signal("healthy", "report.normal", "One correct report.")
+            self.drain(propose)
+            self.assertEqual(self.engine.status()["agent_calls_today"], 1)
+            self.assertEqual(self.engine.status()["pending_signals"], 0)
 
     def test_verifier_write_is_rejected_and_the_candidate_cools_down(self) -> None:
         def only_modify_verifier(context: dict[str, object], timeout: float) -> Proposal:

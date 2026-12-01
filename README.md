@@ -63,6 +63,8 @@ beaverloop status --summary
 
 首次启动会为当前项目创建独立工作树，并在项目外保存进度。再次从项目或其子目录启动会找到同一个试跑。摘要显示正在做什么、哪些检查无法确认、还有哪些轮次等你审阅。使用 `beaverloop stop` 暂停后台，`beaverloop start` 恢复。默认试跑在本机运行，生成的修改保留在独立工作树里。
 
+从当前源码试用时，首次发现可复现的失败后，如果控制器找不到选定的助手，摘要会显示等待原因并保留该信号。同一失败只在进入等待时复核，模型调用额度保持原值。助手恢复后，控制器会接着处理已排队的失败。
+
 如果重点是拆解难维护的 Python 函数，可在**第一次启动**时运行 `beaverloop start --focus structure`。工具从已提交源码寻找分支较多的函数，先用现有标准库单测核对具体执行到的源码行，再选择一项改进。验收会复核原测试、函数签名、周边定义和新增辅助函数的分支数。缺少可验证的用例时会给出原因。分支决策数统计条件、循环、短路表达式和异常分支，8 个决策起列入候选；只记录实际跑到目标函数的测试。已有试跑时可用 `beaverloop --state ~/trial-structure init . --focus structure` 新建独立试验，再用相同的状态目录启动。
 
 ## 指定自己的验收方式
@@ -184,6 +186,8 @@ beaverloop status --summary
 Use `beaverloop start --host pi` to select Pi on the first run. BeaverLoop creates a separate worktree and keeps proposals there for local review. `beaverloop stop` stops the background controller after its current attempt. Run `beaverloop start` again to resume.
 
 If your shell cannot find `beaverloop` after installation, run `uv tool update-shell` and open a new terminal. [Installing tools with uv](https://docs.astral.sh/uv/guides/tools/#installing-tools)
+
+When running from the current source, the controller keeps a reproducible failure queued if it cannot find the selected coding assistant. The status shows what it is waiting for. It keeps the model budget and waits without repeatedly running the same check.
 
 A check can use a real entry point from your own project. Start with the [report configuration](examples/report/config.json), choose the writable paths, and specify a command and its expected output. Use [the custom check commands](#指定自己的验收方式) to initialize a separately named trial.
 

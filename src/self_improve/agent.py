@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import tempfile
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
 
@@ -24,6 +26,21 @@ class Edit(TypedDict):
 
 
 Proposer = Callable[[dict[str, object], float], Proposal]
+
+
+@dataclass(frozen=True)
+class CommandProposer:
+    executable: str
+    propose: Proposer
+
+    def __call__(self, context: dict[str, object], timeout: float) -> Proposal:
+        return self.propose(context, timeout)
+
+
+def missing_proposal_host(propose: Proposer) -> str | None:
+    if isinstance(propose, CommandProposer) and not shutil.which(propose.executable):
+        return propose.executable
+    return None
 
 
 def codex_proposer(model: str | None) -> Proposer:
@@ -154,7 +171,7 @@ def validated_proposal(context: dict[str, object], data: object) -> Proposal:
 
 def host_proposer(host: str, model: str | None) -> Proposer:
     if host == "codex":
-        return codex_proposer(model)
+        return CommandProposer(host, codex_proposer(model))
     if host != "pi":
         raise LoopError(f"Unsupported proposal host: {host}")
 
@@ -209,7 +226,7 @@ def host_proposer(host: str, model: str | None) -> Proposer:
             output.seek(0)
             return validated_proposal(context, json.load(output))
 
-    return propose
+    return CommandProposer(host, propose)
 
 
 def apply_edits(sources: Mapping[str, str], edits: list[Edit]) -> dict[str, str]:

@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
-from .agent import Proposal, Proposer
+from .agent import Proposal, Proposer, missing_proposal_host
 from .cases import CASES, case_context
 from .discovery import discover_config, project_map
 from .lessons import lessons_for
@@ -259,6 +259,7 @@ class Engine:
         self.worktree = self.directory / "worktree"
         self.state_path = self.directory / "state.json"
         self.inbox = self.directory / "signals"
+        self._host_wait: tuple[str, State] | None = None
 
     def initialize(
         self,
@@ -582,14 +583,10 @@ class Engine:
         if sum(row["status"] == "pending" for row in state["rounds"]) >= settings["max_pending"]:
             self.activity(state, "Waiting for review; the local review queue is full.")
             return False
-        day = now()[:10]
-        if state["budget_day"] != day:
-            state["budget_day"], state["calls_today"] = day, 0
-        if state["calls_today"] >= settings["max_calls_per_day"]:
-            self.activity(state, "Waiting for the daily model call budget to reset.")
+        event = queue[0]
+        if self._waiting_for_proposal(state, event["id"], propose):
             return False
         self.ensure_baseline(state)
-        event = queue[0]
         rejected = {row["check"] for row in state["rounds"] if row["status"] == "rejected"}
         rejected.update(state.get("rejected_checks", []))
         waiting_areas = {
@@ -637,8 +634,7 @@ class Engine:
                 repeated = self.check(baseline, check, settings)
                 if before != repeated:
                     continue
-                self.attempt(state, event, check, before, sources, baseline, failure_key, propose)
-                return True
+                return self.attempt(state, event, check, before, sources, baseline, failure_key, propose)
         pending_areas = {row.get("area") for row in state["rounds"] if row["status"] == "pending"}
         for item in settings["checks"]:
             if "area" in item and item["area"] in pending_areas and applies_to(item, event["kind"]):
@@ -653,6 +649,18 @@ class Engine:
             else "Signal checked; waiting for new evidence.",
         )
         return bool(self.events(state))
+
+    def _waiting_for_proposal(self, state: State, event_id: str, propose: Proposer) -> bool:
+        day = now()[:10]
+        if state["budget_day"] != day:
+            state["budget_day"], state["calls_today"] = day, 0
+        if self._host_wait == (event_id, state) and missing_proposal_host(propose):
+            return True
+        self._host_wait = None
+        if state["calls_today"] >= state["settings"]["max_calls_per_day"]:
+            self.activity(state, "Waiting for the daily model call budget to reset.")
+            return True
+        return False
 
     def activity(self, state: State, text: str) -> None:
         if state["activity"] == text and text == "Waiting for a new signal.":
@@ -716,7 +724,14 @@ class Engine:
         baseline: Path,
         failure_key: str,
         propose: Proposer,
-    ) -> None:
+    ) -> bool:
+        missing = missing_proposal_host(propose)
+        if missing:
+            message = f"Waiting for proposal host '{missing}' on PATH. The signal is still queued."
+            if state["activity"] != message:
+                self.activity(state, message)
+            self._host_wait = (event["id"], state)
+            return False
         settings = state["settings"]
         protected = self.guards(state)
         applicable = {item["id"] for item in settings["checks"] if applies_to(item, event["kind"])}
@@ -753,22 +768,14 @@ class Engine:
                         if item.get("edit_paths") == check.get("edit_paths")
                         and item["id"] != check["id"]
                     ][:20],
-                    "previous_round": [
-                        {
-                            "check": row["check"],
-                            "summary": row["summary"],
-                            "verified": row["verified_checks"],
-                        }
-                        for row in state["rounds"]
-                        if row["status"] in {"pending", "reviewed"}
-                    ][-3:],
+                    "previous_round": recent_verified_rounds(state["rounds"]),
                 },
                 settings["agent_timeout"],
             )
             changes = proposal_changes(baseline, proposal, settings, check)
         except (LoopError, OSError, ValueError) as error:
             self.fail(state, failure_key, str(error))
-            return
+            return True
         row: Round = {
             "number": len(state["rounds"]) + 1,
             "check": check["id"],
@@ -788,6 +795,7 @@ class Engine:
         }
         self.activity(state, f"Verifying the proposal for {check['id']}.")
         self.verify_proposal(state, baseline)
+        return True
 
     def verify_proposal(self, state: State, baseline: Path) -> None:
         pending = state["verifying"]
@@ -1051,6 +1059,15 @@ def effective_changes(rows: list[Round]) -> dict[str, Change]:
             original = combined[name]["before"] if name in combined else item["before"]
             combined[name] = {"path": name, "before": original, "after": item["after"]}
     return {name: item for name, item in combined.items() if item["before"] != item["after"]}
+
+
+def recent_verified_rounds(rows: list[Round]) -> list[dict[str, object]]:
+    recent: list[dict[str, object]] = [
+        {"check": row["check"], "summary": row["summary"], "verified": row["verified_checks"]}
+        for row in rows
+        if row["status"] in {"pending", "reviewed"}
+    ]
+    return recent[-3:]
 
 
 class BusyError(LoopError):
