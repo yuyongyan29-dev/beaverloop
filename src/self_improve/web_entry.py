@@ -302,28 +302,37 @@ print('PASS')
 """
 
 
-def static_checks(repo: Path, revision: str, names: set[str]) -> list[dict[str, object]]:
-    """Freeze up to four entry-page checks from Git objects, without executing project code."""
-    base = git(repo, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}").strip()
+def _html_entry_name(name: str) -> bool:
+    return (
+        PurePosixPath(name).suffix.lower() in {".html", ".htm"}
+        and bool(re.fullmatch(r"[\w./-]+", name))
+        and not name.startswith(("-", "."))
+    )
+
+
+def _static_entries(names: set[str], entry: str | None) -> list[str]:
+    if entry is not None:
+        return [entry] if entry in names and _html_entry_name(entry) else []
     directories = {"public", "docs", "web", "site", "www"}
     candidates = []
     for name in names:
         path = PurePosixPath(name)
-        if (
-            path.suffix.lower() not in {".html", ".htm"}
-            or not re.fullmatch(r"[\w./-]+", name)
-            or name.startswith(("-", "."))
-            or len(path.parts) > 2
-            or (len(path.parts) == 2 and path.parts[0] not in directories)
-        ):
-            continue
-        candidates.append(name)
+        if _html_entry_name(name) and path.parent.as_posix() in directories | {"."}:
+            candidates.append(name)
     candidates.sort(
         key=lambda n: (PurePosixPath(n).stem.casefold() != "index", len(PurePosixPath(n).parts), n)
     )
+    return candidates[:24]
+
+
+def static_checks(
+    repo: Path, revision: str, names: set[str], *, entry: str | None = None
+) -> list[dict[str, object]]:
+    """Freeze entry-page checks from Git objects without executing project code."""
+    base = git(repo, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}").strip()
     runner = "from __future__ import annotations\n" + inspect.getsource(_inspect_page) + _RUN_CHECK
     checks = []
-    for name in candidates[:24]:
+    for name in _static_entries(names, entry):
         tree = git(repo, "ls-tree", "--full-tree", "-lz", base, "--", name)
         if not tree or not tree.startswith(("100644 blob ", "100755 blob ")):
             continue

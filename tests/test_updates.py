@@ -202,6 +202,116 @@ class RevisionTests(unittest.TestCase):
         self.assertFalse(child.status()["inspection_only"])
         self.assertEqual(child.status()["goal"], goal)
 
+    def test_inspection_holds_feedback_until_a_committed_check_can_use_it(self):
+        engine = Engine(self.root / "waiting-for-checks")
+        engine.initialize(self.repo, None, "HEAD", goal="Reply once to retries.")
+        engine.signal("retry-report", "feedback", "The same retry produced two replies.")
+        waiting = Engine(engine.directory)
+        self.assertFalse(waiting.step(lambda *_: self.fail("unexpected proposal")))
+        initial = waiting.status()
+        self.assertEqual((initial["pending_signals"], initial["last_processed_signal"]), (2, None))
+        self.assertEqual(initial["agent_calls_today"], 0)
+        original = next(event for event in waiting.events(waiting.load()) if event["id"] == "retry-report")
+        self.assertFalse(waiting.step(lambda *_: self.fail("unexpected repeat proposal")))
+        self.assertEqual(waiting.status(), initial)
+
+        # Older installations saved the skipped inbox IDs as if checks had run.
+        legacy = waiting.load()
+        legacy["processed"] = ["startup", "retry-report"]
+        waiting.save(legacy)
+        self.assertEqual(waiting.status()["pending_signals"], 2)
+        self.assertIsNone(waiting.status()["last_processed_signal"])
+        (self.repo / "note").write_text("A new revision still lacks checks.")
+        self.commit("Advance without a runnable check")
+        waiting = observe_revision(waiting)
+        self.assertIsNotNone(waiting)
+        self.assertFalse(waiting.step(lambda *_: self.fail("unexpected proposal on later revision")))
+        with patch("self_improve.cli.now", return_value="2099-01-01T00:01:00+00:00"):
+            _queue_daily_check(waiting)
+        self.assertEqual({event["id"] for event in waiting.events(waiting.load())},
+                         {"retry-report", "startup"})
+
+        (self.repo / "task.py").write_text("def reply():\n    return 'two'\n")
+        (self.repo / "test_task.py").write_text(
+            "import unittest\nfrom task import reply\n\n"
+            "class ReplyTest(unittest.TestCase):\n"
+            "    def test_reply(self):\n        self.assertEqual(reply(), 'one')\n"
+        )
+        self.commit("Add the retry contract")
+        ready = observe_revision(waiting)
+        self.assertIsNotNone(ready)
+        self.assertFalse(ready.status()["inspection_only"])
+        seen = []
+
+        def verify(snapshot, check, settings):
+            result = (snapshot / "task.py").read_text()
+            if "'one'" in result:
+                return ProbeResult(0, "PASS\n", "")
+            return ProbeResult(1, "FAIL duplicate reply\n", "")
+
+        def propose(context, timeout):
+            seen.append(context["signal"])
+            return {"summary": "Reply once", "files": {"task.py": "def reply():\n    return 'one'\n"}}
+
+        with patch.object(Engine, "check", side_effect=verify):
+            while ready.step(propose):
+                pass
+        self.assertEqual(seen, [original])
+        self.assertEqual(ready.status()["rounds"][0]["event"], "retry-report")
+        self.assertEqual(ready.status()["pending_signals"], 0)
+        self.assertFalse(ready.signal("retry-report", "feedback", "Duplicate delivery"))
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+
+    def test_init_keeps_the_committed_file_scope_when_the_live_entry_is_a_directory(self):
+        entry = self.repo / "account.html"
+        html = '<a href="#summary">Summary</a><h2 id="summary">Summary</h2>'
+        entry.write_text(html)
+        (self.repo / "index.html").write_text(html)
+        self.commit("Add two distinct entries")
+        entry.unlink()
+        entry.mkdir()
+
+        trial = Engine(self.root / "selected-trial")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["--state", str(trial.directory), "init", str(entry)]), 0)
+        state = trial.load()
+        self.assertEqual(state["selected_entry"], entry.name)
+        self.assertEqual(state["settings"]["allow"], [entry.name])
+        self.assertTrue(state["settings"]["checks"])
+        self.assertTrue(entry.is_dir())
+
+    def test_selected_entry_never_expands_to_the_whole_repo_when_removed_then_restored(self):
+        entry = "docs/account/settings.html"
+        path = self.repo / entry
+        path.parent.mkdir(parents=True)
+        html = '<a href="#summary">Summary</a><h2 id="summary">Summary</h2>'
+        (self.repo / "index.html").write_text(html)
+        path.write_text(html)
+        self.commit("Add two separate HTML entries")
+        trial = Engine(self.root / "entry-trial")
+        trial.initialize(path, None, "HEAD")
+        starting_scope = trial.load()["settings"]["allow"]
+        starting_id = trial.load()["settings"]["checks"][0]["id"]
+        self.assertEqual(starting_scope, [entry])
+
+        path.unlink()
+        self.commit("Retire the selected entry")
+        retired = observe_revision(trial)
+        self.assertIsNotNone(retired)
+        self.assertEqual(retired.status()["selected_entry"], entry)
+        self.assertIn("not a regular file", retired.status()["inspection_only"])
+        self.assertEqual(retired.load()["settings"]["allow"], [])
+        self.assertFalse(retired.step(lambda *_: self.fail("Inspection only cannot make a proposal.")))
+
+        path.write_text(html)
+        self.commit("Restore the same entry")
+        restored = observe_revision(retired)
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored.status()["selected_entry"], entry)
+        self.assertFalse(restored.status()["inspection_only"])
+        self.assertEqual(restored.load()["settings"]["allow"], starting_scope)
+        self.assertEqual([check["id"] for check in restored.load()["settings"]["checks"]], [starting_id])
+
 
     def test_discovered_successor_keeps_explicitly_added_checks(self):
         check_file = self.root / "additional.json"

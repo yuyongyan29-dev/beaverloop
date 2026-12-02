@@ -66,7 +66,7 @@ def parser() -> argparse.ArgumentParser:
     verify.add_argument("--revision", default="HEAD")
     verify.add_argument("--config", type=Path, required=True)
     initialize = commands.add_parser("init", help="Create a trial from a committed Git version.")
-    initialize.add_argument("repo", type=Path)
+    initialize.add_argument("repo", type=Path, help="A checkout directory or a committed entry file.")
     initialize.add_argument(
         "--config", type=Path, help="Override automatic discovery with frozen project checks."
     )
@@ -176,6 +176,8 @@ def _selected_proposer(engine: Engine) -> Proposer:
 def _queue_daily_check(engine: Engine) -> None:
     day = now()[:10]
     state = engine.load()
+    if state.get("inspection_only"):
+        return
     first = schedule_origin_day(engine, state)
     event_id = f"scheduled-{day}"
     if (
@@ -308,6 +310,13 @@ def _watch_installation(start_installation: str | None) -> str | None:
     return _controller_installation()
 
 
+def _print_initial_trial(engine: Engine) -> None:
+    if reason := engine.load().get("inspection_only"):
+        print(f"Inspection-only trial: {engine.worktree}\n{reason}")
+    else:
+        print(f"Trial ready: {engine.worktree}")
+
+
 def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
     if args.command == "refresh":
         print(refresh_trial(engine, args.destination, args.revision).directory)
@@ -321,7 +330,7 @@ def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
             goal=args.goal,
             controller_installation=_controller_installation(),
         )
-        print(f"Trial ready: {engine.worktree}")
+        _print_initial_trial(engine)
     elif args.command == "review":
         print(json.dumps(engine.review_evidence(args.round), indent=2, ensure_ascii=False))
     elif args.command == "export":
@@ -385,6 +394,8 @@ def _print_status_summary(engine: Engine) -> None:
         f"Next proposal model: {status['model'] or 'host default'} ({status['host']})."
     )
     _pytest_summary(state)
+    if entry := status["selected_entry"]:
+        print(f"Selected entry: {readable(entry)}")
     if coverage := status["repository_scan_coverage"]:
         print(
             f"Repository scan {coverage['source_revision'][:12]}: "

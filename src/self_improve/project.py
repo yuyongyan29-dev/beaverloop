@@ -88,6 +88,36 @@ def committed_blobs(repo: Path, revision: str, names: set[str]) -> dict[str, tup
     return files
 
 
+def project_target(target: Path) -> tuple[Path, Path]:
+    requested = target.absolute()
+    path = requested.parent.resolve() / requested.name
+    if target.is_dir():
+        directory = target.resolve()
+    else:
+        directory = next((parent for parent in path.parents if parent.is_dir()), path.parent)
+    root = Path(git(directory, "rev-parse", "--show-toplevel").strip()).resolve()
+    return root, path if path.is_relative_to(root) else directory
+
+
+def committed_target_entry(root: Path, base: str, path: Path) -> str | None:
+    if path == root:
+        return None
+    name = path.relative_to(root).as_posix()
+    item = git(root, "--literal-pathspecs", "ls-tree", "--full-tree", "-z", base, "--", name)
+    if item.startswith(("100644 blob ", "100755 blob ")):
+        return name
+    if path.is_dir() and (not item or item.startswith("040000 tree ")):
+        return None
+    raise LoopError(f"{name} is not a regular file in the selected commit.")
+
+
+def require_committed_entry(repo: Path, base: str, name: str) -> None:
+    try:
+        committed_blobs(repo, base, {name})
+    except LoopError as error:
+        raise LoopError(f"{name} is not a regular file in the selected commit.") from error
+
+
 def safe_path(root: Path, name: str) -> Path:
     raw = PurePosixPath(name)
     if (

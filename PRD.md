@@ -1,6 +1,6 @@
 # BeaverLoop product requirements
 
-English · [简体中文](https://github.com/yuyongyan29-dev/beaverloop/blob/main/PRD.zh-CN.md)
+English · [简体中文](PRD.zh-CN.md)
 
 **v0.5 · Product design for the self-improvement skill and plugin**
 
@@ -171,7 +171,7 @@ Outside contributors can replay the same public baselines. If the loop fails to 
 
 ## 9. Verified capabilities and remaining acceptance work
 
-Requirements version v0.5. The product release described here is v0.3.4. Later stages require verification in their own environments.
+Requirements version v0.5. The product release described here is v0.3.5. Later stages require verification in their own environments.
 
 | Area | Verified | Still to verify |
 | --- | --- | --- |

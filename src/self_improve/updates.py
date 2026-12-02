@@ -69,6 +69,24 @@ def _event(child: Engine, event: Event) -> None:
     write_json(child.inbox / (event["id"] + ".json"), event)
 
 
+def _inherit_signals(engine: Engine, old: State, child: Engine, new: State) -> None:
+    regenerated = {"startup"}
+    if old.get("inspection_only"):
+        regenerated.add(f"revision-{old['base']}")
+    for event in engine.events(old):
+        # Related-check events belong to numbered rounds in the original trial.
+        if event["id"] not in regenerated and (engine.inbox / (event["id"] + ".json")).is_file():
+            _event(child, event)
+    if not new.get("inspection_only"):
+        sha = new["base"]
+        _event(child, {
+            "id": f"revision-{sha}",
+            "kind": "revision",
+            "created": now(),
+            "message": f"Inspect committed source {sha} in its own worktree.",
+        })
+
+
 def _carry_structure_checks(
     engine: Engine, new: State, previous: dict[str, Check], guarded: set[str]
 ) -> None:
@@ -256,10 +274,7 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     rejected_checks, rejected_areas = engine.rejected_targets(old)
     new["rejected_checks"] = sorted(rejected_checks)
     new["rejected_areas"] = sorted(rejected_areas)
-    for event in engine.events(old):
-        # Related-check events belong to numbered rounds in the old trial.
-        if (engine.inbox / (event["id"] + ".json")).is_file() and event["id"] != "startup":
-            _event(child, event)
+    _inherit_signals(engine, old, child, new)
 
     guarded = Engine.guards(old)
     prior_notice = Engine.revision_notice(old).get("changed_or_unconfirmed_checks", "")
@@ -313,15 +328,6 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     if failing:
         new["revision_notice"]["checks_to_reproduce"] = ", ".join(sorted(failing))
     sha = new["base"]
-    _event(
-        child,
-        {
-            "id": f"revision-{sha}",
-            "kind": "revision",
-            "created": now(),
-            "message": f"Inspect committed source {sha} in its own worktree.",
-        },
-    )
     revisit = sorted(failing | (unconfirmed & current.keys()))
     if revisit:
         _event(
@@ -393,13 +399,14 @@ def _refresh(engine: Engine, old: State, target: Path, sha: str) -> Engine:
     source = Path(old["repo"])
     focus = old.get("focus", "repairs")
     goal = old.get("requested_goal")
+    entry = old.get("selected_entry")
     if old.get("auto_discovery") or old.get("inspection_only"):
-        child.initialize(source, None, sha, focus=focus, goal=goal)
+        child.initialize(source, None, sha, focus=focus, goal=goal, entry=entry)
     else:
         with tempfile.TemporaryDirectory() as temporary:
             config = Path(temporary) / "frozen-config.json"
             write_json(config, old["settings"])
-            child.initialize(source, config, sha, focus=focus, goal=goal)
+            child.initialize(source, config, sha, focus=focus, goal=goal, entry=entry)
     return Engine(target)
 
 

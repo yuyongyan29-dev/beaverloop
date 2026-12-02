@@ -142,6 +142,27 @@ class PytestInventoryTests(Project):
 
 @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires the real read-only verifier")
 class NativePytestTests(Project):
+    def test_selected_pytest_entry_limits_editing_when_other_modules_are_executed(self):
+        self.write("price.py", "def price(): return 3\n")
+        self.write("fees.py", "def fee(): return 1\n")
+        self.write(
+            "tests/test_price.py",
+            "from price import price\nfrom fees import fee\n"
+            "def test_total(): assert price() + fee() == 4\n",
+        )
+        self.commit()
+        engine = Engine(self.root / "scope")
+        engine.initialize(self.repo / "price.py", None, "HEAD")
+        state = engine.load()
+        check, = state["settings"]["checks"]
+        self.assertEqual(state["settings"]["allow"], ["price.py"])
+        self.assertEqual(check["platform"]["implementation"], ["price.py"])
+        self.assertFalse(editable("fees.py", state["settings"], check))
+        self.assertEqual(state["pytest_baseline"]["tests/test_price.py"]["outcome"], "pass")
+        while engine.step(lambda *_: self.fail("The selected source already passes.")):
+            pass
+        self.assertEqual(engine.status()["check_evidence"][check["id"]]["outcome"], "passed")
+
     def test_append_pytest_seals_committed_inputs_and_keeps_a_reviewed_round(self):
         self.write("price.py", "def total(): return 1\ndef fee(): return 0\n")
         self.write("tests/test_fee.py", "from price import fee\ndef test_fee(): assert fee() == 5\n")

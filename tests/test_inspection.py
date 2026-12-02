@@ -64,6 +64,27 @@ class FirstVisitTests(unittest.TestCase):
             self.assertEqual(main(["inspect", str(entry)]), 0)
         self.assertIn("Selected entry: app.py", output.getvalue())
 
+    def test_inspect_uses_the_selected_commit_when_the_live_entry_is_a_directory(self):
+        entry = self.repo / "app.py"
+        file_revision = git(self.repo, "rev-parse", "HEAD").strip()
+        entry.unlink()
+        entry.mkdir()
+        (entry / "nested.py").write_text("value = 1", encoding="utf-8")
+
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["inspect", str(entry), "--json"]), 0)
+        self.assertEqual(json.loads(output.getvalue())["selected_entry"], "app.py")
+        git(self.repo, "add", "-A")
+        git(self.repo, "-c", "user.name=Trial", "-c", "user.email=trial@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "Replace the entry with a directory")
+
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["inspect", str(entry), "--json"]), 0)
+        self.assertIsNone(json.loads(output.getvalue())["selected_entry"])
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["inspect", str(entry), "--revision", file_revision, "--json"]), 0)
+        self.assertEqual(json.loads(output.getvalue())["selected_entry"], "app.py")
+
     def test_inspect_checks_the_entry_against_the_selected_commit(self):
         entry = self.repo / "app.py"
         baseline = git(self.repo, "rev-parse", "HEAD").strip()

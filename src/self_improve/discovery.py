@@ -9,10 +9,11 @@ import posixpath
 import re
 import tomllib
 from collections.abc import Callable
+from glob import escape
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from .project import LoopError, git
+from .project import LoopError, git, require_committed_entry
 from .pytest_discovery import PytestLayout, layout
 from .web_entry import static_checks
 
@@ -549,7 +550,29 @@ def _discovery_files(tree: dict[str, tuple[str, int]]) -> dict[str, tuple[str, i
     return {name: item for name, item in tree.items() if _ordinary(item[0])}
 
 
-def discover_config(repo: Path, revision: str) -> dict[str, object]:
+def _covers_entry(sources: set[str], entry: str | None) -> bool:
+    return bool(sources) if entry is None else entry in sources
+
+
+def _edit_scope(sources: set[str], entry: str | None) -> list[str]:
+    return sorted(sources) if entry is None else [escape(entry)]
+
+
+def discover_entry(repo: Path, base: str, entry: str) -> dict[str, object]:
+    require_committed_entry(repo, base, entry)
+    if PurePosixPath(entry).suffix.lower() not in {".html", ".htm"}:
+        return discover_config(repo, base, entry=entry)
+    checks = static_checks(repo, base, {entry}, entry=entry)
+    if not checks:
+        raise LoopError("No automatic static check for this page. Verify its behavior from the project entry.")
+    return {
+        "goal": f"Verify and improve observable behavior at {entry}.",
+        "allow": [entry],
+        "checks": checks,
+    }
+
+
+def discover_config(repo: Path, revision: str, *, entry: str | None = None) -> dict[str, object]:
     base, tree = _tree(repo, revision)
     files = _discovery_files(tree)
     cache: dict[str, str] = {}
@@ -614,7 +637,7 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
             reporter = "--test-reporter=data:text/javascript," + quote(_NODE_REPORTER, safe="")
             contract = {"argv": ["node", "--test", reporter, "./" + name]}
             framework = "node-test"
-        if not sources:
+        if not _covers_entry(sources, entry):
             continue
         if sum(files[p][1] for p in sources) > _MAX_CONTEXT:
             raise LoopError(
@@ -622,12 +645,13 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
             )
         digest = hashlib.sha256(name.encode()).hexdigest()[:12]
         label = re.sub(r"[^a-zA-Z0-9_-]+", "-", PurePosixPath(name).stem)[:44]
+        edit_scope = _edit_scope(sources, entry)
         checks.append(
             {
                 "id": f"auto-{framework}-{label}-{digest}",
                 **contract,
                 "stdout": "PASS\n",
-                "edit_paths": sorted(sources),
+                "edit_paths": edit_scope,
                 "inconclusive_exit": 77,
             }
         )
@@ -636,8 +660,8 @@ def discover_config(repo: Path, revision: str) -> dict[str, object]:
                 f"Found more than {_MAX_CHECKS} supported automatic test checks. "
                 "Select the checks for this trial with beaverloop init <project> --config <file>."
             )
-        allowed.update(sources)
-    for page in static_checks(repo, base, set(files)):
+        allowed.update(edit_scope)
+    for page in static_checks(repo, base, set(files), entry=entry):
         if len(checks) >= _MAX_CHECKS:
             break
         checks.append(page)

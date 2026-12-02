@@ -209,6 +209,21 @@ class HookTests(unittest.TestCase):
                 self.assertEqual(result["permissionDecision"], "deny")
                 self.assertEqual(self.event("Stop", stop_hook_active=False), {})
 
+    def test_inspection_shows_retained_signals_without_requesting_a_run(self):
+        self.engine = Engine(self.root / "inspection")
+        self.engine.initialize(self.repo, None, "HEAD")
+        self.engine.signal("observed", "feedback", "Keep this observation.")
+        with patch("shutil.which", return_value="/opt/beaverloop/bin/beaverloop"):
+            for processed in ([], ["startup", "observed"]):
+                with self.subTest(processed=processed):
+                    state = self.engine.load()
+                    state["processed"] = processed
+                    self.engine.save(state)
+                    summary = json.loads(self.start().splitlines()[-1])
+                    self.assertEqual(summary["queued_signals"], 2)
+                    self.assertEqual(self.event("Stop", stop_hook_active=False), {})
+                    self.assertEqual(self.engine.load(), state)
+
     def test_stop_continues_only_once_and_only_when_runnable(self):
         self.start()
 
