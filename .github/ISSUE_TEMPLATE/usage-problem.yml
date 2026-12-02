@@ -1,24 +1,24 @@
-name: 报告使用问题
-description: 告诉我们哪个操作出了问题，以及你在项目里看到了什么。
+name: Report a usage problem
+description: Tell us which action you tried and what happened in your project.
 body:
   - type: textarea
     id: steps
     attributes:
-      label: 出问题前做了什么？
-      description: 从使用入口写起。如果只遇到过一次，写下当时的最后一步即可。
-      placeholder: 我在项目目录启动试跑，关闭终端，再打开终端查看进度。
+      label: What did you do before the problem occurred?
+      description: Start with the entry point you used. If it only happened once, describe the last action you took.
+      placeholder: I started a trial in my project, closed the terminal, then opened it again to check progress.
     validations:
       required: true
   - type: textarea
     id: result
     attributes:
-      label: 你想完成什么，实际看到了什么？
-      description: 可以贴简短的提示或用演示数据举例。公开前请去掉密钥、客户资料和私人路径。
-      placeholder: 我期待看到刚开始的试跑，实际提示还没有初始化。
+      label: What did you expect, and what happened?
+      description: Include a short message or a synthetic example. Remove secrets, customer data, and private paths before posting.
+      placeholder: I expected to see the trial I had started. BeaverLoop reported that it had not been initialized.
     validations:
       required: true
   - type: input
     id: environment
     attributes:
-      label: 使用环境（选填）
-      description: 可以填写操作系统、编程助手和 BeaverLoop 版本，知道哪项就填哪项。
+      label: Environment (optional)
+      description: Add your operating system, coding assistant, and BeaverLoop version if you know them.

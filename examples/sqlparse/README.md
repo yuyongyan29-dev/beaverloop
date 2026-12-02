@@ -1,8 +1,10 @@
-# 用 sqlparse 的原项目测试连续验收两次修复
+# Verify two rounds with upstream sqlparse tests
 
-这是一次普通 SQL 解析问题的历史重放。验收来自 sqlparse 自己提交的 pytest 测试。第一处是小写 `as` 导致函数分组出错，第二处是事务语句跨行时切分出错。[分组用例](https://github.com/andialbrecht/sqlparse/commit/111b35cffcfe44b16fbdd27507f165bafd52a2a1) · [事务用例](https://github.com/andialbrecht/sqlparse/commit/5ca50a2ee9b39e9efeea33e01f132d628144fb69)
+English · [简体中文](README.zh-CN.md)
 
-在 macOS 安装这一版 BeaverLoop 源码及依赖，并登录 Codex 或 Pi。在新的临时目录里创建独立工作树，保留事务的上游测试、取回修复前的实现，再加入上游后来提交的分组测试。
+This replay reproduces historical SQL parsing issues with sqlparse's committed pytest tests. Lowercase `as` caused incorrect function grouping. A separate problem split multi-line transaction statements incorrectly. [Grouping test](https://github.com/andialbrecht/sqlparse/commit/111b35cffcfe44b16fbdd27507f165bafd52a2a1) · [Transaction test](https://github.com/andialbrecht/sqlparse/commit/5ca50a2ee9b39e9efeea33e01f132d628144fb69)
+
+On macOS, install this BeaverLoop source and its dependencies and authenticate Codex or Pi. In a temporary worktree, retain the upstream transaction tests, restore the pre-fix implementation, and add upstream's later grouping tests.
 
 ```sh
 pilot=$(mktemp -d)
@@ -20,13 +22,13 @@ beaverloop --state "$pilot/trial" run
 beaverloop --state "$pilot/trial" status
 ```
 
-在 `pytest_baseline` 里查看每个文件收集了多少用例、哪些失败、哪些无法确认。在 `rounds` 里查看真实改动和复跑结果。第二轮的 `verified_checks` 应当包含第一轮的分组检查。使用安装了 pytest 的独立 Python 环境，在状态列出的 `worktree` 内执行 `python -m pytest tests` 可以另外核对上游整套测试。
+Read `pytest_baseline` for case counts, failures, and results that could not be confirmed. Read `rounds` for actual changes and rechecks. Round two's `verified_checks` should include the first grouping check. In an independent Python environment with pytest, run `python -m pytest tests` in the reported `worktree` to verify the full upstream suite separately.
 
-本次重放的基线有 3 项失败、477 项通过。两轮修复后，480 项通过，原有 2 项预期失败和 1 项意外通过保持原状。原项目的测试文件没有随修复改变。模型每次给出的修改和调用次数可能不同。
+The baseline passed 477 ordinary cases and failed 3. After both rounds, all 480 passed. The same two expected failures and one unexpected pass remained. The repairs left upstream tests intact. New model outputs and call counts can vary.
 
-## 用上游补丁复验
+## Verify with the upstream patches
 
-这个对照无需模型账户。按上面的步骤准备一份新的 `replay`，执行到提交基线为止。使用安装了 pytest 的 Python 环境，从 `$pilot` 运行。第一次测试会显示预期的 3 项失败。
+This comparison needs no model account. Prepare a new `replay` worktree as above and stop after committing the baseline. From `$pilot` with pytest installed, the first test run shows the three expected failures.
 
 ```sh
 (cd replay && python -m pytest -q tests)
@@ -38,4 +40,4 @@ git -C source diff "$txn^" "$txn" -- sqlparse/engine/statement_splitter.py |
 (cd replay && python -m pytest -q tests)
 ```
 
-分组检查先通过，最后一行再把它与事务语句检查放在整套测试里复跑。两份补丁只改临时工作树的实现文件。
+The grouping check passes first. The final line reruns it alongside the transaction checks in the full suite. Both patches affect implementation files in the temporary worktree.

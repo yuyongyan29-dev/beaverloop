@@ -1,10 +1,12 @@
-# 复现四组对照
+# Reproduce the four-way comparison
 
-对同一段项目历史回放一份固定的信号序列，使用同一个指定模型、Codex 沙箱、可编辑范围、单次时限、调用次数和待审上限。每组独立工作，原仓库只读。每次评测须在新的外部目录运行，产出独立的结果和源码工作区。
+English · [简体中文](README.zh-CN.md)
 
-## 运行
+Replay a fixed event sequence against the same project history. All groups use the same named model, Codex isolation, editable scope, per-call timeout, call limit, and pending-review limit. They run independently with the source repository read-only. Each experiment uses a new directory outside the source and preserves its own results and worktrees.
 
-在 BeaverLoop 仓库根目录执行。需要 Python 3.11 及以上、Git、支持项目只读核验的 macOS 或 Linux（Linux 试跑需从当前源码安装并通过启动隔离检查），以及已登录的 Codex 命令行。把下面的模型值换成自己账户可以使用的明确模型名，四组都使用这个模型。
+## Run the benchmarks
+
+Run from the BeaverLoop root with Python 3.11 or later, Git, macOS or Linux with isolated read-only verification, and an authenticated Codex CLI. On Linux, install from current source and confirm startup isolation first. Set the model to an exact model name available to your account. All groups use it.
 
 ```bash
 export PYTHONPATH="$PWD/src"
@@ -13,9 +15,9 @@ export BENCH_DIR="$(mktemp -d)"
 python3 -m benchmarks.compare --model "$BENCH_MODEL" --budget 4 --output "$BENCH_DIR/report"
 ```
 
-默认任务从 BeaverLoop 提交 `78d09ed592488af0bdc264e8bef6ef5ef13697bf` 取出报表样板及配置。第一个信号要求检查初始版本，接着经历一个没有信号的时隙、一次报表重试、再一个没有信号的时隙。独立检查实际生成的文件、记录和重试回执。
+The default task takes the report fixture and configuration from BeaverLoop commit `78d09ed592488af0bdc264e8bef6ef5ef13697bf`. The sequence checks the initial version, waits one idle slot, retries the report, then waits another idle slot. Independent checks read the generated files, records, and retry receipt.
 
-**自项目。** 使用同一固定提交的 BeaverLoop 作为被测项目，检查历史回归保护和紧急信号排序。
+**BeaverLoop itself.** Use the same pinned commit and check historical regression coverage and priority for urgent signals.
 
 ```bash
 python3 examples/self_host/config.py > "$BENCH_DIR/self-config.json"
@@ -24,7 +26,7 @@ python3 -m benchmarks.compare --model "$BENCH_MODEL" --budget 4 --output "$BENCH
   --config "$BENCH_DIR/self-config.json" --signals benchmarks/self-signals.json
 ```
 
-**公开复刻项目。** 在 Mistune 的固定版本上检查显式空值处理和不含制表符的普通 Markdown 在制表符处理步骤上的开销。
+**Public fork.** The pinned Mistune revision checks explicit empty input and the cost of tab processing for ordinary Markdown containing zero tabs.
 
 ```bash
 git clone https://github.com/yuyongyan29-dev/mistune.git "$BENCH_DIR/mistune-input"
@@ -34,45 +36,45 @@ python3 -m benchmarks.compare --model "$BENCH_MODEL" --budget 4 --output "$BENCH
   --config "$BENCH_DIR/mistune-config.json" --signals benchmarks/mistune-signals.json
 ```
 
-**同一函数的两次上游修复。** humanize 的负带分数符号与整数进位分别由启动和后续独立事件触发。三次固定预算的四组回放、源码补丁和上游测试复核见 [humanize 复现说明](../examples/humanize/README.md)。
+**Two upstream fixes to one function.** The humanize negative mixed-number issue and integer rounding are triggered at startup and by a separate later event. See the [humanize replay](../examples/humanize/README.md) for three fixed-budget repetitions, patches, and upstream verification.
 
-其他项目传入本地 Git 仓库、完整提交号、引擎支持的检查配置和信号文件。信号文件是 JSON 数组，程序自动加入首轮 `startup`。`null` 表示无新信号的一个时隙，其余条目填写唯一 `id`、`kind` 和 `message`。信号正文只在对应时隙到达。引擎会提示同一编辑范围里的其他检查名。若要检验尚未告知的问题，使用中性编号，并核对首轮提示没有透露后续输入、答案或修复方向。当前回放固定版本上的任务及事件，未模拟实验期间另行提交外部代码。
+For another project, supply a local Git repository, full commit SHA, engine-compatible check configuration, and a JSON event array. The runner adds the first `startup` event. Use `null` for one idle slot and a unique `id`, `kind`, and `message` for each event. Messages arrive only in their own slots. The engine shows names of checks in the same edit scope. To test an undisclosed problem, use neutral IDs and verify that the first prompt does not reveal the later input, answer, or fix. This replay holds the project revision fixed for the experiment.
 
-## 每组怎样运行
+## What each group receives
 
-| 组别 | 模型何时工作 | 保留的信息 |
+| Group | When it calls the model | Information retained |
 | --- | --- | --- |
-| `full` | 生产引擎按信号执行，在本时隙内继续到等待或达上限 | 完整引擎状态，含已通过的回归、失败记录和已有反馈 |
-| `once` | 在启动时收到一次强提示 | 获得当前相关检查、观测和可编辑源码，之后持续评估同一工作区 |
-| `scheduled` | 每个时隙重复同一条强提示，含无新信号时隙 | 每次读当前源码、信号和相关检查的实际输出，无聊天历史。无信号时复查启动范围 |
-| `no_memory` | 从完整组第一次通过核验的源码继续走相同引擎 | 共享首轮以前的实际调用及首轮修复。之后每次尝试后用当前源码重建引擎，丢弃回归、失败与反馈历史，保留实验层的预算、信号位置和待审上限 |
+| `full` | The production engine handles signals until it waits or reaches a limit for the slot | Full engine state, including passed regressions, failed attempts, and feedback |
+| `once` | One strong prompt at startup | Relevant checks, observations, and editable source, with the same workspace measured afterward |
+| `scheduled` | The same strong prompt every slot, including idle slots | Current source, signals, and actual check output for each call, without chat history. Idle slots revisit the startup scope |
+| `no_memory` | Start from the first verified tree from the full group, then continue in the same engine | Shares the first repair and calls through that point. Later attempts rebuild engine state from current source. The experiment retains its budget, event position, and pending limit while the group loses regression, failure, and feedback history |
 
-强提示组可以选择不修改。一旦返回编辑，仍须通过与引擎相同的文件范围、受保护检查路径及编辑数量检查，写入各自的隔离工作区；实验者的独立观测记录其实际后果。完整组与无记忆组额外执行产品自身的验收门禁。每次模型调用沿用同一只读、禁用工具的提案入口，核验由控制程序启动。
+Prompt-only groups may leave the project unchanged. Any returned edits still pass the same editable-scope, protected-path, and edit-count checks before being applied to their isolated workspace. Independent observations record the effects. The full and no-memory groups also use the product's own acceptance gate. Every call uses the same read-only proposal interface with tools disabled. The controller starts verification.
 
-无记忆组使用首轮已验证源码的同一 Git 树。共享调用次数计入两组预算，真实执行一次。首轮未通过时会标记该组不具对照条件，整个实验返回非零状态。模型不可用、沙箱无法运行等情况也会以未完成状态退出。
+The no-memory group uses the same verified tree after round one. Shared calls count against both groups' budgets and execute once. If the first round fails verification, the comparison is marked ineligible and exits nonzero. Model or sandbox failure also leaves the experiment incomplete.
 
-## 读取结果
+## Read results
 
-`result.json` 记录起点提交和源码树、模型与 Codex 版本、实现文件校验值、配置、信号、首轮分叉树、各次调用后的每个独立检查的输出、时隙调用次数和汇总。结果目录中的工作区可供进一步复核。声明能报告“无法核实”的检查必须取得明确结果。若探针不可用或返回异常输出，评测中止，错误记录包含检查名，以及实际输出或工具无法运行的原因。该次运行不参与质量比较。先检查顶层及四组的 `status`，再比较 `metrics`。跨轮对照使用 `after_first_round_metrics`，从共同首轮通过后重新计数；每项检查须正常退出，并精确匹配配置规定的标准输出。
+`result.json` records the starting commit and tree, model and Codex versions, implementation digests, configuration, events, common first-round tree, independent check output after each call, calls per slot, and totals. The saved worktrees are available for further review. A check claiming uncertainty must return an explicit result. If a probe is unavailable or returns unexpected output, the evaluation stops and records the check and output or environment error. That run is excluded from quality comparisons. Inspect the overall and group `status` values before comparing `metrics`. Use `after_first_round_metrics` to compare performance after the shared passing round. A passing check must exit normally and match the exact expected output.
 
-| 指标 | 计算方式 |
+| Metric | How it is counted |
 | --- | --- |
-| `effective_improvements` | 起点失败且结束时通过的不同检查数；`improved_checks` 给出对应名称。每个任务应配置独立的行为检查 |
-| `regression_transitions` | 在实际保留的源码上，逐次调用统计每个独立检查从通过变为失败的次数。引擎拦住并复位的尝试记在调用记录中 |
-| `repeated_failed_attempts` | 相同可见源码和相同非空失败目标集合上，已有一次尝试未修复其中任何目标，后续仍未修复其中任何目标的调用数 |
-| `calls` | 本组实际使用或首轮分叉共享的提案次数。预算单位为调用次数并设单次超时，未测量 token 或费用 |
-| `human_corrections` | 需要评审者逐组确认。自动报告保留为 `null`，避免把缺少复核记作零次 |
+| `effective_improvements` | Distinct checks that fail at the start and pass at the end. `improved_checks` lists them. Use independent checks for distinct behaviors |
+| `regression_transitions` | Per-call transitions from pass to fail on the retained source. Rejected and reverted attempts remain in call records |
+| `repeated_failed_attempts` | Calls that again fix none of the same nonempty set of failed checks on the same visible source |
+| `calls` | The group's actual or shared first-round calls. The budget is a call count with a per-call timeout. It does not measure tokens or price |
+| `human_corrections` | An independent reviewer confirms these per group. The automated report keeps `null` until reviewed |
 
-独立评审者可按相同标准读各组的工作区与逐轮证据，记录需要人工纠正的独立事项，同一事项只记一次。在 `reviews.json` 中为 `full`、`once`、`scheduled`、`no_memory` 各提供一个列表。每个事项填写从 0 开始的 `slot` 和具体 `reason`，同一组内相同时隙与理由重复时须去重后再计分。复核过且无需纠正的组填 `[]`。执行下列命令生成带有人工判断和理由的汇总，原始报告保留。
+An independent reviewer can use the same criteria across the saved workspaces and round evidence and count each distinct correction once. In `reviews.json`, add one list for each of `full`, `once`, `scheduled`, and `no_memory`. Each entry needs a zero-based `slot` and a concrete `reason`. Deduplicate identical slots and reasons per group. Use `[]` for a reviewed group that needs zero corrections. The following command writes a summary with the review decisions and preserves the original report.
 
 ```bash
 python3 -m benchmarks.review "$BENCH_DIR/report/result.json" reviews.json
 ```
 
-同一模型可能给出不同的编辑。比较稳定性时按同一设置重复整场实验，保留每次结果以及未完成原因。多个检查恰好衡量相同行为时，应在解读有效改进数时合并审视。评测脚本和协议测试本身不提供产品胜出的证据。
+Models can return different edits. Repeat the full experiment with the same settings to study consistency, retaining completed results and reasons for incomplete runs. Interpret overlapping checks together when they measure one behavior. The benchmark code and protocol tests establish how results are measured.
 
-### 已运行的参考结果
+### Recorded reference runs
 
-[参考结果](reference-results.json)保存了一次实际运行的固定版本、检查实现摘要、事件序列、每组模型调用与各项得分。报表、BeaverLoop 自身和 Mistune 三项任务上，每项完整循环各修好两项、调用两次；定时强提示各修好两项、调用四次。去掉跨轮记忆的组也各修好两项，单次提示各修好一项。三项任务都观察到了空闲时减少调用。长期修复质量、实际人工介入次数和记忆带来的净收益还需更多任务验证。复跑时以 JSON 中记下的事件和实现摘要为准。
+The [reference results](reference-results.json) contain pinned revisions, check digests, events, group call counts, and scores. On the report, BeaverLoop, and Mistune tasks, the full loop repaired two checks in two calls per task. The scheduled prompt repaired two in four calls. The no-memory group also repaired two, while one prompt repaired one. The full loop used fewer calls during idle slots on all three tasks. Long-term quality, human effort, and the net benefit of memory need more evidence. Use the event sequence and implementation digests in the JSON when reproducing a run.
 
-公开的三组参考结果保留实验时的实现校验值。首轮后的统计已从当时保存的逐次调用与检查结果重新计算。三个任务的完整组和去记忆组均在分叉后各调用一次、各新增一项有效修复。
+The three public reference results retain the implementation digests from their runs. Metrics after round one were recomputed from saved call and check records. On all three tasks, the full and no-memory groups each made one call and found one additional verified fix after the branch point.

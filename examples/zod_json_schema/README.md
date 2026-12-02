@@ -1,18 +1,20 @@
-# 在 Zod 上连续修复两轮 JSON Schema 导出
+# Repair Zod JSON Schema export across two rounds
 
-这一试跑从 Zod 的固定提交开始。第一轮修复空元组在四种目标格式中的导出，包括允许剩余项的元组和覆盖回调读到的路径。第一轮通过后，从候选源码重新调用公开接口，发现字符串匹配仍会输出内部格式名。第二轮修复这个问题，保留 URL、邮箱等格式，并复查空元组。两轮均由 Codex 调用 GPT‑6.2 Sol 生成，各调用一次，只改同一份 TypeScript 实现文件。 [试跑基线](https://github.com/colinhacks/zod/tree/19c40d2072288b4cafec851e9d056a72a88e5973)
+English · [简体中文](README.zh-CN.md)
 
-| 阶段 | 空元组 | 字符串匹配 | Zod 原测试通过数 |
+This trial starts from a pinned Zod commit. Round one repairs empty tuples for four target formats, including tuples with rest elements and callback paths. After it passes, calling the public API on the candidate still exposes an internal format name for string patterns. Round two repairs that output, keeps formats such as URL and email, and rechecks empty tuples. Codex with GPT‑6.2 Sol made one proposal per round. Both edit the same TypeScript source file. [Pinned baseline](https://github.com/colinhacks/zod/tree/19c40d2072288b4cafec851e9d056a72a88e5973)
+
+| Stage | Empty tuples | String patterns | Zod export tests passed |
 | --- | --- | --- | --- |
-| 原版 | 失败 | 失败 | 166 / 170 |
-| 第一轮 | 通过 | 失败 | 169 / 170 |
-| 第二轮 | 通过 | 通过 | 170 / 170 |
+| Baseline | Fails | Fails | 166 / 170 |
+| Round 1 | Passes | Fails | 169 / 170 |
+| Round 2 | Passes | Passes | 170 / 170 |
 
-最后一列使用 Zod 在固定参考版本中的原始测试文件，Vitest 独立执行。同一份测试对照了原版、两轮候选和参考版本，参考版本也通过全部 170 项。 [上游测试文件](https://github.com/colinhacks/zod/blob/fef16cba0cf6668eb25ecc32fdfe2ce0a46f6f80/packages/zod/src/v4/classic/tests/to-json-schema.test.ts)
+The last column uses Zod's original tests from a fixed reference revision, run independently with Vitest. The same tests compared the baseline, both candidates, and the reference. The reference passed all 170. [Upstream tests](https://github.com/colinhacks/zod/blob/fef16cba0cf6668eb25ecc32fdfe2ce0a46f6f80/packages/zod/src/v4/classic/tests/to-json-schema.test.ts)
 
-## 准备独立源码副本
+## Prepare an isolated source copy
 
-从 BeaverLoop 仓库根目录运行，需要 Git、Python 3.11 及 Node.js 24.16.0。取源码时需要联网。试跑材料只包含固定提交的 Zod 源码和许可证，辅以一份用于加载 TypeScript 的模块声明。源码在临时 Git 仓库中，BeaverLoop 会从这里创建独立工作树。 [Node.js TypeScript 支持](https://nodejs.org/download/release/v24.16.0/docs/api/typescript.html)
+Run from the BeaverLoop repository root with Git, Python 3.11, and Node.js 24.16.0. Fetching source requires network access. The temporary repository contains the pinned Zod source, its license, and a module declaration for loading TypeScript. BeaverLoop creates an isolated worktree from it. [Node.js TypeScript support](https://nodejs.org/download/release/v24.16.0/docs/api/typescript.html)
 
 ```bash
 example="$PWD/examples/zod_json_schema"
@@ -34,19 +36,19 @@ probe() {
 }
 ```
 
-## 重放两轮结果
+## Replay both rounds
 
-从仓库根目录执行。控制器用已保存的补丁重放，无需模型账户。脚本另外提交一份只修字符串匹配的反例，确认它会被首轮的空元组检查拦住，并验证原工作树仍保留首轮修复。通过的两轮会导出为本地提交，导出后再次调用 Zod 公开接口。脚本结束时移除本次临时副本。
+Run from the repository root. The controller replays saved patches without a model account. The script also proposes a string-pattern-only fix and confirms the first-round tuple check rejects it and the worktree still contains the first repair. The two passing rounds become local commits, and the replay calls Zod's public API again on the export. The temporary copy is removed at the end.
 
 ```bash
 uv run --no-project --with . python examples/zod_json_schema/replay.py "$trial/source"
 ```
 
-输出应包含 `Pattern-only proposal | tuple: FAIL`、`After rejection | tuple: OK`，以及 `Export` 的两条 `OK`。如果本机缺少 Node 或隔离环境无法运行检查，脚本会报出当前阶段，退出时不给通过结论。
+Expect `Pattern-only proposal | tuple: FAIL`, `After rejection | tuple: OK`, and two `OK` results at `Export`. If Node is missing or isolation cannot run a check, the script identifies the stage and exits without claiming a pass.
 
-## 从原版重新试跑
+## Start a fresh trial from the baseline
 
-在 macOS 上使用已登录的 Codex CLI 和 uv。以下步骤从准备好的临时项目提案，改动留在本机独立工作树。第二轮信号取自第一轮候选的实际输出。
+On macOS, authenticate Codex CLI and install uv. These commands propose changes from the prepared temporary project. Changes stay in the isolated local worktree. Round two uses the actual string-format failure from the first candidate.
 
 ```bash
 loop() { uv run --no-project --with . beaverloop "$@"; }
@@ -58,7 +60,7 @@ loop --state "$state" status --summary
 probe "$state/worktree" tuple
 ```
 
-第一轮通过后，在同一个试跑中继续。遇到 `UNCONFIRMED` 时先修复运行条件。只有读到字符串匹配的实际失败才投递信号。
+After round one passes, continue in the same trial. Fix prerequisites if the result says `UNCONFIRMED`. Send the signal once you observe the string-pattern failure.
 
 ```bash
 rc=0
@@ -73,4 +75,4 @@ if [ "$rc" -eq 1 ]; then
 fi
 ```
 
-[Zod 源码许可证](LICENSE-zod)
+[Zod source license](LICENSE-zod)

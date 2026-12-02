@@ -1,29 +1,31 @@
-# 从没有测试的 Agent 小镇开始
+# Start with Agent Town before it has tests
 
-这个项目把编程助手的工作状态显示在一个小镇里。公开版本有三个应用入口，BeaverLoop 首次诊断找到零个测试文件。项目说明提供了可以直接发送的会话事件，足以用演示数据核对用户在页面上看到的状态。[固定的上游版本与事件示例](https://github.com/yuyongyan29-dev/agent-town/blob/b2f685a9bdbc32ba70f3405b249ef8e268497d34/README.md#L71-L87)
+English · [简体中文](README.zh-CN.md)
 
-先按仓库首页安装 BeaverLoop，准备 Git 和 Python 3.11+。从 BeaverLoop 仓库根目录运行下方命令。它在临时目录取得固定的公开提交并诊断项目。在装有 Node.js 20+ 的 macOS 上，还会用隔离的只读源码快照、临时用户目录和演示事件复现两项已知问题。Linux 和 Windows 会显示只读诊断结果。这个步骤不调用模型。
+Agent Town displays a coding assistant's activity in a town. The public revision has three application entry points. BeaverLoop's initial diagnosis found zero test files. The project documents session events that can be sent directly, so synthetic events can verify what a user sees on the page. [Pinned upstream revision and sample events](https://github.com/yuyongyan29-dev/agent-town/blob/b2f685a9bdbc32ba70f3405b249ef8e268497d34/README.md#L71-L87)
+
+Install BeaverLoop from the repository homepage. You also need Git and Python 3.11 or later. Run the command from the BeaverLoop root. It fetches the pinned public revision into a temporary directory and inspects it. On macOS with Node.js 20 or later, it also uses a read-only source snapshot, temporary user directory, and synthetic events to reproduce two known problems. Linux and Windows display the read-only diagnosis. This step makes zero model calls.
 
 ```sh
 python3 examples/agent_town/run_demo.py
 ```
 
-在 macOS 上用已登录的 Codex、Pi 或 OMP，加上 `--improve` 即可让 BeaverLoop 在独立工作树里试改。看到「后台已启动」后即可关闭终端。保留终端会看到逐轮结果，后台随后等待新事件。结果保存在打印出的状态目录，可用 `beaverloop --state <状态目录> status --summary` 查看待审修改，用 `beaverloop --state <状态目录> stop` 暂停。两个助手都已安装时，可加 `--host pi` 选择 Pi。已有上游仓库且包含固定提交时，两种模式都可以加 `--source /path/to/agent-town` 离线读取源码。
+On macOS, add `--improve` with authenticated Codex, Pi, or OMP to run a trial in an isolated worktree. Once the background controller has started, you can close the terminal. Keeping it open shows each round before the controller waits for new events. Use `beaverloop --state <state-directory> status --summary` to see pending changes and `beaverloop --state <state-directory> stop` to pause. Use `--host pi` to select Pi. Both modes accept `--source /path/to/agent-town` for offline use with an existing checkout containing the pin.
 
 ```sh
 python3 examples/agent_town/run_demo.py --improve
 ```
 
-v0.3.2 可以复现这两轮。v0.3.3 起，第二轮的助手上下文还会收到「同时复核计数和子任务」的验收经验。
+v0.3.2 replays both rounds. Starting with v0.3.3, the assistant also receives guidance to verify both the completion count and running subtasks in round two.
 
-## 每轮验什么
+## What each round verifies
 
-| 用演示事件做的事 | 原版 | 第一轮之后 | 第二轮之后 |
+| Synthetic event sequence | Baseline | After round 1 | After round 2 |
 | --- | --- | --- | --- |
-| 两个工具同时运行，一个等用户批准，另一个先结束 | 等待提示提前消失 | 保留提示，直到等批准的工具结束 | 同样通过 |
-| 省略可选原因结束会话，再重发结束事件 | 显示已完成，次数为 0 | 次数仍为 0 | 次数为 1，与显式正常结束一致 |
-| 正常结束会话时还有一个子任务在运行 | 子任务提前消失 | 子任务仍提前消失 | 子任务保持可见，收到它自己的结束事件后才消失 |
+| One of two active tools awaits approval while the other finishes | The waiting indicator disappears early | The indicator stays visible until the approval-waiting tool finishes | Still passes |
+| End a session without the optional reason, then repeat the event | The session completes with a count of 0 | The count is still 0 | The count is 1, matching an explicit normal ending |
+| End a session normally while a subtask is still active | The subtask disappears early | The subtask still disappears early | The subtask stays visible until its own completion event |
 
-这张表来自 v0.3.2 的一次后台试跑。两项预期在启动前根据公开入口设定，第一轮修复后，控制器自行触发第二项检查。两轮各调用一次模型，第二轮同时通过两项检查。另用本机服务的会话和报表接口逐轮回读了表中的结果。早先只检查完成次数时，子任务仍会提前消失；现在这两个可见结果一起验收。模型生成的改动和所需轮数可能随试跑而变，脚本只报告实际有通过记录的轮次。
+These results come from one v0.3.2 background trial. Two expectations were frozen from the public entry point before startup. After the first repair, the controller triggered the second check. Each round made one model call. Round two passed both checks. The local session and reporting endpoints independently confirmed the table at each stage. An earlier count-only check missed the disappearing subtask, so both visible outcomes are now required. Fresh proposals and round counts may vary. The script reports rounds with recorded passing evidence.
 
-迁移到自己的项目时，先找一个有明确预期的用户操作，覆盖一个正常输入和一个边界输入，再决定修好它后值得复验的相邻操作。检查通过且没有新事件时，控制器会等待。[两项检查如何关联](config.py) · [等待提示检查](waiting.mjs) · [会话结束检查](completion.mjs)
+For your own project, choose an operation with a clear expected result. Cover a normal and an edge input, then choose an adjacent behavior to recheck after the fix. The controller waits when checks pass and there are no new events. [How the checks connect](config.py) · [Waiting indicator check](waiting.mjs) · [Session completion check](completion.mjs)
