@@ -6,10 +6,13 @@ import os
 import sqlite3
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
+from unittest.mock import patch
 
 REVISION = "27b7303baf41bb28babc610ac8eaa486e1ddfab5"
 LEGACY = ("bookmarks", "0045_userprofile_hide_bundles_bookmarkbundle")
@@ -54,7 +57,7 @@ def seed_legacy(connection):
     return list(bookmark.objects.order_by("id").values_list(*PRESERVED))
 
 
-def verify_upgrade(connection, before, stable, bulk_stable):
+def verify_upgrade(connection, before, stable, bulk_stable, overlap_stable):
     from bookmarks.models import ApiToken, Bookmark
     from django.contrib.auth import get_user_model
     from django.db.migrations.executor import MigrationExecutor
@@ -85,11 +88,16 @@ def verify_upgrade(connection, before, stable, bulk_stable):
     other.refresh_from_db()
     assert other.is_archived and other.date_modified == NOW
     verify_bulk_actions(connection, client, owner, bookmark, other, incremental_ids, bulk_stable)
-    return {
+    result = {
         "bookmarks": len(before),
         "retry_preserves_timestamp": stable,
         "bulk_no_op": bulk_stable,
     }
+    if overlap_stable is not None:
+        result["overlapping_requests"] = verify_overlapping_actions(
+            connection, client, owner, bookmark, incremental_ids, overlap_stable
+        )
+    return result
 
 
 def verify_single_actions(client, bookmark, incremental_ids, stable):
@@ -162,13 +170,87 @@ def run_bulk_action(connection, browser, route, action, bookmark_ids):
     assert len(updates) == 1, "Batch update must retain one SQL update"
 
 
+def finish_api_request(client, endpoint):
+    from django.db import connections
+
+    try:
+        return client.post(endpoint).status_code
+    finally:
+        connections.close_all()
+
+
+def overlap_bulk_and_api(connection, browser, client, bookmark, action, route, target):
+    from bookmarks.api.routes import BookmarkViewSet
+    from django.test import Client
+
+    loaded, resume = Event(), Event()
+    get_object = BookmarkViewSet.get_object
+
+    def pause_after_read(view):
+        record = get_object(view)
+        if view.action == action:
+            assert record.pk == bookmark.pk and record.is_archived != target
+            loaded.set()
+            assert resume.wait(10), "The intervening requests did not finish"
+        return record
+
+    detail = f"/api/bookmarks/{bookmark.pk}/"
+    delayed_client = Client(**client.defaults)
+    with patch.object(BookmarkViewSet, "get_object", pause_after_read), ThreadPoolExecutor(1) as pool:
+        delayed = pool.submit(finish_api_request, delayed_client, f"{detail}{action}/")
+        try:
+            assert loaded.wait(10), "The API did not load the bookmark"
+            run_bulk_action(connection, browser, route, action, [bookmark.pk])
+            bookmark.refresh_from_db()
+            assert bookmark.is_archived == target and bookmark.date_modified > NOW
+            bulk_time = bookmark.date_modified
+            title = f"Saved while {action} was in flight"
+            edit = client.patch(detail, {"title": title}, content_type="application/json")
+            assert edit.status_code == 200
+            bookmark.refresh_from_db()
+            edited = bookmark.date_modified
+            assert bookmark.title == title and bookmark.is_archived == target and edited > bulk_time
+        finally:
+            resume.set()
+        assert delayed.result(timeout=10) == 204
+    bookmark.refresh_from_db()
+    return edited, title
+
+
+def verify_overlapping_actions(connection, client, owner, bookmark, incremental_ids, stable):
+    from bookmarks.models import Bookmark
+    from django.test import Client
+
+    browser = Client(HTTP_HOST="localhost")
+    browser.force_login(owner)
+    outcomes = {}
+    expected = {
+        "right_state": True,
+        "edit_timestamp_preserved": stable,
+        "concurrent_edit_preserved": stable,
+        "absent_from_incremental": stable,
+    }
+    for action, target, route in (("archive", True, "index"), ("unarchive", False, "archived")):
+        Bookmark.objects.filter(pk=bookmark.pk).update(is_archived=not target, date_modified=NOW)
+        edited, title = overlap_bulk_and_api(connection, browser, client, bookmark, action, route, target)
+        outcomes[action] = {
+            "right_state": bookmark.is_archived == target,
+            "edit_timestamp_preserved": bookmark.date_modified == edited,
+            "concurrent_edit_preserved": bookmark.title == title,
+            "absent_from_incremental": bookmark.pk not in incremental_ids(target, edited),
+        }
+        assert outcomes[action] == expected, outcomes
+    return outcomes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkout", type=Path)
-    parser.add_argument("variant", choices=("baseline", "single", "batch"))
+    parser.add_argument("variant", choices=("baseline", "single", "batch", "overlap"))
     args = parser.parse_args()
     single_stable = args.variant != "baseline"
-    bulk_stable = args.variant == "batch"
+    bulk_stable = args.variant in {"batch", "overlap"}
+    overlap_stable = {"batch": False, "overlap": True}.get(args.variant)
     checkout = args.checkout.resolve()
     revision = subprocess.check_output(
         ["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True
@@ -200,10 +282,10 @@ def main():
             before = seed_legacy(connection)
             connection.close()
             copy_database(database, backup)
-            result = verify_upgrade(connection, before, single_stable, bulk_stable)
+            result = verify_upgrade(connection, before, single_stable, bulk_stable, overlap_stable)
             connection.close()
             copy_database(backup, database)
-            assert verify_upgrade(connection, before, single_stable, bulk_stable) == result
+            assert verify_upgrade(connection, before, single_stable, bulk_stable, overlap_stable) == result
         finally:
             connection.close()
         print(json.dumps({"variant": args.variant, "restored_backup_replayed": True, **result}))

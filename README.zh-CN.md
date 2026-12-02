@@ -42,7 +42,7 @@ BeaverLoop 帮你把现有软件里能复现的问题变成可以审阅的改动
 | Agent 小镇会话状态 | 一个工具结束就清掉另一个工具的等待提示。结束会话还会漏计完成次数，或隐藏仍在运行的任务。 | 首轮保留等待提示。第二轮重验提示，确认完成只计一次，并保留仍在运行的任务。 | [从公开项目入口复跑](examples/agent_town/README.md) |
 | Agent 小镇回放 | 空列表和 503 都显示同一条提示。 | 页面区分失败和空列表，支持键盘重试，加载期间重复触发只发 1 次请求。 | [浏览器重放](examples/agent_town_replay/README.md) · [逐组结果](examples/agent_town_replay/evidence/results.json) |
 | Agent 小镇减少动效 | 开启减少动效后，等待标记仍每 0.9 秒跳动，通知仍滑动 0.3 秒。 | 标记静止，通知直接出现和消失。第二轮重查了标记，普通模式保留原动效。 | [浏览器重放](examples/agent_town_motion/README.md) |
-| Linkding 书签归档与恢复 | 重复请求刷新时间戳，导致增量同步再次取得同一书签。 | 单条和批量操作只更新实际改变状态的记录，同时复验旧 SQLite 库升级和备份恢复。 | [三阶段重放](examples/linkding_archive/README.md) |
+| Linkding 书签归档与恢复 | 重复请求刷新时间戳。修好顺序重试后，交错的接口请求仍可能覆盖后来保存的标题。 | 单条与批量操作共用条件更新。归档和恢复均保住后来保存的内容，增量同步不会重复取得书签。四个阶段都复跑了旧 SQLite 库升级与备份恢复。 | [四阶段重放](examples/linkding_archive/README.md) |
 | JMESPath 词法分析 | 目标函数有 22 个分支决策。 | 候选降到 17 个。改前改后各有 991 项上游测试通过，均跳过同一项。 | [固定源码](https://github.com/jmespath/jmespath.py/tree/2812594e69d43098ef60f81f4efc404c071b0418) · [试跑记录](https://github.com/yuyongyan29-dev/beaverloop/pull/4) |
 | sqlparse 语句解析 | 语句分组和事务语句共有 3 项上游断言失败。 | 两轮后，480 项常规测试全部通过。第二轮重跑了首轮的分组检查。 | [用上游 pytest 测试重放](examples/sqlparse/README.md) |
 | BeaverLoop 自身 | 后续事件可能漏查已通过的回归，例行巡检可能排在运行错误之前。 | 已保存的试跑同时通过历史回归和紧急信号排序检查。 | [冻结检查](examples/self_host/config.py) · [逐组结果](benchmarks/reference-results.json) |

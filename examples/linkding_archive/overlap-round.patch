@@ -1,0 +1,40 @@
+diff --git a/bookmarks/services/bookmarks.py b/bookmarks/services/bookmarks.py
+index 8f60fb0..c4e4873 100644
+--- a/bookmarks/services/bookmarks.py
++++ b/bookmarks/services/bookmarks.py
+@@ -101,10 +101,11 @@ def unarchive_bookmarks(bookmark_ids: [int | str], current_user: User):
+
+
+ def _set_bookmark_archived(bookmark: Bookmark, is_archived: bool):
+-    if bookmark.is_archived != is_archived:
+-        bookmark.is_archived = is_archived
+-        bookmark.date_modified = timezone.now()
+-        bookmark.save()
++    bookmarks = Bookmark.objects.filter(id=bookmark.id, owner_id=bookmark.owner_id)
++    _update_archive_state(bookmarks, is_archived)
++    stored_state = bookmarks.values_list("is_archived", "date_modified").first()
++    if stored_state is not None:
++        bookmark.is_archived, bookmark.date_modified = stored_state
+     return bookmark
+
+
+@@ -112,10 +113,16 @@ def _set_bookmarks_archived(
+     bookmark_ids: [int | str], current_user: User, is_archived: bool
+ ):
+     sanitized_bookmark_ids = _sanitize_id_list(bookmark_ids)
++    bookmarks = Bookmark.objects.filter(
++        owner=current_user, id__in=sanitized_bookmark_ids
++    )
++    _update_archive_state(bookmarks, is_archived)
+
+-    Bookmark.objects.filter(
+-        owner=current_user, id__in=sanitized_bookmark_ids, is_archived=not is_archived
+-    ).update(is_archived=is_archived, date_modified=timezone.now())
++
++def _update_archive_state(bookmarks, is_archived: bool):
++    bookmarks.filter(is_archived=not is_archived).update(
++        is_archived=is_archived, date_modified=timezone.now()
++    )
+
+
+ def delete_bookmarks(bookmark_ids: [int | str], current_user: User):
