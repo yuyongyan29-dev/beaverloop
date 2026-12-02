@@ -121,6 +121,7 @@ class Round(TypedDict):
     number: int
     check: str
     event: str
+    signal: NotRequired[Event]
     summary: str
     before: str
     verified_checks: list[str]
@@ -588,7 +589,7 @@ class Engine:
                     **{
                         key: value
                         for key, value in row.items()
-                        if key not in {"changes", "preview_html"}
+                        if key not in {"changes", "preview_html", "signal"}
                     },
                     "paths": [change["path"] for change in row["changes"]],
                 }
@@ -1070,6 +1071,7 @@ class Engine:
             "number": len(state["rounds"]) + 1,
             "check": check["id"],
             "event": event["id"],
+            "signal": event,
             "summary": proposal["summary"][:1000],
             "before": observed(before),
             "verified_checks": sorted(protected | {check["id"]}),
@@ -1149,6 +1151,19 @@ class Engine:
             current = recent + current
         state["guard_collisions"] = current
         self.activity(state, message)
+
+    def review_evidence(self, number: int) -> dict[str, object]:
+        state = self.load()
+        rows = state["rounds"]
+        if not 1 <= number <= len(rows):
+            raise LoopError("Choose a round listed by status.")
+        row = rows[number - 1]
+        return {
+            "base": state["base"],
+            "signal": row.get("signal") or self.round_event(row),
+            "missing_check_outputs": sorted(set(row["verified_checks"]) - row.get("verification", {}).keys()),
+            **{key: value for key, value in row.items() if key not in {"summary", "preview_html"}},
+        }
 
     def preview(self, number: int) -> Path:
         rows = self.load()["rounds"]

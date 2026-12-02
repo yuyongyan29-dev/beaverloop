@@ -16,7 +16,7 @@
       "kinds": ["return-to-trial", "check-evidence"],
       "paths": ["src/self_improve/check_evidence.py"],
       "when": "摘要把候选清单、无改动或旧版通过当成本次验收。",
-      "evidence": ["停止后只读复核通过、条件缺失、两次结果不同和未触发。", "换版读新提交的实跑输出，退回读最新重放。写入中断标待恢复。逐轮核对实际输出和状态。"],
+      "evidence": ["停止后只读复核通过、条件缺失、两次结果不同和未触发。", "换版读新提交的实跑输出，退回读最新重放。写入中断标待恢复。连续两轮改同一文件时，逐轮核对保存的改前改后内容、触发信号和实际检查输出，旧记录缺失的输出逐项列出。"],
       "sources": ["https://github.com/yuyongyan29-dev/beaverloop/blob/fbce824dfb27b1a88b6849a4dc03566bd67d53d8/src/self_improve/engine.py#L610-L639"]
     },
     {

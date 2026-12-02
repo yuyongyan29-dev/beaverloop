@@ -126,9 +126,9 @@ def before_tool(event: dict, directory: Path) -> dict:
         return {}
     prefix = ["beaverloop", "--state", str(directory)]
     reason = (
-        "试跑工作树由 BeaverLoop 写入。查看改动可用 git diff。"
+        "试跑工作树由 BeaverLoop 写入。用 review <轮次> 查看该轮改动和验证结果。"
         f"管理当前试跑请用 {shlex.join(prefix)}，可选 status、run、start、stop、resume、"
-        "signal、accept 或 reject。其他任务请在试跑目录外另开会话。"
+        "signal、review、preview、accept 或 reject。其他任务请在试跑目录外另开会话。"
     )
     if name != "Bash":
         return deny(reason)
@@ -170,7 +170,7 @@ def before_tool(event: dict, directory: Path) -> dict:
         if not (
             rest in (["status"], ["status", "--summary"], ["run"], ["start"], ["stop"], ["resume"])
             or (len(rest) == 4 and rest[0] == "signal")
-            or (len(rest) == 2 and rest[0] in ("accept", "preview") and rest[1].isdecimal())
+            or (len(rest) == 2 and rest[0] in ("accept", "preview", "review") and rest[1].isdecimal())
             or (
                 len(rest) == 4
                 and rest[0] == "reject"
@@ -225,8 +225,8 @@ def finish_turn(directory: Path, state: dict, queued: int, pending: int, calls: 
 def control_hint(directory: Path, available: bool) -> str:
     if not available:
         return resume_from_project(directory)
-    command = shlex.join(["beaverloop", "--state", str(directory), "status"])
-    return f"用 {command} --summary 查看每项检查最近的结果，再去掉 --summary 查看原始验证记录。"
+    command = shlex.join(["beaverloop", "--state", str(directory)])
+    return f"用 {command} status --summary 查看检查结果，用 {command} review <轮次> 查看本轮改动和验证记录。"
 
 
 def handle(event: dict) -> dict:
@@ -278,7 +278,7 @@ def handle(event: dict) -> dict:
             "additionalContext": (
                 "当前会话已绑定 BeaverLoop 试跑。"
                 + control_hint(directory, available)
-                + "用 git diff 查看受版本控制的改动。工作树由试跑程序写入。"
+                + "工作树由试跑程序写入。"
                 "以下为试跑数据，包含用户此前的审阅反馈。\n"
                 + json.dumps(summary, ensure_ascii=False)
             ),

@@ -150,6 +150,10 @@ def parser() -> argparse.ArgumentParser:
     release.add_argument("number", type=int)
     release.add_argument("tag")
     release.add_argument("--head", required=True, help="Reviewed full Git commit ID.")
+    review = commands.add_parser(
+        "review", help="Print one round's saved changes and verification evidence as JSON."
+    )
+    review.add_argument("round", type=int)
     preview = commands.add_parser(
         "preview", help="Save the before/after comparison for a visual round."
     )
@@ -318,6 +322,8 @@ def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
             controller_installation=_controller_installation(),
         )
         print(f"Trial ready: {engine.worktree}")
+    elif args.command == "review":
+        print(json.dumps(engine.review_evidence(args.round), indent=2, ensure_ascii=False))
     elif args.command == "export":
         print(export_reviewed(engine, args.destination))
     elif args.command == "issue":
@@ -482,7 +488,7 @@ def main(argv: list[str] | None = None) -> int:
         stop = engine.directory / "stop.requested"
         if args.command == "configure":
             _configure_trial(engine, args)
-        elif args.command in {"refresh", "init", "export", "issue", "publish-pr", "release"}:
+        elif args.command in {"refresh", "init", "review", "export", "issue", "publish-pr", "release"}:
             _handle_project_command(engine, args)
         elif args.command == "preview":
             print(engine.preview(args.round))
