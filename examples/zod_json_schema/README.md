@@ -36,20 +36,13 @@ probe() {
 
 ## 重放两轮结果
 
-重放使用已验证的补丁，在单独的临时副本上执行，无需模型账户。正常的失败会显示 `FAIL` 并返回 1，运行环境错误会显示 `UNCONFIRMED` 并返回 77。
+从仓库根目录执行。控制器用已保存的补丁重放，无需模型账户。脚本另外提交一份只修字符串匹配的反例，确认它会被首轮的空元组检查拦住，并验证原工作树仍保留首轮修复。通过的两轮会导出为本地提交，导出后再次调用 Zod 公开接口。脚本结束时移除本次临时副本。
 
 ```bash
-cp -R "$trial/project/packages" "$trial/source/packages"
-cp "$trial/project/package.json" "$trial/source/package.json"
-probe "$trial/source" tuple        # FAIL
-probe "$trial/source" pattern      # FAIL
-git -C "$trial/source" apply "$example/round-1.patch"
-probe "$trial/source" tuple        # OK
-probe "$trial/source" pattern      # FAIL
-git -C "$trial/source" apply "$example/round-2.patch"
-probe "$trial/source" tuple        # OK
-probe "$trial/source" pattern      # OK
+uv run --no-project --with . python examples/zod_json_schema/replay.py "$trial/source"
 ```
+
+输出应包含 `Pattern-only proposal | tuple: FAIL`、`After rejection | tuple: OK`，以及 `Export` 的两条 `OK`。如果本机缺少 Node 或隔离环境无法运行检查，脚本会报出当前阶段，退出时不给通过结论。
 
 ## 从原版重新试跑
 
