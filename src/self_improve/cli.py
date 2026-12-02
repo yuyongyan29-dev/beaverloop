@@ -62,7 +62,7 @@ def parser() -> argparse.ArgumentParser:
         "verify-templates",
         help="Check declared WeChat template states at one commit without a trial.",
     )
-    verify.add_argument("repo", type=Path, nargs="?", default=Path("."))
+    verify.add_argument("repo", type=Path, nargs="?", default=Path())
     verify.add_argument("--revision", default="HEAD")
     verify.add_argument("--config", type=Path, required=True)
     initialize = commands.add_parser("init", help="Create a trial from a committed Git version.")
