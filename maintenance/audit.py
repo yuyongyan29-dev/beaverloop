@@ -27,6 +27,8 @@ MAX_BYTES = 2_000_000
 MAX_FILES = 600
 TRUSTED_FILES = {
     "AGENTS.md",
+    "CLAUDE.md",
+    "QWEN.md",
     "src/self_improve/lessons.py",
     "setup.py",
     "setup.cfg",

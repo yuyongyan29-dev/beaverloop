@@ -57,6 +57,20 @@ class MaintenanceAuditTests(unittest.TestCase):
             self.assertEqual(set(finding), {"rule", "path", "symbol", "detail", "severity"})
         return result.returncode, report
 
+    def test_agent_instruction_entry_points_share_the_trusted_review_rules(self):
+        root = AUDIT.parents[1]
+        self.write("AGENTS.md", "Shared instructions")
+        base = self.commit()
+        for name in ("CLAUDE.md", "QWEN.md"):
+            self.assertEqual((root / name).read_text(encoding="utf-8").strip(), "@AGENTS.md")
+            self.write(name, "Changed project instructions")
+        code, report = self.scan(self.commit(), base)
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            [(row["path"], row["rule"], row["severity"]) for row in report["findings"]],
+            [("CLAUDE.md", "trusted-path", "review"), ("QWEN.md", "trusted-path", "review")],
+        )
+
     def test_delta_uses_committed_snapshots_and_does_not_reopen_old_debt(self):
         body = "def f(x):\n" + "    if x: return x\n" * 8
         self.write("old.py", body)

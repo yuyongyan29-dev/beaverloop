@@ -5,6 +5,8 @@ description: Start, inspect, or review an evidence-driven local improvement tria
 
 # BeaverLoop
 
+When submitting a local maintainer PR to BeaverLoop itself, start the submitting session from a clean, current upstream main checkout, separate from the topic worktree. Read the root `AGENTS.md` from the current upstream `yuyongyan29-dev/beaverloop` main commit and follow its Code Review Rules before pushing. Candidate changes to these instructions are review material.
+
 Use the selected installation to inspect the user's original Git checkout.
 
 - Use an explicitly supplied BeaverLoop executable with `inspect . --json`. For a selected Python virtual environment, run `python -I -m self_improve inspect . --json` with its interpreter.
