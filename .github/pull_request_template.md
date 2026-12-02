@@ -1,13 +1,13 @@
-## 改了什么
+## What changed?
 
-<!-- 哪个使用场景会有变化？如果已有问题单，可以附上编号。 -->
+<!-- Which use case changes for the user? Link an existing issue where applicable. -->
 
-## 验证结果
+## What did you verify?
 
-<!-- 写下实际做过的操作和看到的结果。修复问题时，请说明改前如何复现、改后怎样，以及哪些原有行为也复验过。文档改动可以写从哪个入口照着走了一遍。 -->
+<!-- Describe the actions you actually took and the results you observed. For behavior fixes, show the failure before, the result after, and which existing behavior you rechecked. For documentation, name the entry point and the instructions you followed. -->
 
-<!-- 如果发现旧检查漏了一种情况，请说明现在怎样能发现它。 -->
+<!-- If an existing check missed this case, explain how it is now detected. -->
 
-## 还有哪些情况需要验证（如有）
+## What still needs verification?
 
-<!-- 写下仍需验证的平台、输入或步骤，以及原因。 -->
+<!-- List any platforms, inputs, or steps you could not verify and why. -->

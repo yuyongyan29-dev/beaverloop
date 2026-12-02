@@ -4,6 +4,10 @@
 
 English · [简体中文](README.zh-CN.md)
 
+BeaverLoop turns reproducible problems in existing software into changes you can review. It checks the project's current behavior, asks Codex, Pi, or OMP for a scoped change in a separate Git worktree, and reruns saved checks before showing you the result.
+
+[Quick start](#quick-start) · [Replay the report example](#replay-the-report-example) · [Before and after](#before-and-after) · [Assistant setup](#use-with-your-assistant) · [Start a local trial](#start-a-local-trial) · [Use your own checks](#use-your-own-checks) · [Review and continue](#review-and-continue) · [Contribute](#contributing)
+
 ## Quick start
 
 ### Read-only diagnosis
@@ -22,15 +26,11 @@ The inventory reads the committed version. It lists entry points, test files, ca
 
 You can pass a committed entry file directly, for example `beaverloop inspect server/index.js --json`. The report records it as `selected_entry` and identifies its checkout and revision.
 
-**Run existing offline tests in a temporary copy.** Export the exact commit from the report's `revision` to a temporary directory outside the checkout. Run the project's documented offline test command there, or use the standard runner for a recognized Python `unittest` or Node.js `node:test` file. If inspection finds no supported checks, report why zero ran. If a candidate is blocked, say what it needs.
+**Run existing offline tests in a temporary copy.** Export the exact commit from the report's `revision` to a temporary directory outside the checkout. Run the project's documented offline test command there, or use the standard runner for a recognized Python `unittest`, `pytest`, or Node.js `node:test` file. If inspection finds no supported checks, report why zero ran. If a candidate is blocked, say what it needs.
 
 Inspection also lists TypeScript suites and type-test files, plus explicit file targets in the root and nested `package.json` files. It reports committed targets, including files named by conditional exports. To run a TypeScript suite, [configure the project's own test command](#use-your-own-checks).
 
 **Report the results in plain language.** Say what the scan found, which tests actually ran and how they turned out, and what remains unconfirmed.
-
-BeaverLoop turns reproducible problems in existing software into changes you can review. It checks the project's current behavior, asks Codex, Pi, or OMP for a scoped change in a separate Git worktree, and reruns saved checks before showing you the result.
-
-[Replay the report example](#replay-the-report-example) · [Before and after](#before-and-after) · [Assistant setup](#use-with-your-assistant) · [Start a local trial](#start-a-local-trial) · [Use your own checks](#use-your-own-checks) · [Review and continue](#review-and-continue) · [Contribute](#contributing)
 
 ## Before and after
 
@@ -150,7 +150,7 @@ Give each real event a stable ID so retries of the same event are deduplicated. 
 ## Review and continue
 
 - Use `beaverloop configure --add-check /path/to/check.json` when you discover another behavior to verify. The file holds one object in the same form as a `checks` entry. Use a new check ID, then queue a signal that matches its `on` value. A native pytest check first seals its cases and inputs against the committed project. Accepted rounds, previously frozen checks and the approved edit scope carry forward.
-- Use `status` to see the trial worktree, baseline evidence, verified checks, pending rounds, and model calls. `status --summary` shows each check's last result, the event that produced it, and any missing evidence, including trials that made no changes. Use `beaverloop review 1` (or `beaverloop --state ~/trial-my-app review 1` for the example above) to give a fresh reviewer the first round’s saved file contents before and after the edit, its signal and recorded check outputs. Later edits to the same file are excluded. Reading the evidence preserves the round’s review status. Use `accept 1` to mark a round reviewed or `reject 1 --reason '…'` to remove it and replay applicable later rounds. If a replay is blocked, `status --summary` shows the changed file or failed check, and `status` keeps the observed result under `replay_failure`.
+- Use `status` to see the trial worktree, baseline evidence, verified checks, pending rounds, and model calls. `status --summary` shows each check's last result, the event that produced it, and any missing evidence, including trials that made no changes. With BeaverLoop installed from this source checkout, use `beaverloop review 1` (or `beaverloop --state ~/trial-my-app review 1` for the example above) to read the first round’s saved before-and-after file contents, signal, and check outputs. It reads that round’s own evidence and preserves its review status. With the published v0.3.4, use `status` for recorded results and inspect the trial worktree for the current diff. Use `accept 1` to mark a round reviewed or `reject 1 --reason '…'` to remove it and replay applicable later rounds. If a replay is blocked, `status --summary` shows the changed file or failed check, and `status` keeps the observed result under `replay_failure`.
 - The default review limit is three pending rounds. Repeated failures cool down, and changes that repeatedly break earlier checks in overlapping files pause the controller. Use `resume` after reviewing the reason. An interrupted verification resumes from its saved attempt. Set a budget with `configure --daily-calls 3 --max-pending 2`. After the model budget is exhausted, a confirmed failure remains queued for a proposal while other signals can finish their offline checks. If the selected coding assistant is missing, verified failures wait for it on the same queue and independent checks can still finish.
 - Checks can refer to reusable `cases` for retries, explicit empty values, latency, form navigation, and empty states. Use `status-motion` for notifications or [`keyboard-motion`](examples/animate_css/README.md) for keyboard playback. Use `related` to recheck similar entry points and `area` plus `preview` to review an offline before-and-after HTML preview. Use `preview 1` after the candidate passes. Open the preview file in a browser. Each version can use the full window width for comparison at the same breakpoint. The side-by-side mode stacks on narrow screens. Tab and arrow keys switch between versions and preserve each version's expanded state. Project scripts stay disabled.
 - When the source gains commits, the watcher can start a new worktree and carry forward repeatable regressions, feedback, and the current day's usage. Pending review or manual edits can hold the transition. If a new revision makes earlier evidence uncertain, the status lists checks awaiting fresh evidence. A check that passes again on the committed baseline protects later changes even if no patch was needed. An explicit historical commit pins the starting point. While the local controller is running, both pinned and following trials can run scheduled checks once per UTC day after the start date. A worktree handoff keeps today's check due or already completed. Use an explicit old state directory to review or export historical rounds.
@@ -179,7 +179,7 @@ Codex is the default. Use `--host pi` or `--host omp` to choose the assistant. A
 
 ## Contributing
 
-Start with [the contribution guide](CONTRIBUTING.md) for public reproductions, verification, and the merge process. Include a small reproducible example, your version, and the expected output when [reporting a usage problem](https://github.com/yuyongyan29-dev/beaverloop/issues/new?template=usage-problem.yml).
+Start with [the contribution guide](https://github.com/yuyongyan29-dev/beaverloop/blob/main/CONTRIBUTING.md) for public reproductions, verification, and the merge process. Include a small reproducible example, your version, and the expected output when [reporting a usage problem](https://github.com/yuyongyan29-dev/beaverloop/issues/new?template=usage-problem.yml).
 
 Open a pull request from a fork branch based on current `main`. Include the before-and-after behavior, the checks you ran, and any coverage gaps. Use public test data and keep credentials and private project files out of reproductions.
 
@@ -192,4 +192,4 @@ python -m unittest discover -s tests -v
 
 Continuous integration tests the first install on macOS, Linux, and Windows. To replay that check locally, install `uv` and `hatchling` in the development environment and set `BEAVERLOOP_UV_SMOKE=1` when running the tests.
 
-BeaverLoop uses its own maintenance loop to check code debt and review evidence. A repeated cleanup links to the original request in the maintenance summary and the run moves on to the next candidate. For a local trial of this repository with its GitHub origin configured, use `beaverloop start --github yuyongyan29-dev/beaverloop`. Stop a running local trial before restarting it with GitHub polling enabled. [Maintenance guide](maintenance/README.md) · [Product requirements](PRD.md) · [MIT license](LICENSE)
+BeaverLoop uses its own maintenance loop to check code debt and review evidence. A repeated cleanup links to the original request in the maintenance summary and the run moves on to the next candidate. For a local trial of this repository with its GitHub origin configured, use `beaverloop start --github yuyongyan29-dev/beaverloop`. Stop a running local trial before restarting it with GitHub polling enabled. [Maintenance guide (简体中文)](maintenance/README.md) · [Product requirements](PRD.md) · [MIT license](LICENSE)

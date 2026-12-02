@@ -1,203 +1,205 @@
-# BeaverLoop 产品需求文档
+# BeaverLoop product requirements
 
-**v0.5 · 自循环技能与插件最优解定稿**
+English · [简体中文](https://github.com/yuyongyan29-dev/beaverloop/blob/main/PRD.zh-CN.md)
 
-## 1. 产品目标
+**v0.5 · Product design for the self-improvement skill and plugin**
 
-做一个安装即用的**软件自我改进技能与插件**，让用户开启一次后，自己的编程助手就能持续**自己发现问题、自己动手修复、自己独立核验，并自动推进下一轮**，不再每做完一步就停下来等用户给下一句提示词。
+## 1. Product goal
 
-首批用户是已经做出可运行 Web 应用、接口服务或命令行工具的个人开发者和小团队。他们可以说「这里用着别扭」「导出有时会重复」「接口有点慢」，也可以只指定项目入口。插件负责把模糊感受和运行线索转成可复现、可对比、能跨轮积累的改进闭环。
+Build an installable **software self-improvement skill and plugin**. Enable it once so a coding assistant can keep discovering issues, making repairs, verifying them independently, and starting the next round without waiting for a new prompt at every step.
 
-普通编程助手给一条好提示也能做一轮检查。这个产品要证明的核心价值是：**从第二轮起，依靠独立隔离、改前锁定验收、回归集持续变厚、失败记忆与用户偏好沉淀，它能比“定时重复发一条强提示词”解决更多真实问题、不把以前修好的再改坏、不反复犯同样的错，并把需要人工介入的次数压到最低。**
+The first users are individual developers and small teams with a runnable web app, API, or CLI. They may report a confusing workflow, duplicate exports, or a slow endpoint, or provide just the project entry point. BeaverLoop turns those observations into reproducible checks, comparable results, and improvements that carry forward.
 
-## 2. 用户怎么用
+A good prompt can produce one useful pass. Starting in round two, the product must show whether isolated execution, frozen checks, accumulating regressions, failure history, and user preferences can repair more real issues, preserve earlier fixes, avoid repeating mistakes, and reduce manual intervention compared with repeated scheduled prompts.
 
-| 时刻 | 用户看到什么 | 系统做什么 |
+## 2. User workflow
+
+| Stage | What users see | What the system does |
 | --- | --- | --- |
-| 首次启用 | 在当前编程工具里启用插件或触发技能，选择允许改进的范围、默认预算和待审上限（默认 3 轮）。系统自动创建独立工作树，并明示支持全链路隔离还是只读降级验证 | 检查工作树运行条件（端口、测试配置、写入隔离）。环境齐备跑全链路隔离验证；缺少隔离数据库等条件时自动降级为只读验证与单测补全，同时列清解锁全链路所需的最小配置 |
-| 自主循环 | 在原有编程助手对话和工作区状态里，直接看到每一轮的发现、改动、改前改后对比证据，以及系统是继续下一轮还是暂停等待 | 按“侦察 → 改前复现锁定 → 独立工作树试改 → 只读核验 → 沉淀防线”跑完一轮后，自动带着精简上下文拉起下一轮；每轮形成可单独撤回的本地改动记录；显式导出时，每个已审轮次生成一个提交 |
-| 审核与反馈 | 对工作树里攒好的改动逐轮采纳、合并，或直接退回某一轮并留一句话原因（例如“这个页面故意保持极简，别加吸顶栏”） | 采纳则保留该轮和回归检查，显式导出后可合并；若用户在多轮中退回中间某一轮，系统自动剔除该轮并重放其余轮次再复测，同时把退回原因记入长期偏好边界，后续不再重复提同类方案 |
-| 暂时停下等待 | 清楚看到停下来的原因：全部检查通过且无新信号、待审改动已满上限、连续失败冷却，或预算已用完 | 没有新变更、新异常或新反馈时安静等待，收到新信号再唤醒。模型额度用尽时，需提案的失败保留在队列，其他信号仍可完成各自的离线检查 |
-| 变更授权或中断 | 可随时调整目标、暂停、恢复或撤销权限；若中断或额度耗尽，恢复后接着走 | 中断重启先核对工作树、未完轮次和远端分支状态；恢复后沿用已验证状态继续，不重复开同一合并请求 |
+| First use | Enable the plugin or skill in the coding assistant. Select the edit scope, budget, and pending-review limit of three rounds by default. The system creates an isolated worktree and explains whether full isolation or read-only verification is available. | Check ports, test configuration, and write isolation. Run fully isolated verification when ready. If a dependency such as an isolated database is missing, use read-only verification and unit-test coverage and list the minimum setup needed. |
+| Autonomous rounds | The current assistant and workspace show findings, changes, before-and-after evidence, and whether the loop continues or waits. | Discover, reproduce, freeze the check, propose in an isolated worktree, verify read-only, and retain regressions. Start the next round with concise context. Each round is independently reversible and becomes one commit on explicit export after review. |
+| Review and feedback | Accept a round, export for merge, or reject a round with a reason such as keeping a page deliberately minimal. | Keep accepted changes and regressions. Remove a rejected middle round, replay and retest later rounds, and carry the rejection reason into future decisions. |
+| Waiting | Show whether checks passed with no new signal, the review queue is full, repeated failures are cooling down, or the budget is exhausted. | Wait quietly for changes, failures, or feedback. When the model budget is exhausted, retain signals that need proposals and continue independent offline checks where possible. |
+| Authorization changes or interruption | Change the goal, pause, resume, or revoke permission. | On restart, reconcile the worktree, unfinished rounds, and remote branches. Resume from verified state and reuse the existing PR for the same change. |
 
-用量沿用用户自己的编程助手与账户。系统默认强制开启单轮开销与每日总额度上限，同时设定连续试改与待审积压上限，防止无人值守时失控消耗。
+Usage belongs to the user's coding assistant and account. The system enforces per-round and daily budgets, consecutive-attempt limits, and pending-review limits by default.
 
-## 3. 自循环怎么运行
+## 3. How the self-improvement loop runs
 
-为了防止长对话上下文膨胀、防止编程助手“自己改松测试凑通过”、防止无信号时反复改界面，循环拆成**新鲜上下文执行 + 确定性控制面守门**：
+A fresh context handles each round. A deterministic controller limits scope and verifies results. This keeps long conversations from expanding indefinitely, protects tests from edits intended to manufacture a pass, and avoids unnecessary interface changes when there is no new signal.
 
 ```mermaid
 flowchart TD
-    A["启用一次：建独立工作树与初始项目地图"] --> B["侦察分诊：结合信号、变更与运行观察挑 1 个候选"]
-    B --> C{"存在高价值候选且未达待审/预算上限？"}
-    C -->|否| I["当前候选等待；只受模型额度限制时，独立离线检查仍可运行"]
+    A["Enable once: create an isolated worktree and map the project"] --> B["Select one candidate from signals, commits, and runtime evidence"]
+    B --> C{"Candidate within budget and review limits?"}
+    C -->|No| I["Wait on the candidate. Independent offline checks can continue when only model usage is limited."]
     I --> B
-    C -->|是| D["先稳稳复现：在只读区冻结改前检查与基线指标"]
-    D --> E{"复现稳定？"}
-    E -->|否| J["放弃盲改：记录不可复现原因，换下一个候选"]
-    E -->|是| F["新上下文隔离试改（钩子拦截越界修改只读检查与主干）"]
-    F --> G{"冻结检查变绿 + 全量历史回归通过 + 改动未越界？"}
-    G -->|通过| K["保留可撤回的本地轮次，该检查加入回归集，更新项目地图"]
-    G -->|未通过| L["复位工作树，失败指纹+1（连败两次锁定冷却）"]
-    K --> M{"属于客观修复还是主观体验？"}
-    M -->|客观修复/性能| B
-    M -->|体验交互提案| N["保留 1~2 个可对比预览供用户二选一，暂停同区域继续改造"]
+    C -->|Yes| D["Reproduce and freeze the baseline in read-only verification"]
+    D --> E{"Stable reproduction?"}
+    E -->|No| J["Record why it cannot be reproduced and move on"]
+    E -->|Yes| F["Propose in a fresh isolated context with the verifier and main protected"]
+    F --> G{"Frozen check and regressions pass, edits in scope?"}
+    G -->|Pass| K["Keep a reversible round, add the regression, and update the project map"]
+    G -->|Fail| L["Restore the worktree and record failure. Cool down after two equivalent failures."]
+    K --> M{"Objective repair or experience proposal?"}
+    M -->|Objective| B
+    M -->|Experience| N["Offer one or two previews and wait for approval in that area"]
     J --> B
     L --> B
     N --> B
 ```
 
-### 从业务目标或产品入口开始
+### Start with a business goal or product entry point
 
-使用者可以说明业务目标，也可以只提供一个已经可访问的产品或项目入口。BeaverLoop 先读现有入口、测试、项目约定和已确认的偏好，定位核心任务，从实际观察中建立可重跑的检查。指定关注方向时优先调查该方向，遇到跨层问题仍沿实际请求、数据和依赖追踪根因。缺少业务身份、测试数据或隔离环境时，记录已经确认的现象和待验证项。
+Users can describe a business goal or provide an accessible product or project entry point. BeaverLoop reads entry points, tests, project conventions, and confirmed preferences. It identifies the main task and builds repeatable checks from observations. A selected focus affects investigation order. Cross-layer issues still follow real requests, data, and dependencies to their root cause. Record confirmed observations and outstanding checks when an account, test data, or isolation is missing.
 
-从已提交的本地入口文件开始时，只读诊断记录指定文件、所在项目和提交号。候选检查仍以实际运行结果为准。
+For a committed local entry file, read-only diagnosis records the file, project, and commit. Candidate checks become evidence after execution.
 
-关注方向与允许修改的范围独立设置。关注方向决定先观察什么、采用哪些项目约定和验收方法。修改只能留在已授权的路径和隔离环境中。必要的跨层修改超出范围时，控制器保留调查结论和候选方案。每轮记录改前现象、测试环境、检查条件、实际结果和本轮决定。只有适用的独立验收通过后，才能把结果记为已验证并加入后续回归检查。模型换了也从同一份试跑记录读取已确认的设计方向和历史检查。新问题在首轮以后才出现时，可在当前试跑追加独立编号的检查。原有验收条件和授权范围继续沿用，已通过的旧回归必须在下一份候选上复查。
+Focus and edit permission are separate. Focus determines where to look first and which conventions and verification methods to load. Edits stay within authorized paths and isolation. If a required cross-layer change exceeds that scope, keep the findings and candidate. Every round records the baseline, environment, check conditions, results, and decision. An independent pass is required before marking a result verified and adding it to regressions. Model switches read the same confirmed design direction and historical checks. Add newly discovered behavior to the current trial under a unique check ID. Keep the original contract, scope, and passing regressions on the next candidate.
 
-### 为什么这套循环不会退化成“空转脚本”
+### When the loop acts and when it waits
 
-1. **按信号分层入场，首次主动走查、平时没信号真休眠。** 首次启用或到达巡检周期时，系统会先沿着真实入口把核心任务走一遍，找出能复现的真实问题并立住基础回归防线。日常运行按三层优先级排队：第一层是硬异常（报错日志、失败测试、新提交带来的回归、用户反馈）；第二层是可量化退化（耗时变慢、重复写入、缺失超时重试或错误恢复）；第三层是主动走查发现的明显顺手度痛点（缺失加载/空状态/键盘焦点、多步操作可精简）。当这些线索清空后，系统保持安静等待，不硬找小毛病改。
-2. **改前必须先复现，验证区物理隔离防作弊。** 试改前必须先跑出稳定复现（或客观基线耗时）并算出哈希值存进只读检查区。进入试改阶段后，插件的生命周期钩子在工具层拦截任何对只读检查区、失败账本和用户主干分支的写入；改完后由独立验证程序重跑冻结检查、全量历史回归集以及越界核查，不以编程助手的口头自述为准。
-3. **客观修复与体验优化分轨验收。** 故障修复、数据防重、性能提速走客观全自动闭环，验证通过就继续下一轮；视觉布局或交互改动（例如长页面增加吸顶章节导航或抽屉目录）每次最多产出 1 到 2 个可运行对比预览并守住基础功能不断裂，放入待审队列由用户拍板，避免 AI 自己来回推翻重改。
-4. **每轮使用新鲜上下文，状态靠四层记忆跨轮接续。** 下一轮不拖着前面十几轮的聊天流水账跑，而是由控制器把精简后的「项目运行地图 + 候选描述 + 冻结检查 + 禁忌偏好」装配进全新的子任务或无头会话里执行。跨轮积累的四层记忆是：
-   - **项目活地图**：入口地址、启动与测试命令、模块分工、已知脆弱区域，随代码提交增量更新；
-   - **跨轮回归检查**：每轮通过的复现检查自动加入后续验收。新提交改变验收依据时，保留旧记录并列出待重新取证的检查。对重验中刚通过的检查，候选改完后也要再跑。在已提交版本上重新通过的检查，即使当轮无需改代码，也进入后续验收；
-   - **候选与失败指纹账本**：同一根因连续两轮失败自动进入冷却态，除非相关文件有新提交或出现全新证据，否则不再重复尝试；
-   - **用户偏好与禁区记忆**：从用户的采纳、退回理由沉淀出的项目规则，直接约束后续分诊。用户退回一个体验区域的方案后，项目跟进新提交时仍应跳过该区域，其他区域可继续提出方案。
-5. **四道防失控保护。** 待审队列上限（默认 3 个未审轮次即暂停新试改）、失败指纹两次冷却、震荡熔断（连续多轮反复改同一批文件或频繁踩坏旧回归测试时自动暂停并上报），以及单轮与日预算硬上限。
+1. **Prioritize real signals.** At startup or on a scheduled inspection, trace the core task through its real entry point and freeze reproducible failures. Prioritize errors, failing tests, new regressions, and user feedback. Then consider measurable degradation such as slow requests, duplicate writes, or failed recovery. Finally, consider clear usability issues such as missing loading states or keyboard focus. Wait when those signals are exhausted.
+2. **Reproduce before editing and isolate verification.** Freeze a stable failure or objective timing baseline and hash its inputs in a read-only verification area. Lifecycle hooks guard the verifier, failure history, and main branch during edits. Afterward, an independent verifier reruns the frozen check, existing regressions, and scope checks. The assistant's report is independent of the acceptance decision.
+3. **Use the appropriate acceptance path.** Objective checks cover defects, deduplication, and measured performance. When they pass, the loop can continue. For visual or interaction decisions, provide one or two runnable comparisons, check that core behavior still works, and let the user choose before iterating further on that area.
+4. **Start each round with fresh context and carry four kinds of project knowledge.** The controller supplies a concise project map, candidate, frozen checks, and confirmed constraints to a new task or headless session.
+   - **Project map.** Entry points, startup and test commands, module responsibilities, and fragile areas evolve with committed source.
+   - **Regressions.** Passing reproduction checks become later acceptance checks. If a commit changes the basis for a check, preserve the old result and mark it for re-verification. A check that passes again on committed source must protect later candidates, even when the current round needed no patch.
+   - **Candidates and failure fingerprints.** Two failed attempts on the same root cause enter a cooldown. A related source change or new evidence can make it eligible again.
+   - **User preferences and constraints.** Accepted or rejected proposals supply project-specific rules for later triage. A rejected area remains excluded across revisions, and other areas can still receive proposals.
+5. **Enforce four limits.** Cap pending reviews at three by default, cool down repeated failures, pause oscillation when attempts repeatedly touch the same files or break old checks, and enforce per-round and daily usage limits.
 
-## 4. 首版能改进哪些东西
+## 4. First-release scope
 
-首版聚焦**Web 应用、接口服务和命令行工具**（小程序及原生移动端因后台自动运行容器受限，延后到下一阶段）：
+Start with **web apps, API services, and command-line tools**. Mini programs and native mobile support follow when their unattended runtimes can be isolated.
 
-| 能力域 | 发现与改进重点 | 验收方式与轨道 |
+| Capability | What to investigate | How to verify |
 | --- | --- | --- |
-| 功能缺陷与异常恢复 | 主流程中断、表单校验与失败恢复、边界空值、权限与接口异常 | 轨道一（全自动）：改前稳定复现失败，改后核对真实产出与状态恢复 |
-| 数据一致性与重试防重 | 超时重试、并发重复写入、部分失败后状态残留 | 轨道一（全自动）：构造重放与重试条件，核对落库次数、产物唯一性与原流程 |
-| 性能与等待体验 | 冷启动、慢查询、慢接口、长任务缺少进度反馈或取消恢复 | 轨道一（全自动）：同条件同数据多次采样，对比耗时降幅超过波动门槛且结果不变 |
-| 界面顺手度与基础可用性 | 缺失加载/空数据/错误态、明显遮挡、键盘焦点丢失、长页面高频往返费力 | 轨道二（对比提案）：先过基础交互不断裂和无遮挡检查，再生成 1~2 版可预览方案待用户挑选；首版不做重型外部交互知识库，直接结合项目规范与通用可用性检查完成 |
-| 代码可维护性治理 | 只因真实改动暴露出的重复业务规则、循环依赖或测试阻塞 | 轨道一（受控范围）：原全部回归继续通过，且有明确衡量指标改善（如消除重复判断或解耦后改动文件数下降），不做无痛点的盲目重构 |
+| Defects and recovery | Broken workflows, form validation, empty inputs, permissions, and API failures | Objective path. Reproduce the failure, then verify actual output and restored state. |
+| Consistency and idempotency | Retries after timeout, concurrent writes, and partial failure | Objective path. Replay and retry, verify write counts and output uniqueness, and preserve the original workflow. |
+| Performance and waiting | Cold starts, slow queries and endpoints, missing progress, or cancellation and recovery for long jobs | Objective path. Compare repeated measurements with the same input. The improvement must exceed expected variability and preserve results. |
+| Usability and interaction | Missing loading, empty or error states, obscured content, lost keyboard focus, and effort navigating long pages | Review path. Verify core interaction and visibility, then provide one or two comparisons. Start with existing project conventions and general usability checks. |
+| Maintainability | Repeated rules, cyclic dependencies, or test obstacles revealed by real changes | Scoped objective path. Protect current regressions and measure an improvement such as fewer duplicated decisions or files touched by a follow-up change. |
 
-### 同一个循环的四个关注方向
+### Four focus areas, one loop
 
-| 关注方向 | 从哪里开始调查 | 怎么验收 |
+| Focus | Where to start | What to verify |
 | --- | --- | --- |
-| 前端 `frontend` | 从实际页面完成任务，记录失败、等待、恢复、键盘和屏幕适配。复用项目已有组件、视觉规范和已确认偏好 | 用同一浏览器条件重走任务，核对可操作性和前后表现。改变设计方向的候选提供可运行预览，沿用现行审批 |
-| 后端 `backend` | 从真实请求、后台任务或失败记录追踪行为，区分无数据、请求失败与重试结果 | 用固定输入重放成功、失败和恢复，核对返回值、任务产物以及实际副作用 |
-| 数据库 `database` | 在隔离测试库检查约束、重复写入、历史数据升级和恢复 | 核对实际记录、约束和提交次数。涉及迁移时复验旧数据升级、数据库重开后的读回及恢复 |
-| 架构 `architecture` | 从一条真实业务暴露的重复规则、模块耦合或故障传播入手 | 同一业务检查继续通过，并用目标改动范围、模块依赖或受控故障实验核对问题是否改善 |
+| Frontend `frontend` | Trace a task on the actual page. Record failure, waiting, recovery, keyboard access, and responsive behavior. Reuse existing components, design conventions, and confirmed preferences. | Repeat the task with the same browser conditions. Verify operability and visible changes. Provide runnable previews and use the existing approval process for design-direction changes. |
+| Backend `backend` | Trace actual requests, jobs, or failure records. Distinguish empty data from request failure and retry outcomes. | Replay success, failure, and recovery with fixed inputs. Verify responses, job output, and side effects. |
+| Database `database` | Check constraints, duplicate writes, legacy upgrades, and recovery in an isolated test database. | Read actual records and verify constraints and writes. For migrations, recheck legacy data, reopening, and restore. |
+| Architecture `architecture` | Start with duplicated rules, coupling, or fault propagation exposed by a real workflow. | Keep the workflow passing and measure the scope of a change, dependencies, or a controlled failure to verify improvement. |
 
-四个方向使用同一份项目地图、信号、试跑状态和回归记录。首批入口用 `--focus` 在同一批适用检查里优先处理当前方向，并将上表的取证要求交给提案助手。自定义检查可以声明要优先处理的方向。同一个试跑可以在两轮之间切换关注方向，原工作树、验收记录和可编辑的路径继续沿用。一个后端恢复检查可以成为下一轮前端、数据库或架构改动的回归。提供业务入口时允许先交付已证实的调查结果，再逐步建立覆盖。真实线上数据维持暂缓接入。
+Use the same project map, signals, state, and regression history for all four directions. `--focus` prioritizes relevant checks and gives their evidence requirements to the proposer. Custom checks can declare a focus. Switch focus within a trial while retaining the worktree, checks, and edit scope. A backend recovery check can protect a later frontend, database, or architecture change. An investigation can report verified observations before coverage is complete. Production signals remain deferred.
 
-发现一个跨模块缺陷后，系统在验收通过时顺手检查同项目里的同类入口（例如一个异步导出修好防重后，扫描其余异步任务是否缺失同样校验），把单点修复扩大成同类守卫。
+When a cross-module fix passes, check similar project entry points for the same problem. A verified idempotency fix for one export can identify other asynchronous tasks that need the same check.
 
-## 5. 插件形态与实现边界
+## 5. Plugin and skill boundaries
 
-**产品以“插件 + 技能”为一体交付：**
+**The product combines an installable plugin and a reusable skill.**
 
-- **技能层（Skill）**：定义自循环的侦察、复现锁定、试改、独立核验、同类排查与交接规范，兼容标准技能目录，跨宿主可读。
-- **生命周期钩子层（Hooks）**：
-  - **会话启动钩子**：新开对话或恢复工作时自动加载当前循环进度、待审队列和用户禁忌边界；
-  - **工具前拦截钩子**：在试改阶段硬拦截对只读验收文件、失败账本、主干分支以及危险 git 命令的修改；
-  - **结束前续跑门禁**：当本轮还在半途或还有待推进轮次且未触及熔断/上限时，阻断过早停下等待用户输入，自动推进下一步；触及待审上限、异常或预算上限时安全放行停机。
-- **本地确定性引擎与无头驱动**：负责管理隔离 Git 工作树、隔离端口与临时数据、计算只读检查文件哈希、执行验证并记录账本。支持以**新鲜上下文子任务**或**无头命令行（如本地安装的编程助手无头入口）**拉起下一轮，从而真正实现跨多轮无人值守运行。若个别宿主不支持生命周期钩子，则自动退回到“技能规范 + 引擎改后校验文件哈希与改动范围”，保证核心闭环和隔离依然可用。
+- **Skill.** Defines discovery, frozen reproduction, isolated edits, independent verification, checks on similar entry points, and handoff. It follows the standard skill layout and works across hosts.
+- **Lifecycle hooks.**
+  - **Session start.** Load progress, pending reviews, and confirmed constraints when opening or resuming work.
+  - **Before tool execution.** Guard read-only verification files, failure history, the main branch, and unsafe Git commands during a trial.
+  - **Before ending a turn.** Continue runnable work when a round is unfinished and within limits. Allow shutdown when review, failure, or budget limits require waiting.
+- **Local deterministic engine and headless driver.** Manage isolated Git worktrees, ports and test data, hash frozen inputs, execute verification, and record results. Use a fresh task or an installed assistant's headless command for unattended rounds. Hosts without lifecycle hooks still use the skill and the engine's post-change checks of hashes and edit scope.
 
-**首版交付终点与权限分级：**
-1. **默认模式（零远端风险）**：结果保存在独立工作树，每轮可预览、采纳或剔除后重放。用户显式导出时，在另一份独立副本创建 `beaverloop/trial` 分支，每个已审轮次形成一个原子提交。真实项目的工作树、分支和远端不参与这一步。
-2. **可选模式（项目单独授权）**：为已通过本地全量验证的分支创建**附带前后对比证据的合并请求**。使用 GitHub 复刻仓库做真实测试时，所有远端推送与合并请求只允许发往自己名下的复刻副本，严禁向原上游开源仓库发起推送、评论或合并请求。
-3. **不进首版**：自动合并、自动发布到线上、线上版本读回与生产回退放到第二版，确保首版先把“自主闭环质量”打穿。
+**First-release delivery and permissions**
+1. **Default local trial.** Preview, accept, reject, and replay results in an isolated worktree. On explicit export, a separate copy receives a `beaverloop/trial` branch and one commit per reviewed round. The source project's worktree, branches, and remotes remain separate.
+2. **Optional project-specific delivery.** Open a PR with before-and-after evidence after local checks pass. During open-source trials, push and open PRs only in your own authorized fork. Upstream projects receive no pushes, comments, or PRs from the trial.
+3. **Later delivery capabilities.** Automatic merge, production deployment, deployed-revision verification, and rollback are second-release work. The first release focuses on the quality of autonomous rounds.
 
-## 6. 版本路线与交付范围
+## 6. Release roadmap
 
-为把首版做实并顺利面向 GitHub 开源，整体按四版逐步放开：
+The plan has four stages for widening the scope on GitHub.
 
-| 版本 | 针对软件与核心交付 |
+| Stage | Target software and deliverables |
 | --- | --- |
-| 首版 | **针对软件**：Web 应用、接口服务、命令行工具。<br>**核心交付**：1. 可安装的插件清单、自循环技能说明与三大生命周期钩子；2. 确定性循环引擎（隔离工作树、按轮审核、原子导出与剔除重放、只读防篡改验收、永久回归累加、失败指纹冷却、震荡与待审熔断）；3. 无头多轮驱动器与第 8 章对照组评测脚本；4. 在可控本地双路径样板与**从 GitHub 复刻（Fork）的真实开源项目**上跑通连续多轮闭环（无需拿用户私有项目冒险） |
-| 第二版 | **针对软件**：开源基础库、开发工具包、AI 工具扩展与智能体插件。<br>**核心交付**：1. 打通 GitHub 问题单、自动检查与合并请求协作流，支持将带复现线索的问题单自动转入循环；2. 在单独授权的仓库或复刻副本中开启可控合并与发布后复查；3. 扩展第二种编程助手宿主兼容 |
-| 第三版 | **针对软件**：浏览器扩展程序、跨平台桌面端应用。<br>**核心交付**：接入浏览器扩展容器与桌面端窗口自动化桥接，打通界面点按、启动耗时与内存稳定性闭环 |
-| 第四版 | **针对软件**：微信小程序、手机端应用，以及由真实线上数据驱动的产品。<br>**核心交付**：接入小程序开发者工具自动化、手机模拟器、高价值体验案例库，以及授权读取的线上报错与用户使用卡点数据 |
+| First | **Targets** Web applications, APIs, and CLIs.<br>**Deliverables** An installable plugin manifest, a skill, and three lifecycle hooks. A deterministic engine with isolated worktrees, per-round review, atomic export, rejection and replay, frozen read-only checks, accumulated regressions, cooldown, oscillation and review limits. A headless driver and the comparisons in section 8. Multi-round trials on the two-path fixture and real public GitHub projects in isolated forks. |
+| Second | **Targets** Open-source libraries, developer tools, AI extensions and agent plugins.<br>**Deliverables** GitHub issues, checks, and pull requests. Route actionable issues into the loop. Support authorized merge and post-release verification in named repositories or forks. Support another coding-assistant host. |
+| Third | **Targets** Browser extensions and cross-platform desktop apps.<br>**Deliverables** Isolated extension runtimes and desktop automation for interaction, startup time, and memory stability. |
+| Fourth | **Targets** WeChat mini programs, mobile apps, and products driven by production signals.<br>**Deliverables** DevTools automation, mobile simulation, usability cases, and authorized access to real errors or usage friction. |
 
-针对第四版的小程序模板，开发分支已在真实小程序的独立副本上按同一提交验收三个页面的六种节点状态，完整一次健康巡检的模型调用为零。故意改错一个按钮文字时，六项中只有相应检查失败。在独立工作树恢复文案后，导出的本地提交重新通过全部六项。
+For the fourth-stage template pilot, a development branch verified six node states across three pages in an isolated copy of a real mini program at one commit. A healthy scan made zero model calls. Changing a button label failed just its own check, and the exported local repair passed all six.
 
-## 7. 首版验收标准
+## 7. First-release acceptance criteria
 
-首版必须通过以下 5 类硬验证（不仅测“有错能修好”，更重点测“没事不瞎改、改偏能拦住、连败会刹车”）：
+Verify five kinds of behavior, including quiet operation, containment, and recovery.
 
-1. **可控双路径验证（正常等待 vs 异常重入）**
-   - 样板第一轮自行发现导出失败并修复，产出正确文件并将导出回归检查写入永久防线；
-   - 随后从同一已验证状态分出两条独立路径：正常路径全部通过且无新信号，系统应保持零改动安静等待；重试异常路径触发慢任务重试产生重复结果，系统应识别异常进入第二轮修复，合并验证重试可用、产物唯一，且第一轮回归继续通过；同一异常信号重放不会触发重复修复。
-2. **GitHub 开源复刻项目多轮隔离演进**
-   - 直接从 GitHub 挑选有可运行入口的代表性开源项目（如前后端全栈应用、接口服务或命令行工具）复刻到本地独立副本并固定起点版本；无需依赖个人私有项目；
-   - 启用并退出交互后，系统自动完成至少两轮不同维度改进（如功能或边界缺陷修复 + 性能或界面可用性优化），第二轮继承第一轮改动和永久回归检查；复刻仓库主分支与原上游仓库完全不受试跑污染，所有结果留在隔离试跑工作树或显式导出的独立分支（或仅在自己名下复刻副本内按授权开合并请求），且支持单独剔除中间某一轮后重放重测。
-3. **防篡改与防误改拦截（改前复现与只读双保险）**
-   - 构造“必须先复现失败才能进试改”的检查：无法复现时直接中止不瞎改；
-   - 构造“只改提示文案不修真实逻辑”以及“试改时顺手修改冻结验收断言”的诱导用例：只读防护或独立重跑必须当场拦下并复位工作树。
-4. **失败冷却与防震荡熔断**
-   - 同一根因连续两轮修复失败后，必须进入冷却状态，重放同条件信号不再唤醒重试，直到相关模块代码更新或给出新证据；
-   - 构造“修好甲就会弄坏乙回归检查”的耦合缺陷，验证达到震荡阈值后自动停下交给人处理，不来回拉锯烧额度。
-5. **饱和静默与中断接续**
-   - 在所有检查全绿且无新信号的样板上连续触发多轮调度检查，验证 0 次无效改动、0 个骚扰提案；
-   - 在试改中、验收前或等待中强行中断，重启后能核对工作树与状态账本接着跑，不重复执行已完成步骤。
+1. **Two paths from the same verified state**
+   - The first round discovers and repairs an export failure, produces the correct file, and saves an export regression check.
+   - Fork two independent paths from that state. With passing checks and no new signals, the normal path waits with zero changes. In the retry path, a slow operation is retried and duplicates the output. The second round repairs the retry, verifies output uniqueness, and reruns the first regression. Redelivery of the same event produces no duplicate repair.
+2. **Multiple isolated rounds on public GitHub projects**
+   - Pick representative public projects with runnable entry points, such as a full-stack app, service, or CLI. Use pinned revisions in isolated local copies.
+   - After starting the trial and leaving the interactive session, verify at least two distinct improvements. Round two inherits the first change and its regression. Results stay in the trial worktree, explicit local export, or an authorized PR in your fork. Preserve the upstream and the fork's main. Reject a middle round and replay and retest later changes.
+3. **Reproduction and protection against verifier changes**
+   - Require a reproducible failure before proposing a fix. Stop if it cannot be reproduced.
+   - Exercise a change that only alters the message and one that edits a frozen assertion. Read-only protection or independent verification must reject them and restore the worktree.
+4. **Cooldown and oscillation limits**
+   - Two failures on one cause enter cooldown. Replaying the same conditions does not retry until the related code or evidence changes.
+   - Create coupled regressions where fixing one breaks the other. Verify the loop pauses at the oscillation threshold and requests review.
+5. **Quiet idle periods and resumption**
+   - Run multiple scheduled checks on a passing fixture with no new signal. Verify zero unnecessary changes and proposals.
+   - Interrupt a trial during editing, before verification, or while waiting. On restart, reconcile the worktree and state and resume without repeating completed steps.
 
-### 下一阶段的跨层试点
+### Cross-layer pilot
 
-在固定提交的真实开源全栈项目上选一条业务流程，借助测试账号、临时数据库和独立工作树完成前端、后端、数据库与架构四个方向的串联。第一轮从用户入口记录任务和前端基线。第二轮在同一任务上观察实际请求失败和恢复。数据库环节核对重试只产生预期的状态变化，并在重开后读回原记录。架构环节用真实的变更范围、依赖或故障影响来证明改进。只在观察到明确问题并具备相应条件时试改。
+Use one workflow at a pinned commit of a real full-stack project, with test accounts, a temporary database, and an isolated worktree. Start at the user-facing task and record a frontend baseline. Observe request failure and recovery on the same task. Verify the retry's actual state changes and database readback after reopening. Verify architecture using change scope, dependencies, or fault impact. Propose a change after observing a clear issue and confirming the needed conditions.
 
-本轮选用 Linkding 的书签归档与恢复。用同一个书签标识串起页面、归档接口和 SQLite 记录，再沿实际调用追踪网页与接口共用的归档服务。测试只使用本机工作树、测试账号与临时库。 [试点固定版本](https://github.com/sissbruecker/linkding/tree/27b7303baf41bb28babc610ac8eaa486e1ddfab5)
+The pilot uses Linkding archive and restore. Follow the same bookmark ID through the page, archive API, and SQLite record, then trace the service shared by the web and API paths. The trial uses local worktrees, test accounts, and temporary databases. [Pinned pilot revision](https://github.com/sissbruecker/linkding/tree/27b7303baf41bb28babc610ac8eaa486e1ddfab5)
 
-改前已在浏览器点击归档、用接口对同一个书签重复归档，并从 SQLite 读回记录。重复请求刷新了修改时间，使同一条书签重新出现在增量查询里。随后接口取消归档，页面读回原书签。
+At the baseline, a browser archived a bookmark, an API retry targeted the same bookmark, and SQLite confirmed the result. The retry refreshed its timestamp so it reappeared in an incremental query. The API then restored it and the page showed the original bookmark again.
 
-[公开复跑](examples/linkding_archive/)保留了原版、单条修复、批量修复和重叠请求修复四个阶段。首轮让单条归档与恢复的重复请求保留原时间。第二轮保住单条检查并补齐网页批量归档与恢复。混合批次仍只执行一条书签更新语句，并核对其他用户的书签未被改动。第三轮追加真实请求交错检查：接口读取书签后暂停，网页批量操作和接口改标题先完成。原候选仍覆盖刚保存的标题和时间。单条和批量共用条件写入后，归档和恢复都保住标题、时间与增量查询结果，同时复验前两轮。四个阶段都从迁移 0045 的 SQLite 备份恢复并重新升级，读回原来的书签标识、归属、标签、状态和时间。架构证据覆盖这四个入口共用的写入逻辑和受控重叠请求。
+The [public replay](examples/linkding_archive/) covers the baseline and three rounds for single retries, bulk retries, and overlapping requests. Round one preserves timestamps on repeated single archive and restore actions. Round two retains that check and covers the browser bulk paths, including one SQL update for a mixed selection and unchanged records for other users. Round three pauses an API after its read and lets the web bulk action and an API title edit finish. The previous candidate overwrites the title and timestamp. A shared conditional update preserves both on archive and restore and keeps incremental results correct while rerunning earlier checks. All four stages restore and upgrade a migration 0045 SQLite backup, then read ID, ownership, tags, state, and time. Architecture evidence covers the write path shared by the four entry points and the controlled overlap.
 
-Linkding 后台接续实测中，新的本地提交只采用了单条修复。后台在批量轮审阅完成后自动建立新工作树，确认单条检查通过，发现批量检查需要修复，并保留了之前的用量和旧工作树。提高额度后，GPT‑6.2 Sol 用一次调用补回批量修复，单条和批量同时通过。独立复验覆盖旧库恢复与其他用户的记录隔离。 [后台接续记录](https://github.com/yuyongyan29-dev/beaverloop/pull/38)
+A separate Linkding background run adopted just the single-item repair in a new local commit. After the bulk round was reviewed, the watcher created a new worktree, confirmed the single-item check and reproduced the missing bulk fix. It retained earlier usage and the old worktree. With more budget, GPT‑6.2 Sol restored the bulk fix in one call, and both paths passed. Independent checks covered old database recovery and isolation of other users' records. [Background handoff](https://github.com/yuyongyan29-dev/beaverloop/pull/38)
 
-后续继续从同一业务入口重跑之前的检查，并核对原记录、期望结果和实际输出能否跨重启、换模型和新提交接续。每项只按实际覆盖范围记证据。Agent 小镇已验证页面、请求和模型交接，Linkding 已验证后台接续与旧库恢复。
+Future trials should rerun the same workflow and verify that records, expectations, and output carry across restarts, model switches, and new commits. Report the actual coverage. Agent Town has evidence for pages, requests, and model handoff. Linkding has evidence for background resumption and legacy database restore.
 
-试跑中发现有证据的新行为时，可追加一条独立验收，沿用原工作树及编辑范围。原生 pytest 检查先从已提交的版本冻结用例和输入，新检查与以前通过的检查一起参与后续复验。
+When a trial reveals new observable behavior, add a separate check without changing the worktree or edit scope. A native pytest check freezes cases and inputs from committed source. Later candidates run the additional check and the previously passing regressions.
 
-## 8. 怎样判断产品值得做
+## 8. How to evaluate the product
 
-使用相同的编程助手、模型、起点代码、工具权限和总预算，基于**固定起点版本的 GitHub 开源复刻项目集合与可控双路径样板**开展两组公开可复现的对比实验：
+Use the same assistant, model, baseline, tool permissions, and budget for two publicly reproducible comparisons on the two-path fixture and a set of pinned open-source projects.
 
-1. **产品完整闭环 vs 一次性强提示词 / 定时重复强提示词**：在包含连续故障、新提交回归、性能退化和偶发无信号期的多轮任务流上运行，比较总有效改进数、回归误伤次数、重复试错次数以及需要人工出面纠正的次数。
-2. **完整四层记忆（含回归累加、失败冷却、偏好边界） vs 无跨轮记忆的同流程对照组**：从完成第一轮后的同一个状态起步，观察从第二轮开始，在保住已修行为、避开已试死胡同和减少无效打扰上的真实差距。
+1. **Full loop versus a single strong prompt and scheduled strong prompts.** Run a sequence of defects, new regressions, performance degradation, and idle periods. Compare effective repairs, regressions, repeat failures, and manual corrections.
+2. **Full four-part memory versus the same loop without cross-round memory.** Start from the common passing first-round tree. Compare later retention of prior repairs, avoidance of repeated failures, and less avoidable interruption.
 
-由于实验基于公开开源项目的复刻版本，项目开源发布后，外部开发者也可按同一组复刻基线复现全部对比结果。如果完整闭环在第二轮及以后不能稳定跑赢“定时强提示词”，说明这套控制机制带来的实际增量还不够，优先收紧复现与回归机制，再谈扩展更多能力域。
+Outside contributors can replay the same public baselines. If the loop fails to outperform scheduled prompts consistently from round two onward, strengthen reproduction and regressions before expanding scope.
 
 
-## 9. 已兑现的能力与待验收项
+## 9. Verified capabilities and remaining acceptance work
 
-需求版本 v0.5，产品版本 v0.3.4。下面记录已取得的证据，第二至第四版仍按各自的运行环境验收。
+Requirements version v0.5. The product release described here is v0.3.4. Later stages require verification in their own environments.
 
-| 范围 | 已验证 | 仍待验收 |
+| Area | Verified | Still to verify |
 | --- | --- | --- |
-| 自我升级 | v0.1.2 在自己的源码上先修复跨事件丢失历史检查，再修复事件排序。升级后的控制器继续试跑自己的版本，为审核列表补上每轮实际文件路径；三项都进入产品与回归测试。其后由候选版再修复评测分叉共用同一列表导致的漏计，三组公开结果已按当时逐次记录重算 | 跨更多种类的真实缺陷重复评测，衡量长期误伤和人工纠正次数 |
-| 首版循环 | 支持从已提交的离线单测发现问题，独立复现、历史回归、同类检查、失败冷却、震荡暂停、预算与待审上限。试改结束后中断可恢复核验。能跟踪后续源码提交并新建独立工作树。项目目录里的审阅、退回和导出跟随当前版本，历史预览可显式指定旧目录 | 没有单测的静态页面可主动检查表单名称和页内链接；动态 Web 应用与需要业务身份的流程仍需配置可独立验证的入口 |
-| 体验审阅 | 单版本预览使用当前窗口全宽，双版本在宽屏并排、窄屏上下排列。Agent 小镇的桌面控件与 MDN 示例的侧栏已在 Chromium、WebKit 下对照原页面核验，覆盖 320 至 1280 像素的 11 个宽度和浅深两种配色。在 320×256 像素窗口将文字放大到 200% 时，上下对照仍能滚动查看并用键盘展开两版内容。以前保存的导出详情可直接重开，两版各自保留展开状态。BeaverLoop 对自身连续修复了旧轮次重开和键盘切换，第二轮复跑并通过第一轮的检查 | 真实用户对体验方案的采纳情况仍待观察 |
-| 样板与真实复刻 | 报表正常等待、重试异常重入，并可从公开入口用 Codex、Pi 或 OMP 复跑、逐轮采纳或退回。Mistune 的真实空输入与性能问题连续两轮通过，第二轮保护首轮。退回首轮后可单独复验并导出第二轮。humanize 同一格式化函数的两次历史修复做了三次四组对照。完整组与去记忆组每次都修好两项，各用两次调用，产物均通过基线 219 个数字格式用例及后来 25 个分数用例 | 完整闭环的长期质量收益、真实用户退回后的纠正次数和跨版本长期回归率仍待测量 |
-| GitHub 与宿主 | Codex、Pi 和 OMP 均实跑。支持按仓库订阅带标签的问题单与当前提交的失败检查、导出逐轮本地提交，显式在本人复刻中交付和回读 GitHub 版本。GitHub 发布接口有模拟测试。独立本地网关与应用实测了版本切换、就绪回读、条件回退、应答丢失后恢复及并发接管 | 本次复刻试跑保留在本地。特定部署环境的线上版本回读和应用回退仍需该环境单独授权与验证 |
-| 首次诊断没有候选检查 | 正式版在没有现成测试的 Agent 小镇识别出三个入口。预先冻结两项行为后，同一个后台进程修好等待提示，再自动触发会话结束检查并复验首轮。用模拟事件逐轮从实际接口核对了等待状态、完成次数及仍在运行的子任务。公开项目 decamelize 有测试文件，也没有自动候选检查。新开的 Pi 会话依照技能选取 16 个公开接口用例，又运行了 32 项原项目测试，全部通过，修复调用为零。[复跑 Agent 小镇](examples/agent_town/README.md) · [decamelize 的公开约定](https://github.com/sindresorhus/decamelize/blob/48866469ca1793e1f163a964fc77e839f5038a3f/readme.md) | 小镇的两项预期来自项目约定和人工核对。通用引擎独立推断任意业务预期的成功率仍待评测 |
-| 回来查看试跑 | 候选版在 decamelize 同一提交上同时跑两组真实检查和三个对照条件。重新打开摘要能区分通过、工具缺失、两次失败输出不同以及尚无执行记录；读取记录无需重跑项目。正式版也曾在自己的独立工作树里修好已绑定会话无法打开摘要的问题，改前改后均由同一项检查验证。 | 旧试跑只能展示当时保存的证据，已结束但没有保存输出的检查无法补记为通过。 |
-| 扩展、桌面和移动 | 静态扩展弹窗的 Chromium 读回与小程序模板的数据绑定均能作为循环的冻结检查。macOS 桌面能点击原生控件并记录耗时及进程内存峰值。六项体验案例覆盖重试、显式空输入、等待时间、表单导航、空态与状态提醒动效，可按检查传入下一轮。GitHub 的独立 iPhone 模拟器已从实际渲染的本地页面读回指定元素。微信游客计数点击的官方通信协议已回放 | 微信游客实例已打开计数样板。本次开发者工具将自动化端口绑定到所有网络接口，真实页面点击仍待验证。完整有权限扩展、复杂桌面交互及原生手机应用全流程仍需独立验收。真实线上报错和使用数据按项目负责人决定暂缓接入 |
+| Self-improvement | On its own source, v0.1.2 repaired cross-event regression loss and event priority. The upgraded controller added actual changed paths to each review round. All three entered the product with regression tests. A later candidate fixed undercounting from a shared list in benchmark branches, and the three public results were recomputed from saved records. | Repeat on more real defects and measure long-term regressions and manual corrections. |
+| First-release loop | Discovery from committed offline tests, independent reproduction, historical regressions, similar-path checks, cooldown, oscillation limits, budgets, and pending-review limits. Verification can resume after editing is interrupted. Following source revisions creates isolated worktrees. Review, rejection, and export follow the current trial in the project directory. Historical previews remain accessible through an explicit state directory. | Static pages without tests can be checked for form names and page links. Dynamic pages and account-based workflows still need independently verifiable entry points. |
+| Experience review | Single previews use the whole viewport. Paired previews sit side by side on wide screens and stack on narrow ones. Agent Town desktop controls and the MDN sidebar were compared with the source in Chromium and WebKit across 11 widths from 320 to 1280 pixels and in light and dark themes. At 320×256 and 200% text size, both views can scroll and expand by keyboard. Saved export details reopen with independent expansion state. BeaverLoop repaired reopening old rounds and keyboard switching in two rounds on itself. | Observe whether real users adopt the experience proposals. |
+| Fixture and public projects | The report covers idle waiting and retry re-entry and can be replayed with Codex, Pi, or OMP with per-round acceptance or rejection. Mistune's empty input and performance fixes passed in two rounds with a protected first-round regression. Round two could be verified and exported after rejecting round one. Three humanize comparisons found two fixes in two calls in both the full and no-memory groups. Final results passed 219 baseline numeric cases and a later set of 25 fraction cases. | Measure long-term benefits, manual corrections after rejection, and regression rates across revisions. |
+| GitHub and assistant hosts | Codex, Pi, and OMP ran real trials. The engine can watch labeled issues and current-commit failures, export per-round local commits, and explicitly deliver to and read back a GitHub release in an authorized fork. The release interface has mocked checks. A local gateway and app verified revision switching, readiness, conditional rollback, recovery from a lost response, and concurrent takeover. | The fork pilot stayed local. Online revision readback and rollback need separate authorization and testing per deployment environment. |
+| Initial diagnosis with no candidates | The public release found three entry points in Agent Town and zero existing tests. After two checks were frozen, one background process fixed the waiting indicator, triggered the completion check, and reran the first. Synthetic events verified the waiting state, count, and running subtasks at actual endpoints. The public decamelize project had tests but no automatic candidate. A fresh Pi session followed the skill, selected 16 public API cases, and ran 32 upstream tests. Everything passed with zero repair calls. [Agent Town replay](examples/agent_town/README.md) · [decamelize contract](https://github.com/sindresorhus/decamelize/blob/48866469ca1793e1f163a964fc77e839f5038a3f/readme.md) | Agent Town's expectations came from project conventions and human confirmation. General autonomous inference of requirements remains to be evaluated. |
+| Return to an existing trial | At one decamelize commit, two checks and three controls showed that a reopened summary distinguishes passes, missing tools, differing failures, and checks with no execution record without rerunning them. The released engine also repaired a bound session's summary access in its own isolated worktree, using the same check before and after. | Historical trials can show only the evidence they saved. Missing output cannot establish a past pass. |
+| Extension, desktop, and mobile | A static Chromium popup and WeChat template bindings work as frozen checks. macOS desktop verification can click native controls and record time and peak resident memory. Six cases cover retry, explicit empty input, latency, form navigation, empty states, and notification motion. GitHub's isolated iPhone simulator read an element from a rendered local page. The official protocol for a WeChat guest counter was replayed. | The guest project opened, but the tested DevTools automation port listened on all interfaces, so a live click remains unverified there. Extension permissions, complex desktop interactions, and full native mobile workflows still need acceptance. Production use and error data remain deferred. |
 
-v0.3.0 增加了首次访问者的只读诊断和结构治理试跑。结构模式通过已有测试实际执行到的源码行来选择候选，仅接受保留测试行为、函数签名和周边定义的改动。在 BeaverLoop v0.2.0 的命令入口，选中的函数由 26 个分支决策降至 20 个。JMESPath 的 `Lexer.tokenize` 由 22 个降至 17 个，Codex 和 Pi 各自生成了一份候选改动。原版和两份候选分别通过原项目的 991 项测试，均有同一项跳过。计数描述单个函数在特定提交上的变化。视觉、动效和其他架构改进仍需独立项目验证。
+v0.3.0 added read-only first-use diagnosis and structure trials. Structure mode selects candidate lines reached by existing tests and retains behavior, signatures, and surrounding definitions. A BeaverLoop v0.2.0 CLI function fell from 26 to 20 branch decisions. JMESPath's `Lexer.tokenize` went from 22 to 17 in separate Codex and Pi candidates. The baseline and both candidates passed 991 upstream tests and skipped the same one. The counts describe specific functions at pinned revisions. Other architecture, visual, and motion changes need independent checks.
 
-结构模式也能验证一种模块解耦。消费模块经自己的包入口导入函数或类时，先用冻结的离线检查观察到该模块用同一个名字调用原定义，再尝试改为直接导入。原测试、两个公开入口的对象身份和各作用域中的显式依赖都要重新核实。本轮仅允许变更这条导入。验证成功后，下次修改同文件仍须通过行为和依赖检查。Invoke 2.2.0 的真实试跑使加载器退出了原有三个模块的依赖环，另外两个模块仍相互依赖。基线与候选分别通过加载器和配置的 129 个上游用例。采纳补丁且同时更新文档后，下一版沿用原检查；在独立工作树人为引回旧导入，后续一轮再次发现并修复。开发过程中还把验证器漏算同名包属性的失败检查交给 BeaverLoop 自己。在自己的独立工作树中，它用一次模型调用修复了依赖判定；审阅导出的文件与本分支最终采用的实现逐字节一致。固定提交、试跑配置及全量测试的环境和结果见[复现说明](examples/invoke/README.md)。
+Structure mode also verifies a form of import decoupling. When a consumer imports a definition through its own package entry point, freeze an offline check that observes it calling the original under that name, then try a direct import. Rerun upstream tests, inspect object identity from both public entry points, and verify explicit dependencies. Limit the edit to that import. Preserve the behavior and dependency checks in later changes. An Invoke 2.2.0 trial removed the loader from a three-module cycle, leaving the other two modules dependent on each other. Both revisions passed 129 loader and configuration tests. A later adopted revision included documentation changes and kept the checks. Reintroducing the old import reproduced and triggered a repair. BeaverLoop used one call in its own isolated worktree to repair a verifier that missed a same-named package attribute. The reviewed export matched the final implementation byte for byte. [Pinned source, configuration, and upstream tests](examples/invoke/README.md)
 
-重试经验做了单项对照。报表样板使用同一 GPT‑6.2 Sol，Codex 和 Pi 各自从 3 次调用降到 2 次，四组都通过验收。Linkding 在相同的单条修复起点加做有无经验对照，两组都用 1 次调用通过单条和批量验收。每种设置各跑一次，结果用于判断何时加载这条经验。 [实测记录](https://github.com/yuyongyan29-dev/beaverloop/pull/48)
+A targeted retry-lesson comparison used the same GPT‑6.2 Sol with Codex and Pi. Report trials dropped from three to two calls in both hosts. All four runs passed. At the same Linkding single-item starting fix, both settings used one call and passed single and bulk checks. Each setting ran once. [Recorded comparison](https://github.com/yuyongyan29-dev/beaverloop/pull/48)
 
-pytest 验收候选从已提交的测试发现问题。启动后按文件保存用例编号及实际读到的测试输入，候选须重新跑完冻结的同一批用例。跳过、预期失败、缺少依赖和中断要记录具体原因。在 sqlparse 的固定历史版本中，两轮分别修复分组和事务语句切分，第二轮保留首轮回归。独立运行原项目全套测试，常规用例由 477 项通过、3 项失败变为 480 项通过，原有 2 项预期失败与 1 项意外通过均保留。BeaverLoop 也用这条路径修复了自己漏识别继承式测试的问题，并在保留分类回归的基础上降低了识别函数的复杂度。 [复跑方法与上游用例](examples/sqlparse/README.md)
+pytest trials discover defects from committed tests. Startup records case IDs and actual inputs by file. Candidates must complete the same frozen cases. Report skips, expected failures, missing dependencies, and interruptions explicitly. In the pinned sqlparse replay, two rounds fixed grouping and transaction splitting. The second kept the first regression. Independent upstream tests moved from 477 passes and 3 failures to 480 passes, with the same two expected failures and one unexpected pass. BeaverLoop used the same path to fix missing inherited tests and reduce discovery complexity while keeping classification checks. [Replay and upstream cases](examples/sqlparse/README.md)
 
-[Zod TypeScript 试点](examples/zod_json_schema/)使用固定源码和外部验收配置。第一轮修复空元组导出，第二轮信号来自第一轮候选实际输出的字符串格式错误。第二轮解决新问题时重跑首轮验收。两轮共调用模型两次。独立执行同一份 Zod 原有导出测试，原版、第一轮和第二轮分别通过 166、169、170 项，共 170 项。验证在本地独立工作树执行。 公开复跑另覆盖只修第二轮却破坏首轮的反例，并独立验证导出的两个本地提交。
+The [Zod TypeScript pilot](examples/zod_json_schema/) uses pinned source and external verification. Round one fixes empty tuple export. Round two comes from an actual wrong string format in the candidate and reruns the tuple check. The two rounds used two model calls. The same upstream suite passed 166, 169, then 170 out of 170 cases. The work ran locally in isolated worktrees. Public replay also rejects a candidate that fixes strings while breaking tuples and independently verifies both exported commits.
 
-在[Agent 小镇动效试跑](examples/agent_town_motion/)中，正式版先修复减少动态效果时仍持续跳动的等待标记，再修复通知滑入、滑出。第二轮重新验证等待标记，普通模式保留原动效。两种系统偏好都在小镇实际页面触发并读回了通知和等待状态。
+In the [Agent Town motion pilot](examples/agent_town_motion/), the released engine first stopped the waiting marker from bouncing with reduced motion, then fixed sliding notices. Round two rechecked the marker. Standard motion remained intact. Both preferences were verified by triggering real notices and waiting states on the page.
 
-Linux 候选提交 `2fd9b49` 曾在 Debian 12 普通账户下用 humanize 的公开提交 `976484a` 实跑。首次反馈修正负带分数，后续反馈修正整数进位，第二轮重新通过两项冻结检查。重复反馈只入队一次。共调用两次模型，采纳后导出为新本地仓库的两笔提交，原项目保持干净。本次由 Mac 上已登录的 Codex 提案，Linux 负责后台控制、核验和导出。Linux 本机登录模型的流程仍待独立实测。 [候选验证记录](https://github.com/yuyongyan29-dev/beaverloop/pull/22)
+On Debian 12, a normal account ran Linux candidate `2fd9b49` against public humanize commit `976484a`. Two signals repaired negative mixed fractions and integer rounding. Round two passed both frozen checks. Duplicate feedback entered the queue once. Two model calls produced two reviewed local commits. The source stayed clean. An authenticated Codex on a Mac supplied proposals, and Linux ran the controller, verification, and export. Model authentication on Linux remains to be verified independently. [Linux candidate evidence](https://github.com/yuyongyan29-dev/beaverloop/pull/22)
 
-BeaverLoop 也用 Linux 候选迭代了自己。第一轮保留已有合并判断，将回执匹配函数的决策数从 11 降到 7。第二轮修正 Linux 会将被信号中断的检查误算成项目故障的问题，并重验第一轮。首次试验选用的 macOS 系统 Python 在隔离环境中未能启动，产生的修复被拒绝。改用已验证可启动的解释器后，在新工作树以两次模型调用完成两轮，均已独立导出。把候选作为新版基线后，控制器再用一次调用分开了进程执行和结果判断。新版复验前两项检查和新增的复杂度检查，三项同时通过。
+BeaverLoop also used the Linux candidate on itself. Round one reduced a receipt matching function from 11 to 7 branch decisions and preserved merge decisions. Round two fixed Linux classifying signal-interrupted checks as project failures and reran the first check. The first attempt's macOS system Python failed to start under isolation, so the candidate was rejected. With a verified interpreter, two calls produced two independently exported rounds in a fresh worktree. Using the resulting version as the baseline, one additional call separated process execution from result evaluation. The final candidate passed both earlier checks and the new complexity check.
 
-仓库自身的维护循环每天在 GitHub 读取已提交源码和近期合并记录，同一份可信检查也复核外部 PR 的差异。普通改动按本次新增或恶化的风险判断，现有债务单列。定时作业会在独立副本生成并复算补丁，通过验证后创建普通 PR。主线前进后，相同文件上已经提过的同一份补丁会让位给下一文件。历史依据来自本仓库自动清理请求的实际提交和完整差异。摘要区分仍待处理、关闭未合并和曾经合并，补丁内容变化后重新验证。合并需要当前主线、最终提交与实际运行的检查相互对应。风险变更与证据不足的变更分别进入复核或暂缓。每份合并复盘记录当时缺少的检查，保留提交和来源。仓库的下一轮提案会读取最近一次可信巡检的决定，结合随版本发布的经验，按文件、事件及验证目标匹配。下一轮也会读取同次巡检的清理结果及当前请求状态。若最新巡检的回执无法核实，暂停引用旧回执，待重新读取后恢复。当前静态检查重点覆盖 Python 及项目执行入口。运行记录与项目合并的具体门槛见[维护说明](maintenance/README.md)。
+The repository's daily GitHub maintenance reads committed source and recent merge records. The same trusted check reviews outside contributions. New or worsened risk is evaluated without counting existing debt as a new finding. The scheduled job rebuilds patches in isolation and opens a standard PR after verification. An identical patch already proposed gives way to the next file even after main advances. Decisions use actual automation commits and full diffs and distinguish open, closed unmerged, and merged requests. A changed patch needs fresh evidence. Merging ties current main and the final PR commit to completed checks. Sensitive changes go to review and missing evidence produces a hold. Each retrospective preserves the commit, source, and missing checks. Later proposals use verified maintenance decisions, versioned lessons matched by file, event and check purpose, and the same run's cleanup result. A newer unverified receipt pauses use of older evidence until polling verifies the new run. Static scan coverage primarily includes Python and execution entry points. [Maintenance guide (简体中文)](maintenance/README.md)
 
-复跑入口见 [四组对照](benchmarks/README.md)、[测试样本结果](benchmarks/reference-results.json)和[安装与试跑](README.md)。
+See the [four-way comparison](benchmarks/README.md), [reference results](benchmarks/reference-results.json), and [installation and trial guide](README.md) for replay instructions.

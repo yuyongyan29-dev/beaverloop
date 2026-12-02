@@ -1,17 +1,19 @@
-# 在真实项目里连续改进动效
+# Improve motion across two rounds in Agent Town
 
-Agent 小镇的等待标记会持续跳动，通知会滑入、滑出。打开系统的「减少动态效果」后，固定版本仍播放这两种动画。BeaverLoop 在独立工作树里分两轮修改样式。第二轮会重测第一轮的等待标记。试跑使用本地产生的测试会话。[Agent 小镇基准版本](https://github.com/yuyongyan29-dev/agent-town/tree/b2f685a9bdbc32ba70f3405b249ef8e268497d34)
+English · [简体中文](README.zh-CN.md)
 
-| 系统偏好 | 原版 | 第一轮 | 第二轮 |
+Agent Town's waiting marker bounces continuously and its notifications slide. The pinned version still plays both animations with the system's reduced-motion setting enabled. BeaverLoop changes the styles in two rounds in an isolated worktree. Round two reruns the waiting-marker check. The trial uses local synthetic sessions. [Pinned Agent Town baseline](https://github.com/yuyongyan29-dev/agent-town/tree/b2f685a9bdbc32ba70f3405b249ef8e268497d34)
+
+| System preference | Baseline | Round 1 | Round 2 |
 | --- | --- | --- | --- |
-| 减少动态效果 | 标记每 0.9 秒跳动，通知滑动 0.3 秒 | 标记静止，通知保留原动效 | 标记静止，通知直接出现和消失 |
-| 普通动效 | 标记跳动，通知滑入、滑出 | 与原版一致 | 与原版一致 |
+| Reduced motion | The marker bounces every 0.9 seconds and notifications slide for 0.3 seconds | The marker stays still and notifications keep their original motion | The marker stays still and notifications appear and disappear directly |
+| Standard motion | The marker bounces and notifications slide in and out | Same as the baseline | Same as the baseline |
 
-三次都在实际页面点击了「回放」，读到了通知文字，并确认通知自行消失。随后向本机临时实例发送等待事件，读到可见的感叹号。这里测量的是页面上的标记和通知。
+At every stage, the verifier clicked Replay on the real page, read the notification text, and observed it disappear. It then sent a waiting event to the temporary local instance and read the visible exclamation mark.
 
-## 直接重放已验证的结果
+## Replay the verified results
 
-从 BeaverLoop 仓库根目录运行，需要 Git、Node.js 20 及以上、Python 3.11 及以上。以下步骤使用新的临时目录。浏览器和依赖装在试跑环境中，重放无需调用模型。
+Run from the BeaverLoop repository root with Git, Node.js 20 or later, and Python 3.11 or later. These steps use a fresh temporary directory for the browser and dependencies. Replay makes zero model calls.
 
 ```bash
 example="$PWD/examples/agent_town_motion"
@@ -26,7 +28,7 @@ python3 -m venv "$trial/browser"
 PLAYWRIGHT_BROWSERS_PATH="$trial/browsers" "$trial/browser/bin/python" -m playwright install --only-shell chromium
 ```
 
-下面直接运行真实小镇。每次启动都会分配本机临时端口，并以空的临时用户目录运行。两次输出分别给出普通模式和减少动效模式下实际读取的状态。浏览器和服务在命令结束时关闭。
+Start the real Agent Town application. Each run uses a temporary localhost port and an empty temporary user directory. The two outputs show observed browser states in standard and reduced motion. The browser and server close when the command ends.
 
 ```bash
 export PLAYWRIGHT_BROWSERS_PATH="$trial/browsers"
@@ -34,9 +36,9 @@ export PLAYWRIGHT_BROWSERS_PATH="$trial/browsers"
 "$trial/browser/bin/python" "$example/replay.py" "$trial/town" "$trial/candidate/public/style.css" --round 2
 ```
 
-## 让已安装的 BeaverLoop 自己跑两轮
+## Run two rounds with BeaverLoop
 
-在支持本地试跑的 macOS 上，沿用上面的临时目录与浏览器。正式版 v0.3.2 可以运行这份配置。它先冻结原样式，核对新增规则只作用于减少动效时的指定控件。浏览器再独立读取真正运行的控件。
+On macOS with local trials enabled, reuse the temporary directory and browser above. The v0.3.2 release can run this configuration. The trial freezes the original styles and checks that new rules affect the named controls only with reduced motion. An independent browser then reads the running controls.
 
 ```bash
 loop=beaverloop
@@ -45,7 +47,7 @@ python3 "$example/config.py" > "$trial/config.json"
 "$loop" --state "$state" init "$trial/town" --config "$trial/config.json"
 ```
 
-初始化后运行第一轮并验收。
+After initialization, run and verify the first round.
 
 ```bash
 "$loop" --state "$state" run
@@ -53,7 +55,7 @@ python3 "$example/config.py" > "$trial/config.json"
 "$trial/browser/bin/python" "$example/replay.py" "$trial/town" "$state/worktree/public/style.css" --round 1
 ```
 
-第一轮有待审修复且浏览器验证通过后，采纳这一轮，再提交已复现的通知反馈。
+When round one has a pending fix and the browser check passes, accept it and queue the reproduced notification feedback.
 
 ```bash
 "$loop" --state "$state" accept 1
@@ -63,13 +65,13 @@ python3 "$example/config.py" > "$trial/config.json"
 "$trial/browser/bin/python" "$example/replay.py" "$trial/town" "$state/worktree/public/style.css" --round 2
 ```
 
-两轮都有各自的离线对照页，运行 `"$loop" --state "$state" preview 2` 后，可在浏览器打开输出的文件。模型重新生成的候选取决于当次提案，采纳时以实际轮次和浏览器结果为准。
+Each round has an offline comparison. Run `"$loop" --state "$state" preview 2` and open the reported file in a browser. Regenerated proposals vary by run. Review the actual candidate and browser results before accepting.
 
-## 在源码试跑中使用这条经验
+## Use the case in a source installation
 
-源代码安装包包含 `status-motion`。选用它时，BeaverLoop 会在两项动效提案里附上实际触发提醒、验证两种系统偏好和复查上一轮的做法。原来的判断标准仍来自试跑配置和浏览器验收。
+The source includes the `status-motion` case. When selected, it asks both motion proposals to trigger the notification, verify both system preferences, and recheck the prior round. The trial configuration and browser still determine whether the result passes.
 
-在 BeaverLoop 仓库根目录运行以下命令。正式发布的 v0.3.2 使用上节的默认配置即可。
+Run the following from the BeaverLoop repository root. The v0.3.2 release can use the default configuration in the preceding section.
 
 ```bash
 python3 -m venv "$trial/beaverloop-source"
@@ -80,4 +82,4 @@ state="$trial/state-with-case"
 "$loop" --state "$state" init "$trial/town" --config "$trial/config-with-case.json"
 ```
 
-初始化后，从上节「初始化后运行第一轮并验收」继续。两条路径使用各自的试跑目录，源码试跑始终使用刚安装的命令。
+After initialization, continue with the first-round commands above. Each path uses its own trial directory. The source trial uses the executable it just installed.

@@ -1,12 +1,14 @@
-# 桌面程序的本地验收
+# Verify a desktop app locally
 
-在 macOS 上运行以下命令。程序会用系统 AppKit 在独立进程里创建一个隐藏窗口，读取原生复选框的初始值，点击后再次读取，核对窗口标题和值的变化。返回的 `desktop.ready` 表示本机通过了这项实际操作。
+English · [简体中文](README.zh-CN.md)
+
+On macOS, the command uses AppKit to create a hidden window in a separate process, read a native checkbox, click it, and verify the window title and changed value. `desktop.ready` indicates the actual operation passed on this machine.
 
 ```bash
 python3 -m self_improve.platforms
 ```
 
-要复核运行中的试跑项目，请先在该项目的 BeaverLoop 配置中加入桌面验收项，再选择它的检查 ID。例如，项目内的 `ui/smoke.js` 可以通过系统 AppKit 创建并操作自己的原生控件，返回可复现的结果。
+To verify a running trial, first add a desktop check to its configuration and select that check ID. A project script such as `ui/smoke.js` can create and operate its own AppKit control and return a reproducible result.
 
 ```json
 {
@@ -17,12 +19,12 @@ python3 -m self_improve.platforms
 }
 ```
 
-随后在现有试跑目录上运行以下命令。也支持项目中已构建的 `MyApp.app/Contents/MacOS/MyApp` 可执行文件，它需要提供自行退出并返回确定输出的验收模式。将入口及核验依赖一起纳入 Git 跟踪。
+Run the command in the existing trial. A built executable such as `MyApp.app/Contents/MacOS/MyApp` can also provide a verification mode that exits with deterministic output. Track the executable and required verification inputs in Git.
 
 ```bash
 python3 -m self_improve.platforms --state ~/trial-my-app --check desktop-toggle --samples 3
 ```
 
-每次取当前试跑代码的独立只读快照，启动新的进程和临时数据目录。程序沿用引擎的文件和网络隔离策略，对照预设的退出状态和标准输出，发生差异立即停止。耗时包含创建核验沙箱、启动进程、交互和退出，输出列出逐次耗时、进程峰值常驻内存（字节）及各自的中位数。该数值衡量每次冷启动任务的内存峰值，长时间驻留应用的内存增长需要持续操作的专门检查。在不同提交上使用同一配置和机器可比较整段任务耗时。
+Each run starts from an independent read-only snapshot of the current trial, with a fresh process and data directory. The verifier applies the engine's file and network isolation, checks exact exit status and standard output, and stops on mismatch. Timing includes sandbox creation, startup, interaction, and exit. Output reports each duration and peak resident memory in bytes, plus their medians. Peak memory describes a cold-start run. Measuring growth in a long-running app requires a longer interaction check. Compare full-task time across commits on the same machine with the same configuration.
 
-当前可核验 macOS 原生控件与受支持的本地程序入口。同一入口也会实测静态扩展弹窗和微信离线模板，列出完整微信模拟器与 iOS 运行时的条件。已安装这些工具时，仍要有实际运行验收才能标记就绪。
+The current probe covers native macOS controls and supported local entry points. The same CLI also checks static extension popups and offline WeChat templates and reports prerequisites for full WeChat and iOS simulations. Readiness requires an actual passing run even when the tools are installed.

@@ -1,8 +1,10 @@
-# 通过已授权的网关发布单个应用
+# Release one application through an authorized gateway
 
-此命令适用于已有发布网关，并能让应用自己报告当前版本和就绪状态的项目。操作方需要先确认本次允许发布的应用、已通过验收的目标提交、当前已知健康的提交，以及网关地址和应用健康地址。命令按指定提交请求切换版本，构建、制品校验和流量切换由项目已有网关负责。
+English · [简体中文](README.zh-CN.md)
 
-以下地址和提交为占位示例，请换成对应项目的实际值。回执文件应放在当前操作者可写的现有目录。若网关需要身份认证，提前把已有凭据放入指定的环境变量。凭据只随网关请求发送。
+Use this command for a project that already has a deployment gateway and can report its running revision and readiness. Confirm the application authorized for this release, the verified target commit, the known healthy commit, and the gateway and health URLs. The command requests a revision switch. The existing gateway handles builds, artifact verification, and traffic changes.
+
+The URLs and commits below are placeholders. Use your project's actual values. Store the receipt in an existing writable directory. If the gateway requires authentication, supply existing credentials in the designated environment variable. The client sends them only to the gateway.
 
 ```sh
 python -m self_improve.deployment \
@@ -15,13 +17,13 @@ python -m self_improve.deployment \
   --record ./catalog-release.json
 ```
 
-`--wait-seconds` 控制应用切换后等待就绪的时间，默认 30 秒，允许 0 至 600 秒。发布端点和健康端点须使用 HTTPS，本机演练可使用显式回环 IP 的 HTTP 地址。协议允许网关和应用位于不同域名，请配置能够直接响应的最终 URL。
+`--wait-seconds` controls the readiness window after switching. It defaults to 30 seconds and accepts 0–600. Use HTTPS for both endpoints. A local exercise can use an explicit loopback IP over HTTP. The two endpoints can use different domains. Provide final URLs that respond directly.
 
-## 网关协议
+## Gateway protocol
 
-1. 对指定网关地址发起 `GET`，响应 HTTP 200，返回下面的 JSON 对象和强 `ETag`，例如 `"generation-17"`。`app_url` 必须与操作者提供的健康地址一致。`operation` 标识最后一次修改，已有初始版本可使用任意已知标识。
-2. 对同一地址发起 `PUT`，提交 `app`、`app_url`、目标 `sha` 和本次唯一的 `operation`。请求包含先前读到的 `If-Match` 和等于 `operation` 的 `Idempotency-Key`。网关须在同一事务内校验应用、权限和版本标记，记录操作标识并切换目标版本。成功返回 200 或 204，版本不匹配返回 412 且保留当前版本。
-3. 同一应用的每次成功修改都应生成全新的强 `ETag`，即使再次部署相同的提交。修改者的操作标识也要一同更新。成功响应后的 `GET` 必须立刻读到该次修改。客户端会核对实际返回的提交、操作标识和新标记。
+1. Send `GET` to the gateway. It returns HTTP 200, the JSON below, and a strong `ETag` such as `"generation-17"`. `app_url` must match the supplied health URL. `operation` identifies the last write. An existing initial release can use any known identifier.
+2. Send `PUT` to the same URL with `app`, `app_url`, the target `sha`, and a unique `operation`. Include the previous `If-Match` value and set `Idempotency-Key` to `operation`. In one transaction, the gateway verifies the application, authorization, and version marker, records the operation, and switches the revision. Return 200 or 204 on success. Return 412 and retain the current revision if the marker mismatches.
+3. Generate a new strong `ETag` for each successful write, including redeploying the same commit. Update the operation identifier too. A `GET` immediately after success must observe the write. The client checks the returned commit, operation, and new marker.
 
 ```json
 {
@@ -32,9 +34,9 @@ python -m self_improve.deployment \
 }
 ```
 
-## 应用健康协议
+## Application health protocol
 
-应用健康地址须由实际运行的应用返回当前应用名、完整提交和布尔型 `ready`。就绪时返回 HTTP 200。尚未就绪时可返回 HTTP 200 或 503，并使用同一 JSON 格式。多实例部署需由项目给出能代表本次发布就绪条件的健康结果。网关和健康响应都应禁用缓存，避免中间层返回历史版本。
+The running application serves its name, full commit, and boolean `ready` at the health URL. Return HTTP 200 when ready. A pending application can return 200 or 503 with the same JSON format. For multiple instances, provide a health result that represents readiness for this release. Disable caching on gateway and health responses to prevent stale readings.
 
 ```json
 {
@@ -44,11 +46,11 @@ python -m self_improve.deployment \
 }
 ```
 
-## 结果、回退与中断恢复
+## Results, rollback, and recovery
 
-- 退出码 0 表示网关和实际应用都确认了目标版本，回执为 `complete`。
-- 退出码 2 表示应用在等待窗口结束时明确报告目标版本尚未就绪。客户端核对本次操作的版本标记后，已条件回退并回读到旧版本恢复就绪，回执为 `rolled_back`。
-- 退出码 1 表示操作需要核对。遇到健康端点失联、仍报告其他版本或另外一次发布接管时，客户端不会根据推测执行回退。回执保留最后确认的阶段。恢复连接后用同一回执和相同参数重新运行，可接续已完成的步骤。网络中断可能发生在网关已经接收请求之后，以网关保存的操作标识为准。
-- 再次运行已完成的操作只复核结果。另一次独立发布使用新的回执文件、重新确认的旧版本和目标版本。
+- Exit 0 means both the gateway and the running application confirmed the target revision. The receipt is `complete`.
+- Exit 2 means the application explicitly reported the target revision as unready at the end of the window. The client confirmed the operation marker, conditionally rolled back, and read the previous revision as ready. The receipt is `rolled_back`.
+- Exit 1 means the operation needs verification. If the health endpoint is unreachable, reports another revision, or another deployment took over, the client keeps the last confirmed phase. Run again with the same receipt and arguments after connectivity returns. If the connection failed after the gateway accepted the request, use the operation recorded by the gateway.
+- Running a completed operation again only verifies the result. For a separate release, use a new receipt and reconfirm the previous and target revisions.
 
-实现上述协议是接入前提。只有条件写入、逐次变化的版本标记、操作归属和真实应用健康读回一起生效，才能据此执行自动回退。
+The gateway must support conditional writes, a fresh version marker for each write, operation ownership, and readiness reported by the running application before automatic rollback can be used.

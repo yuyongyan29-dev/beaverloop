@@ -1,0 +1,24 @@
+name: 报告使用问题
+description: 告诉我们哪个操作出了问题，以及你在项目里看到了什么。
+body:
+  - type: textarea
+    id: steps
+    attributes:
+      label: 出问题前做了什么？
+      description: 从使用入口写起。如果只遇到过一次，写下当时的最后一步即可。
+      placeholder: 我在项目目录启动试跑，关闭终端，再打开终端查看进度。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 你想完成什么，实际看到了什么？
+      description: 可以贴简短的提示或用演示数据举例。公开前请去掉密钥、客户资料和私人路径。
+      placeholder: 我期待看到刚开始的试跑，实际提示还没有初始化。
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 使用环境（选填）
+      description: 可以填写操作系统、编程助手和 BeaverLoop 版本，知道哪项就填哪项。

@@ -1,8 +1,10 @@
-# 用键盘播放 Animate.css 的动画
+# Play Animate.css animations with a keyboard
 
-这个用例取自 Animate.css 官网的演示页。原页面可以用鼠标播放 `bounce`，用 Tab 却无法选中它。验收同时要求保留原来的 97 个动画名称、顺序和独立复制按钮。浏览器会从页面入口按 Tab，用回车、空格和鼠标分别播放同一项动画，再读取实际播放时长。[固定源版本](https://github.com/animate-css/animate.css/tree/3f8ab233dbbd9d2fe577528d2296382954be3d1a)
+English · [简体中文](README.zh-CN.md)
 
-在 BeaverLoop 仓库根目录运行下面的命令。试跑需要 macOS、Git、Node.js 和已登录的编程助手。下面选择 OMP，也可以把 `omp` 换成 `codex` 或 `pi`。
+This case uses the Animate.css demo page. The original can play `bounce` with a mouse, but Tab cannot reach it. The check also preserves all 97 animation names and their order and separate copy controls. The browser starts at the page entry point, uses Tab, plays the same animation with Enter, Space, and the pointer, then reads its actual duration. [Pinned source](https://github.com/animate-css/animate.css/tree/3f8ab233dbbd9d2fe577528d2296382954be3d1a)
+
+Run from the BeaverLoop repository root on macOS with Git, Node.js, and an authenticated coding assistant. The commands select OMP. You can use `codex` or `pi` in place of `omp`.
 
 ```sh
 RECIPE="$PWD/examples/animate_css"
@@ -17,7 +19,7 @@ beaverloop --state "$LAB/trial" run
 beaverloop --state "$LAB/trial" status --summary
 ```
 
-出现待审轮次后，`beaverloop --state "$LAB/trial" preview 1` 会给出改前、改后的离线 HTML。要验证动态播放，复制两份源码，用项目原有构建程序生成真正的页面。下面只在临时目录安装构建和浏览器依赖。
+When a round is ready for review, `beaverloop --state "$LAB/trial" preview 1` generates the offline before-and-after HTML. To verify live playback, copy both source versions and build each with the project's own commands. Build and browser dependencies stay in the temporary directory.
 
 ```sh
 npm install --ignore-scripts --no-audit --no-fund --prefix "$LAB/build" markdown-it@12.3.2
@@ -34,4 +36,4 @@ done
 "$LAB/browser/bin/python" "$RECIPE/browser.py" "$LAB/after"
 ```
 
-原版的键盘路径会返回失败。候选版本需要在 390 和 1280 像素宽度下都通过，键盘有可见焦点，三种操作在普通模式均播放 1000 毫秒，开启“减少动态效果”后均播放 1 毫秒。其他带动效的页面可引用 `keyboard-motion`，并使用自己页面上可观察的入口、目标和结果。
+The baseline fails the keyboard path. A passing candidate works at widths of 390 and 1280 pixels with visible keyboard focus. All three actions animate for 1000 ms in standard motion and 1 ms with reduced motion enabled. To use `keyboard-motion` on another page, name an observable entry action, a target, and the expected result for that page.
