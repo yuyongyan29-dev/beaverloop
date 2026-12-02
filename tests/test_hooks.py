@@ -130,6 +130,7 @@ class HookTests(unittest.TestCase):
                 ["resume"],
                 ["signal", "event", "feedback", "hello"],
                 ["accept", "1"],
+                ["review", "1"],
                 ["reject", "2", "--reason", "keep `old` wording; ok"],
             ):
                 self.assertEqual(

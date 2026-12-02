@@ -220,6 +220,33 @@ class TrialTests(unittest.TestCase):
         cli("export", str(exported))
         self.assertEqual(git(exported, "rev-list", "--count", f"{self.base.strip()}..HEAD").strip(), "2")
         self.assertEqual(git(exported, "remote"), "")
+    def test_review_reads_one_round_even_after_the_same_file_changes_again(self) -> None:
+        config = json.loads(self.config.read_text())
+        config["checks"][0]["related"] = ["retry"]
+        self.config.write_text(json.dumps(config))
+        self.engine = Engine(self.engine.directory.parent / "related-trial")
+        self.engine.initialize(self.repo, self.config, "HEAD")
+        self.drain()
+        first = self.engine.load()["rounds"][0]["changes"][0]["after"]
+        self.assertEqual(self.engine.review_evidence(2)["signal"]["checks"], ["retry"])
+        state = self.engine.load()
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["--state", str(self.engine.directory), "review", "1"]), 0)
+        evidence = json.loads(output.getvalue())
+        self.assertEqual(evidence["changes"], [{
+            "path": "report.py", "before": (self.repo / "report.py").read_text(), "after": first
+        }])
+        self.assertNotEqual(first, (self.engine.worktree / "report.py").read_text())
+        self.assertEqual(evidence["verification"], state["rounds"][0]["verification"])
+        self.assertEqual(evidence["number"], 1)
+        self.assertEqual(self.engine.load(), state)
+        state["rounds"][1].pop("verification")
+        state["rounds"][1].pop("signal")
+        self.engine.save(state)
+        archived = self.engine.review_evidence(2)
+        self.assertEqual(archived["missing_check_outputs"], ["normal", "retry"])
+        self.assertIsNone(archived["signal"])
+
     def test_second_round_rejects_one_report_that_overwrites_the_first_write(self) -> None:
         self.drain()
         report = self.engine.worktree / "report.py"

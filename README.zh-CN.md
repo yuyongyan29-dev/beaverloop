@@ -160,7 +160,7 @@ beaverloop --state ~/trial-my-app status
 beaverloop --state ~/trial-my-app signal export-284 report.retry '同一次重试产生了两份文件'
 ```
 
-`status` 会给出独立工作树地址、已核验的检查、待审轮次和模型调用数。用 `git diff` 查看工作树里的已跟踪文件差异，新文件也保留在工作树里。`accept 1` 会标记第一轮已审，`reject 1 --reason '原因'` 会移除该轮并在重放时保护当时适用、在新基线上仍通过的检查。`stop` 会在当前尝试结束后停下，你可以用 `start` 在后台恢复，或用 `watch` 在前台恢复。升级时可继续使用原来的试跑状态目录。
+`status` 会给出独立工作树地址、已核验的检查、待审轮次和模型调用数。以上例的 `beaverloop --state ~/trial-my-app review 1` 读取第一轮保存的改前、改后文件内容、触发信号和检查输出，交给新会话独立审阅。后续轮次修改同一文件时，仍能核对第一轮自己的改动。读取不会改变审核状态。`accept 1` 会标记第一轮已审，`reject 1 --reason '原因'` 会移除该轮并在重放时保护当时适用、在新基线上仍通过的检查。`stop` 会在当前尝试结束后停下，你可以用 `start` 在后台恢复，或用 `watch` 在前台恢复。升级时可继续使用原来的试跑状态目录。
 
 ## 跨轮迭代与审核
 
