@@ -23,7 +23,14 @@ from .inspection import default_state, inspect_project, inspection_text
 from .project import LoopError
 from .release import release_reviewed
 from .sandbox import SandboxError, require_trial_platform
-from .updates import active_trial, observe_revision, refresh_trial, schedule_origin_day
+from .updates import (
+    DAILY_CHECK_MESSAGE,
+    active_trial,
+    daily_check_recorded,
+    observe_revision,
+    refresh_trial,
+    schedule_origin_day,
+)
 
 
 def _pytest_summary(state: State) -> None:
@@ -66,7 +73,7 @@ def parser() -> argparse.ArgumentParser:
     verify.add_argument("--revision", default="HEAD")
     verify.add_argument("--config", type=Path, required=True)
     initialize = commands.add_parser("init", help="Create a trial from a committed Git version.")
-    initialize.add_argument("repo", type=Path)
+    initialize.add_argument("repo", type=Path, help="A checkout directory or a committed entry file.")
     initialize.add_argument(
         "--config", type=Path, help="Override automatic discovery with frozen project checks."
     )
@@ -176,15 +183,11 @@ def _selected_proposer(engine: Engine) -> Proposer:
 def _queue_daily_check(engine: Engine) -> None:
     day = now()[:10]
     state = engine.load()
+    if state.get("inspection_only"):
+        return
     first = schedule_origin_day(engine, state)
-    event_id = f"scheduled-{day}"
-    if (
-        first
-        and first < day
-        and event_id not in state["processed"]
-        and not (engine.inbox / f"{event_id}.json").exists()
-    ):
-        engine.signal(event_id, "scheduled", "Recheck the project's daily offline checks.")
+    if first and first < day and not daily_check_recorded(engine, state, day, pending=True):
+        engine.signal(f"_scheduled-{day}", "scheduled", DAILY_CHECK_MESSAGE, automatic=True)
 
 
 def _remember_started_installation(engine: Engine, installation: str | None) -> None:
@@ -308,6 +311,13 @@ def _watch_installation(start_installation: str | None) -> str | None:
     return _controller_installation()
 
 
+def _print_initial_trial(engine: Engine) -> None:
+    if reason := engine.load().get("inspection_only"):
+        print(f"Inspection-only trial: {engine.worktree}\n{reason}")
+    else:
+        print(f"Trial ready: {engine.worktree}")
+
+
 def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
     if args.command == "refresh":
         print(refresh_trial(engine, args.destination, args.revision).directory)
@@ -321,7 +331,7 @@ def _handle_project_command(engine: Engine, args: argparse.Namespace) -> None:
             goal=args.goal,
             controller_installation=_controller_installation(),
         )
-        print(f"Trial ready: {engine.worktree}")
+        _print_initial_trial(engine)
     elif args.command == "review":
         print(json.dumps(engine.review_evidence(args.round), indent=2, ensure_ascii=False))
     elif args.command == "export":
@@ -385,6 +395,8 @@ def _print_status_summary(engine: Engine) -> None:
         f"Next proposal model: {status['model'] or 'host default'} ({status['host']})."
     )
     _pytest_summary(state)
+    if entry := status["selected_entry"]:
+        print(f"Selected entry: {readable(entry)}")
     if coverage := status["repository_scan_coverage"]:
         print(
             f"Repository scan {coverage['source_revision'][:12]}: "
@@ -466,7 +478,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in {"inspect", "verify-templates"}:
             return _read_project(args)
         require_trial_platform(args.command)
-        directory = args.state or default_state(args.repo if args.command == "init" else Path.cwd())
+        directory = args.state or (
+            default_state(args.repo, args.revision)
+            if args.command == "init"
+            else default_state(Path.cwd())
+        )
         engine = Engine(directory)
         if args.state is None and args.command == "start" and not engine.directory.exists():
             engine.initialize(

@@ -44,6 +44,7 @@ class MaintenanceLessonsTests(unittest.TestCase):
                 "https://html.spec.whatwg.org/multipage/interaction.html#the-hidden-attribute",
                 "https://docs.pytest.org/en/stable/reference/reference.html#pytest.hookspec.pytest_runtest_protocol",
                 f"{REPO}/actions/runs/46483954842/job/142078395967",
+                f"{REPO}/actions/runs/46818989785/job/143247673936",
                 f"{REPO}/pull/13",
                 "https://docs.astral.sh/uv/concepts/tools/#relationship-to-uv-run",
                 "https://www.w3.org/TR/mediaqueries-4/#width",

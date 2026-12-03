@@ -16,15 +16,42 @@ BeaverLoop 帮你把现有软件里能复现的问题变成可以审阅的改动
 
 > 帮我看看这个项目现在能验证什么，先别改
 
-**先列出能查什么。** 在要检查的项目目录运行下面的完整命令，再决定哪些测试能跑。它在临时环境中使用正式发布的 BeaverLoop，可在 macOS、Linux 和 Windows 上运行，需要 Git、Python 3.11 或更新版本和 uv。
+**先列出能查什么。** 在要检查的项目目录运行下面的完整命令，再决定哪些测试能跑。它从 GitHub 查找最新正式版，在临时环境使用该版的安装包，可在 macOS、Linux 和 Windows 上运行，需要 Git、Python 3.11 或更新版本和 uv。Windows 上使用 PowerShell。
 
 ```sh
-uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.4/beaverloop-0.3.4-py3-none-any.whl beaverloop inspect . --json
+uv run --no-project --python ">=3.11" python -I -c "
+import re, subprocess, sys
+from urllib.request import Request, urlopen
+
+releases = 'https://github.com/yuyongyan29-dev/beaverloop/releases'
+try:
+    with urlopen(releases + '/latest', timeout=15) as response:
+        latest = response.geturl()
+except OSError as error:
+    sys.exit(f'Cannot read the latest BeaverLoop release: {error}')
+
+match = re.fullmatch(re.escape(releases) + r'/tag/(v[0-9]+[.][0-9]+[.][0-9]+)', latest)
+if not match:
+    sys.exit(f'Cannot identify a public BeaverLoop release. See {releases}')
+tag = match[1]
+wheel = f'{releases}/download/{tag}/beaverloop-{tag[1:]}-py3-none-any.whl'
+try:
+    with urlopen(Request(wheel, method='HEAD'), timeout=15):
+        pass
+except OSError as error:
+    sys.exit(f'Cannot verify the installable wheel for {tag}: {error}. See {releases}')
+arguments = sys.argv[1:]
+if arguments[:1] == ['install']:
+    command = ['uv', 'tool', 'install', wheel, *arguments[1:]]
+else:
+    command = ['uv', 'tool', 'run', '--isolated', '--from', wheel, 'beaverloop', *arguments]
+sys.exit(subprocess.call(command))
+" inspect . --json
 ```
 
 这条命令读取项目已提交的版本。报告列出识别到的入口、测试文件、候选检查和 Python 结构问题。此时跑过的项目测试为零。
 
-可以直接指定已提交的入口文件，例如 `beaverloop inspect server/index.js --json`。报告用 `selected_entry` 记录指定的入口，并给出所在项目和提交号。
+可以直接指定已提交的入口文件，例如 `beaverloop inspect server/index.js --json`。报告用 `selected_entry` 记录指定的入口，并给出所在项目和提交号。如果报告包含 `entry_candidate_checks`，其中列出与该文件直接相关的候选检查。`entry_discovery_note` 说明该入口有哪些发现限制。
 
 **已有的离线测试在临时副本里跑。** 按报告中的 `revision` 把对应提交导出到项目外的临时目录。在副本中使用项目已有的离线测试命令，或已识别的 Python `unittest`、`pytest` 或 Node.js `node:test` 标准测试工具。如果没发现支持的检查，说清跑了零项的原因。已有检查跑不起来时，说清缺少什么条件。
 
@@ -73,15 +100,14 @@ uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/dow
 
 ## 让项目持续改进
 
-在 macOS 或 Linux 上登录 Codex CLI、Pi 或 OMP，进入自己的 Git 项目目录，再运行安装和启动命令。如果装了多个助手，首次启动时可通过 `--host pi` 或 `--host omp` 指定使用哪一个。
+在 macOS 或 Linux 上登录 Codex CLI、Pi 或 OMP。安装时重跑[只读诊断中的命令](#只读诊断)，把最后的 `inspect . --json` 换成 `install`。升级用 `install --upgrade`。安装后进入自己的 Git 项目目录，运行下面两行。如果装了多个助手，首次启动时可通过 `--host pi` 或 `--host omp` 指定使用哪一个。
 
 ```sh
-uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.4/beaverloop-0.3.4-py3-none-any.whl
 uv tool run --offline beaverloop start
 uv tool run --offline beaverloop status --summary
 ```
 
-后两行沿用 uv 安装的版本，即使终端优先找到另一份安装也能使用。已有安装时，升级可在第一行加 `--upgrade`。也可以在 Python 虚拟环境用 `python -m pip install` 安装同一地址，然后用该环境的 `python -I -m self_improve`。下文用 `beaverloop` 简写你所选的启动方式。
+这两行沿用 uv 安装的版本，即使终端优先找到另一份安装也能使用。要固定版本或装进现有的 Python 虚拟环境，从 [GitHub 发行页](https://github.com/yuyongyan29-dev/beaverloop/releases) 下载对应的 wheel 文件，然后把文件路径交给 `uv tool install` 或 `python -m pip install`。下文用 `beaverloop` 简写你所选的启动方式。
 
 Linux 试跑使用普通账户和发行版安装到 `/usr/bin/bwrap` 的 Bubblewrap。试跑前会实际检查能否启动隔离环境，失败会提示原因，仍可用 `beaverloop inspect` 做只读诊断。Linux 上的项目检查只能看到只读源码快照、发行版工具和独立临时目录。
 
@@ -98,6 +124,8 @@ Linux 试跑使用普通账户和发行版安装到 `/usr/bin/bwrap` 的 Bubblew
 开启新试跑时可用 `--focus frontend`、`--focus backend`、`--focus database` 或 `--focus architecture`。已有试跑可以运行 `beaverloop configure --focus architecture`，在同一个工作树调整下一份提案的优先方向。自定义检查可用 `focus` 声明适用方向。原来的修改范围和回归检查随试跑接续。
 
 首次启动时可以直接带上业务目标，例如 `beaverloop start --focus backend --goal "重试时沿用第一次导出的文件"`。首轮提案使用这个目标。项目有新提交时，后续试跑会继承目标。需要先建立单独的试跑时，把同一个参数传给 `init`。用 `status --summary` 查看已保存的目标，需要调整时用 `configure --goal`。试改仍受原有的修改范围和独立验收约束。
+
+针对一个已提交文件试跑时，先运行 `beaverloop init 路径 --goal "描述要保住的行为"`，再从同一个项目运行 `beaverloop start`。自动发现只选取与入口相关的检查，并将可修改范围限定在该文件。用 `status --summary` 查看所选入口和只读原因。后继提交移除入口时，使用自动发现的试跑会保留原入口和反馈，等已提交的检查可以运行时再处理。使用 `--config` 时，后续版本按你明确配置的检查和编辑范围运行。
 
 前端提案可用 `frontend_references` 引用最多四个已有的项目设计文档、样式或组件路径。BeaverLoop 从试跑快照读取有限的摘录。引用文件与内部链接的目标均只读，缺少的参考会标为待确认。
 
@@ -160,7 +188,7 @@ beaverloop --state ~/trial-my-app status
 beaverloop --state ~/trial-my-app signal export-284 report.retry '同一次重试产生了两份文件'
 ```
 
-`status` 会给出独立工作树地址、已核验的检查、待审轮次和模型调用数。从本仓库源码安装后，用上例的 `beaverloop --state ~/trial-my-app review 1` 读取第一轮保存的改前改后文件、触发信号和检查输出。它读取该轮自己的证据，并保留审核状态。使用已发布的 v0.3.4 时，用 `status` 查看已记录的结果，并到试跑工作树查看当前改动。`accept 1` 会标记第一轮已审，`reject 1 --reason '原因'` 会移除该轮并在重放时保护当时适用、在新基线上仍通过的检查。`stop` 会在当前尝试结束后停下，你可以用 `start` 在后台恢复，或用 `watch` 在前台恢复。升级时可继续使用原来的试跑状态目录。
+`status` 会给出独立工作树地址、已核验的检查、待审轮次和模型调用数。使用 BeaverLoop v0.3.5 或更新版本时，用上例的 `beaverloop --state ~/trial-my-app review 1` 读取第一轮保存的改前改后文件、触发信号和检查输出。它读取该轮自己的证据，并保留审核状态。使用 v0.3.4 时，用 `status` 查看已记录的结果，并到试跑工作树查看当前改动。`accept 1` 会标记第一轮已审，`reject 1 --reason '原因'` 会移除该轮并在重放时保护当时适用、在新基线上仍通过的检查。`stop` 会在当前尝试结束后停下，你可以用 `start` 在后台恢复，或用 `watch` 在前台恢复。升级时可继续使用原来的试跑状态目录。
 
 ## 跨轮迭代与审核
 
@@ -175,7 +203,7 @@ beaverloop --state ~/trial-my-app signal export-284 report.retry '同一次重�
 
 ## 复跑双路径样板
 
-克隆 BeaverLoop 仓库，在根目录运行离线报表重放。Windows 上也可用 `py -3`。
+从 BeaverLoop 仓库或解压后的[发行源码包](https://github.com/yuyongyan29-dev/beaverloop/releases/latest)运行离线报表重放。使用源码包时，进入解压目录运行下面最后一行。Windows 上也可用 `py -3`。
 
 ```sh
 git clone https://github.com/yuyongyan29-dev/beaverloop.git
@@ -197,7 +225,7 @@ uv run --no-project --with . python examples/report/run_demo.py
 
 ## 开发
 
-欢迎提交问题复现、文档修正、测试和代码改进。参与前请读[贡献指南](https://github.com/yuyongyan29-dev/beaverloop/blob/main/CONTRIBUTING.zh-CN.md)，了解如何验证改动，以及哪些材料适合公开。
+欢迎提交问题复现、文档修正、测试和代码改进。参与前请读[贡献指南](CONTRIBUTING.zh-CN.md)，了解如何验证改动，以及哪些材料适合公开。
 
 ```sh
 python -m pip install . mypy ruff
@@ -212,4 +240,4 @@ python -m unittest discover -s tests -v
 
 使用时遇到问题，可以在 GitHub 填写[问题反馈表](https://github.com/yuyongyan29-dev/beaverloop/issues/new?template=usage-problem.zh-CN.yml)。提交改进时，PR 页面会提示填写改动前后的验证结果。
 
-设计详见 [PRD](https://github.com/yuyongyan29-dev/beaverloop/blob/main/PRD.zh-CN.md)，采用 [MIT 许可证](LICENSE)。
+设计详见 [PRD](PRD.zh-CN.md)，采用 [MIT 许可证](LICENSE)。

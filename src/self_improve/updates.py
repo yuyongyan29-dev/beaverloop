@@ -4,13 +4,22 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
 from typing import cast
 
 from .check_evidence import record_probe, result_kind
-from .engine import Check, Engine, Event, State, contract_digest, now, verifier_paths
+from .engine import (
+    Check,
+    Engine,
+    Event,
+    State,
+    contract_digest,
+    now,
+    verifier_paths,
+)
 from .maintenance_delivery import inherit_cleanup
 from .maintenance_feed import inherit_decisions
 from .project import (
@@ -26,6 +35,10 @@ from .project import (
 )
 from .sandbox import SandboxError
 from .structure import structure_regression
+
+DAILY_CHECK_MESSAGE = "Recheck the project's daily offline checks."
+_REVISION_MESSAGE = "Inspect committed source {sha} in its own worktree."
+_LEGACY_DAILY_ID = re.compile(r"scheduled-[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 def _revision(state: State, revision: str) -> str:
@@ -69,6 +82,50 @@ def _event(child: Engine, event: Event) -> None:
     write_json(child.inbox / (event["id"] + ".json"), event)
 
 
+def _scheduled_event(event: Event) -> bool:
+    return (
+        event["kind"] == "scheduled"
+        and _LEGACY_DAILY_ID.fullmatch(event["id"].removeprefix("_")) is not None
+        and event.get("automatic", event["message"] == DAILY_CHECK_MESSAGE)
+    )
+
+
+def _stale_inspection_event(event: Event, old: State) -> bool:
+    if not old.get("inspection_only"):
+        return False
+    if _scheduled_event(event):
+        return True
+    if not old.get("predecessor"):
+        return False
+    base = old["base"]
+    if event["id"].removeprefix("_") != f"revision-{base}":
+        return False
+    return event["kind"] == "revision" and event.get(
+        "automatic", event["message"] == _REVISION_MESSAGE.format(sha=base)
+    )
+
+
+def _inherit_signals(engine: Engine, old: State, child: Engine, new: State) -> None:
+    for event in engine.events(old):
+        # Related-check events belong to numbered rounds in the original trial.
+        if event["id"] == "startup" or not (engine.inbox / f"{event['id']}.json").is_file():
+            continue
+        if _stale_inspection_event(event, old):
+            continue
+        _event(child, event)
+    if recovered := _recover_legacy_daily_feedback(engine, old):
+        _event(child, recovered)
+    if not new.get("inspection_only"):
+        sha = new["base"]
+        _event(child, {
+            "id": f"_revision-{sha}",
+            "kind": "revision",
+            "automatic": True,
+            "created": now(),
+            "message": _REVISION_MESSAGE.format(sha=sha),
+        })
+
+
 def _carry_structure_checks(
     engine: Engine, new: State, previous: dict[str, Check], guarded: set[str]
 ) -> None:
@@ -110,7 +167,7 @@ def _inherit_appended_checks(old: State, new: State) -> None:
 
 def _guard_result(child: Engine, new: State, fresh: Path, check: Check) -> str:
     try:
-        child.observe_at(new, f"revision-{new['base']}", fresh, check, [])
+        child.observe_at(new, f"_revision-{new['base']}", fresh, check, [])
     except SandboxError:
         return "inconclusive"
     return new["observations"][check["id"]]["outcome"]
@@ -125,12 +182,90 @@ def schedule_origin_day(engine: Engine, state: State) -> str:
         return ""
 
 
+def _daily_predecessor(engine: Engine, state: State) -> tuple[Engine, State] | None:
+    if not (link := state.get("predecessor")):
+        return None
+    prior = Engine(Path(link))
+    if not prior.state_path.is_file():
+        return None
+    archived = prior.load()
+    if (
+        archived["repo"] != state["repo"]
+        or archived.get("successor") != str(engine.directory)
+        or archived.get("revision_notice", {}).get("sha") != state["base"]
+    ):
+        return None
+    return prior, archived
+
+
+def _legacy_daily_origin(
+    engine: Engine, state: State, event_id: str, *, require_runnable: bool
+) -> bool:
+    # Older trials copied the same marker even when a read-only trial ran no checks.
+    seen: set[Path] = set()
+    while event_id in state["processed"] and engine.directory not in seen:
+        seen.add(engine.directory)
+        path = engine.inbox / f"{event_id}.json"
+        usable = not state.get("inspection_only") or not require_runnable
+        if usable and path.is_file() and _scheduled_event(read_json(path)):
+            return True
+        previous = _daily_predecessor(engine, state)
+        if previous is None:
+            break
+        engine, state = previous
+    return False
+
+
+def _legacy_daily_feedback(engine: Engine, event_id: str) -> Event | None:
+    path = engine.inbox / f"{event_id}.json"
+    if _LEGACY_DAILY_ID.fullmatch(event_id) is None or not path.is_file():
+        return None
+    event = cast(Event, read_json(path))
+    if "automatic" in event or _scheduled_event(event):
+        return None
+    return event
+
+
+def _feedback_was_checked(state: State, event_id: str) -> bool:
+    return any(row["event"] == event_id for row in state["rounds"]) or any(
+        observation.get("event") == event_id for observation in state.get("observations", {}).values()
+    )
+
+
+def _recover_legacy_daily_feedback(engine: Engine, state: State) -> Event | None:
+    if state.get("inspection_only"):
+        return None
+    if not state["processed"]:
+        return None
+    # The legacy handoff inserted the daily marker before the successor could process a signal.
+    event_id = state["processed"][0]
+    event = _legacy_daily_feedback(engine, event_id)
+    if event is None or _feedback_was_checked(state, event_id):
+        return None
+    previous = _daily_predecessor(engine, state)
+    if previous is not None and _legacy_daily_origin(*previous, event_id, require_runnable=False):
+        return {**event, "automatic": False}
+    return None
+
+
+def daily_check_recorded(engine: Engine, state: State, day: str, *, pending: bool = False) -> bool:
+    legacy = f"scheduled-{day}"
+    current = f"_{legacy}"
+    # A finished check can cross a read-only revision. Legacy trials never wrote this marker.
+    if current in state["processed"] or (pending and (engine.inbox / f"{current}.json").is_file()):
+        return True
+    path = engine.inbox / f"{legacy}.json"
+    if pending and path.is_file() and _scheduled_event(read_json(path)):
+        return True
+    return _legacy_daily_origin(engine, state, legacy, require_runnable=True)
+
+
 def _inherit_schedule(engine: Engine, old: State, new: State) -> None:
     if origin_day := schedule_origin_day(engine, old):
         new["schedule_origin_day"] = origin_day
-    daily = f"scheduled-{now()[:10]}"
-    if daily in old["processed"]:
-        new["processed"].append(daily)
+    day = now()[:10]
+    if daily_check_recorded(engine, old, day):
+        new["processed"].append(f"_scheduled-{day}")
 
 
 def _cycle_guards(old: State, new: State, guarded: set[str]) -> None:
@@ -208,7 +343,7 @@ def _revision_guard(
     if current == original:
         return current
     record_probe(
-        state, f"revision-{state['base']}", check, [],
+        state, f"_revision-{state['base']}", check, [],
         SandboxError("Prior and current verification inputs disagree on the new implementation."),
         None,
     )
@@ -256,10 +391,7 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     rejected_checks, rejected_areas = engine.rejected_targets(old)
     new["rejected_checks"] = sorted(rejected_checks)
     new["rejected_areas"] = sorted(rejected_areas)
-    for event in engine.events(old):
-        # Related-check events belong to numbered rounds in the old trial.
-        if (engine.inbox / (event["id"] + ".json")).is_file() and event["id"] != "startup":
-            _event(child, event)
+    _inherit_signals(engine, old, child, new)
 
     guarded = Engine.guards(old)
     prior_notice = Engine.revision_notice(old).get("changed_or_unconfirmed_checks", "")
@@ -313,22 +445,14 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     if failing:
         new["revision_notice"]["checks_to_reproduce"] = ", ".join(sorted(failing))
     sha = new["base"]
-    _event(
-        child,
-        {
-            "id": f"revision-{sha}",
-            "kind": "revision",
-            "created": now(),
-            "message": f"Inspect committed source {sha} in its own worktree.",
-        },
-    )
     revisit = sorted(failing | (unconfirmed & current.keys()))
     if revisit:
         _event(
             child,
             {
-                "id": f"recheck-{sha}",
+                "id": f"_recheck-{sha}",
                 "kind": "regression",
+                "automatic": True,
                 "created": now(),
                 "checks": revisit,
                 "message": "Reproduce these previously guarded checks on the new committed baseline.",
@@ -393,13 +517,14 @@ def _refresh(engine: Engine, old: State, target: Path, sha: str) -> Engine:
     source = Path(old["repo"])
     focus = old.get("focus", "repairs")
     goal = old.get("requested_goal")
+    entry = old.get("selected_entry")
     if old.get("auto_discovery") or old.get("inspection_only"):
-        child.initialize(source, None, sha, focus=focus, goal=goal)
+        child.initialize(source, None, sha, focus=focus, goal=goal, entry=entry)
     else:
         with tempfile.TemporaryDirectory() as temporary:
             config = Path(temporary) / "frozen-config.json"
             write_json(config, old["settings"])
-            child.initialize(source, config, sha, focus=focus, goal=goal)
+            child.initialize(source, config, sha, focus=focus, goal=goal, entry=entry)
     return Engine(target)
 
 

@@ -24,7 +24,7 @@ from .check_evidence import (
     result_kind,
     unconfirmed_checks,
 )
-from .discovery import discover_config, project_map
+from .discovery import discover_config, discover_entry, project_map
 from .frontend_context import frontend_context, reference_target, validate_references
 from .lessons import lessons_for
 from .maintenance_delivery import prior_cleanup
@@ -36,10 +36,12 @@ from .project import (
     LoopError,
     committed_blobs,
     committed_snapshot,
+    committed_target_entry,
     config_allows,
     content_at,
     git,
     materialize,
+    project_target,
     read_json,
     resolved_project_path,
     snapshot,
@@ -93,6 +95,7 @@ class Event(TypedDict):
     message: str
     created: str
     checks: NotRequired[list[str]]
+    automatic: NotRequired[bool]
 
 
 RoundStatus = Literal["pending", "reviewed", "rejected", "blocked"]
@@ -146,6 +149,7 @@ class State(TypedDict):
     version: int
     repo: str
     base: str
+    selected_entry: NotRequired[str | None]
     tracked: list[str]
     settings: Settings
     rounds: list[Round]
@@ -334,6 +338,7 @@ def _investigation_context(state: State, check: Check, baseline: Path) -> dict[s
         "focus": priority,
         "check_focus": focus,
         "focus_evidence": FOCUS_EVIDENCE.get(focus, ""),
+        "selected_entry": state.get("selected_entry"),
     }
     if focus == "frontend":
         context["frontend_design"] = frontend_context(
@@ -364,6 +369,49 @@ def add_structure_check(
     )
 
 
+def _initial_settings(
+    root: Path, base: str, config: Path | None, entry: str | None
+) -> tuple[Settings, str]:
+    if config is not None:
+        return load_settings(config.resolve()), ""
+    try:
+        discovered = discover_config(root, base) if entry is None else discover_entry(root, base, entry)
+        return validate_settings(discovered), ""
+    except LoopError as error:
+        return {
+            "goal": "Inspect the project without edits.",
+            "allow": [],
+            "checks": [],
+            "model": None,
+            "max_pending": 3,
+            "max_calls_per_day": 12,
+            "agent_timeout": 120,
+            "check_timeout": 30,
+        }, str(error)
+
+
+def _structure_settings(
+    root: Path, base: str, settings: Settings, scope_limited: bool, goal: str | None
+) -> tuple[Settings, str]:
+    from .structure import select_structural_change
+
+    try:
+        with committed_snapshot(root, base) as baseline:
+            contract, note = select_structural_change(
+                baseline, settings["checks"], settings["allow"] if scope_limited else None
+            )
+        if contract:
+            settings = add_structure_check(settings, contract, scope_limited, goal)
+        return settings, note
+    except (LoopError, OSError, ValueError, SandboxError) as error:
+        return settings, f"Could not confirm a behavior-tested structural change: {error}"
+
+
+def _processed_signals(state: State) -> list[str]:
+    # Older inspection-only trials marked inbox entries processed without a check.
+    return [] if state.get("inspection_only") else state["processed"]
+
+
 class Engine:
     def __init__(self, directory: Path) -> None:
         self.directory = directory.resolve()
@@ -383,33 +431,19 @@ class Engine:
         host: str | None = None,
         goal: str | None = None,
         controller_installation: str | None = None,
+        entry: str | None = None,
     ) -> None:
         if focus not in TRIAL_FOCI:
             raise LoopError("Choose repairs, structure, frontend, backend, database, or architecture focus.")
-        root = Path(git(repo.resolve(), "rev-parse", "--show-toplevel").strip()).resolve()
+        root, path = project_target(repo, revision)
         if self.directory == root or root in self.directory.parents:
             raise LoopError("Put the trial directory outside the original project.")
         base = git(
             root, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"
         ).strip()
-        inspection_only = ""
-        if config:
-            settings = load_settings(config.resolve())
-        else:
-            try:
-                settings = validate_settings(discover_config(root, base))
-            except LoopError as error:
-                inspection_only = str(error)
-                settings = {
-                    "goal": "Inspect the project without edits.",
-                    "allow": [],
-                    "checks": [],
-                    "model": None,
-                    "max_pending": 3,
-                    "max_calls_per_day": 12,
-                    "agent_timeout": 120,
-                    "check_timeout": 30,
-                }
+        input_entry = committed_target_entry(root, base, path)
+        selected_entry = input_entry if input_entry is not None else entry
+        settings, inspection_only = _initial_settings(root, base, config, selected_entry)
         settings["goal"] = _trial_goal(goal, settings["goal"])
         if host is not None:
             if host not in SUPPORTED_HOSTS:
@@ -425,26 +459,18 @@ class Engine:
             raise FileExistsError(self.directory)
         from .pytest_checks import freeze_pytest
 
-        pytest_baseline = freeze_pytest(root, base, names, settings, automatic=config is None)
+        scope_limited = config is not None or selected_entry is not None
+        pytest_baseline = freeze_pytest(root, base, names, settings, automatic=not scope_limited)
         structure_note = ""
         if focus == "structure" and not inspection_only:
-            from .structure import select_structural_change
-
-            try:
-                with committed_snapshot(root, base) as baseline:
-                    contract, structure_note = select_structural_change(
-                        baseline, settings["checks"], settings["allow"] if config else None
-                    )
-                if contract:
-                    settings = add_structure_check(settings, contract, config is not None, goal)
-            except (LoopError, OSError, ValueError, SandboxError) as error:
-                structure_note = f"Could not confirm a behavior-tested structural change: {error}"
+            settings, structure_note = _structure_settings(root, base, settings, scope_limited, goal)
         state: State = {
             "version": 1,
             "focus": focus,
             "structure_note": structure_note,
             "repo": str(root),
             "base": base,
+            "selected_entry": selected_entry,
             "tracked": names,
             "settings": settings,
             "project_map": mapping,
@@ -523,22 +549,24 @@ class Engine:
             fcntl.flock(handle, fcntl.LOCK_EX)
             yield
 
-    def signal(self, event_id: str, kind: str, message: str) -> bool:
+    def signal(self, event_id: str, kind: str, message: str, *, automatic: bool = False) -> bool:
         self.load()
         engine = self
         while True:
             with engine.signal_route():
                 state = engine.load()
                 if not state.get("successor"):
-                    return engine._enqueue(event_id, kind, message)
+                    return engine._enqueue(event_id, kind, message, automatic=automatic)
             from .updates import linked_successor
 
             engine = linked_successor(engine, state)
 
-    def _enqueue(self, event_id: str, kind: str, message: str) -> bool:
+    def _enqueue(self, event_id: str, kind: str, message: str, *, automatic: bool) -> bool:
+        token(event_id.removeprefix("_") if automatic else event_id)
         event: Event = {
-            "id": token(event_id),
+            "id": event_id,
             "kind": token(kind),
+            "automatic": automatic,
             "message": message[:2000],
             "created": now(),
         }
@@ -562,6 +590,7 @@ class Engine:
             "predecessor": state.get("predecessor"),
             "revision_notice": self.revision_notice(state),
             "base": state["base"],
+            "selected_entry": state.get("selected_entry"),
             "activity": state["activity"],
             "background_running": self.running(),
             "focus": state.get("focus", "repairs"),
@@ -577,7 +606,7 @@ class Engine:
             "check_evidence": evidence,
             "worktree_write_pending": bool(state.get("pending_write")),
             "inconclusive_checks": unconfirmed_checks(evidence),
-            "last_processed_signal": next(reversed(state["processed"]), None),
+            "last_processed_signal": next(reversed(_processed_signals(state)), None),
             "repository_scan_coverage": prior_scan_coverage(self.directory),
             "project_map": self.map_with_changes(state),
             "feedback": state["feedback"],
@@ -605,7 +634,7 @@ class Engine:
         return mapping
 
     def events(self, state: State) -> list[Event]:
-        processed = set(state["processed"])
+        processed = set(_processed_signals(state))
         pending = [
             cast(Event, read_json(path))
             for path in self.inbox.glob("*.json")
@@ -654,9 +683,11 @@ class Engine:
         )
 
     def round_event(self, row: Round) -> Event | None:
-        if re.fullmatch(r"_related-[1-9][0-9]*", row["event"]):
+        event_id = row["event"]
+        if re.fullmatch(r"_related-[1-9][0-9]*", event_id):
             return None
-        event = self.inbox / f"{token(row['event'])}.json"
+        token(event_id.removeprefix("_"))
+        event = self.inbox / f"{event_id}.json"
         return cast(Event, read_json(event)) if event.is_file() else None
 
     def recover(self, state: State) -> None:
@@ -702,10 +733,11 @@ class Engine:
         if state.get("successor"):
             return False
         if state.get("inspection_only"):
-            reason = "Inspection only: " + state["inspection_only"]
-            events = self.events(state)
-            if events or state["activity"] != reason:
-                state["processed"].extend(event["id"] for event in events)
+            reason = (
+                f"Inspection only: {state['inspection_only']} "
+                "Signals stay queued until checks are available."
+            )
+            if state["activity"] != reason:
                 self.activity(state, reason)
             return False
         if state.get("pause_reason"):
@@ -934,7 +966,7 @@ class Engine:
 
     @staticmethod
     def remember_revision_pass(state: State, event: Event, check_id: str) -> None:
-        if "checks" not in event or event["id"] != f"recheck-{state['base']}":
+        if "checks" not in event or event["id"].removeprefix("_") != f"recheck-{state['base']}":
             return
         # Only a pass on the committed baseline survives the rejection of any later edit.
         if effective_changes(state["rounds"]):

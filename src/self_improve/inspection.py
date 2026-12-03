@@ -16,17 +16,14 @@ from .discovery import (
     _source,
     _tree,
     discover_config,
+    discover_entry,
     project_map,
 )
-from .project import LoopError, git
+from .project import LoopError, committed_target_entry, git, project_target
 
 
-def _project_root(directory: Path) -> Path:
-    return Path(git(directory, "rev-parse", "--show-toplevel").strip()).resolve()
-
-
-def default_state(repo: Path) -> Path:
-    root = _project_root(repo)
+def default_state(repo: Path, revision: str = "HEAD") -> Path:
+    root, _ = project_target(repo, revision)
     location = os.environ.get("XDG_STATE_HOME")
     directory = (
         Path(location)
@@ -35,13 +32,6 @@ def default_state(repo: Path) -> Path:
     )
     key = hashlib.sha256(os.fsencode(root)).hexdigest()[:20]
     return directory / "beaverloop" / "projects" / key
-
-
-def _entry_file(target: Path, root: Path, tree: dict[str, tuple[str, int]]) -> str:
-    name = (target.parent.resolve() / target.name).relative_to(root).as_posix()
-    if not _ordinary(tree.get(name, ("", 0))[0]):
-        raise LoopError(f"{name} is not a regular file in the selected commit.")
-    return name
 
 
 def _python_files(tree: dict[str, tuple[str, int]]) -> Iterator[tuple[str, int]]:
@@ -66,29 +56,45 @@ def _architecture(root: Path, base: str, tree: dict[str, tuple[str, int]]) -> di
     return {**analyze_python(sources), "omitted_files": skipped}
 
 
-def inspect_project(repo: Path, revision: str = "HEAD") -> dict[str, Any]:
-    location = repo if repo.is_dir() else repo.parent
-    root = _project_root(location)
-    base, tree = _tree(root, revision)
-    entry = _entry_file(repo, root, tree) if location != repo else None
-    mapping = project_map(root, base)
-    checks: list[str] = []
-    reason = ""
+def _discover(root: Path, base: str, entry: str | None = None) -> tuple[list[dict[str, Any]], str]:
     try:
-        config = discover_config(root, base)
+        config = discover_config(root, base) if entry is None else discover_entry(root, base, entry)
         contracts = config["checks"]
         assert isinstance(contracts, list)
-        checks = [check["id"] for check in contracts]
+        return contracts, ""
     except LoopError as error:
-        reason = str(error)
+        return [], str(error)
+
+
+def _entry_evidence(
+    root: Path, base: str, entry: str, original: list[dict[str, Any]]
+) -> dict[str, object]:
+    contracts = [check for check in original if entry in check["edit_paths"]]
+    note = ""
+    if not contracts:
+        contracts, note = _discover(root, base, entry)
     return {
-        **mapping,
+        "entry_candidate_checks": [check["id"] for check in contracts],
+        "entry_discovery_note": note,
+    }
+
+
+def inspect_project(repo: Path, revision: str = "HEAD") -> dict[str, Any]:
+    root, path = project_target(repo, revision)
+    base, tree = _tree(root, revision)
+    entry = committed_target_entry(root, base, path)
+    contracts, reason = _discover(root, base)
+    report = {
+        **project_map(root, base),
         "repository": str(root),
         "selected_entry": entry,
-        "candidate_checks": checks,
+        "candidate_checks": [check["id"] for check in contracts],
         "discovery_note": reason,
         "python": _architecture(root, base, tree),
     }
+    if entry is not None:
+        report.update(_entry_evidence(root, base, entry, contracts))
+    return report
 
 
 def inspection_text(report: dict[str, Any]) -> str:
@@ -100,7 +106,12 @@ def inspection_text(report: dict[str, Any]) -> str:
         f"Tests in this commit: {report['test_file_count']}. Candidate checks: {len(report['candidate_checks'])} (not run).",
     ]
     if entry := report.get("selected_entry"):
-        lines.insert(1, f"Selected entry: {entry}")
+        lines[1:1] = [
+            f"Selected entry: {entry}",
+            f"Candidate checks linked to this entry: {len(report['entry_candidate_checks'])} (not run).",
+        ]
+        if note := report["entry_discovery_note"]:
+            lines.insert(3, note)
     if report["discovery_note"]:
         lines.append(report["discovery_note"])
     if report["omitted_package_manifests"]:
