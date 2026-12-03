@@ -1,5 +1,7 @@
 处理 BeaverLoop 仓库的合并请求时，从当前干净的主分支运行 `python3 -I maintenance/gate.py <PR编号> --head <完整提交号>`。自动合并使用同一命令加 `--merge`，提交变动后重新检查。日常巡检、清理和经验更新见 [维护说明](maintenance/README.md)。
 
+开始、续做或结束 BeaverLoop 自维护任务时，执行[本机验证与工作区规则](maintenance/README.md#本机验证与工作区规则)。每个任务复用一个候选工作树，本机验证从受限入口执行，交付前核对临时进程、目录和分支。
+
 ## Code Review Rules
 
 Before submitting a change, run the applicable checks in [CONTRIBUTING.md](CONTRIBUTING.md). Give a fresh reviewer the user's goal, the exact diff and the observed results. Recheck subsequent edits against the original findings and affected behavior.

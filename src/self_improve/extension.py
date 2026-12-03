@@ -19,6 +19,7 @@ from typing import Any
 
 from .engine import Engine, effective_changes
 from .project import LoopError, content_at, safe_path
+from .sandbox import managed_process_command, managed_process_environment
 
 _TAGS = {
     "html",
@@ -325,20 +326,22 @@ def _read_popup(
         f"--user-data-dir={root / 'profile'}",
         "about:blank",
     ]
+    environment = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(root),
+        "TMPDIR": str(root),
+        "XDG_CONFIG_HOME": str(root / "config"),
+        "XDG_CACHE_HOME": str(root / "cache"),
+        **managed_process_environment(),
+    }
     with subprocess.Popen(
-        command,
+        managed_process_command(command, environment),
         cwd=root,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
-        env={
-            "PATH": "/usr/bin:/bin",
-            "HOME": str(root),
-            "TMPDIR": str(root),
-            "XDG_CONFIG_HOME": str(root / "config"),
-            "XDG_CACHE_HOME": str(root / "cache"),
-        },
+        env=environment,
     ) as process:
         deadline = time.monotonic() + timeout
         pipe = _BrowserPipe(process, deadline)

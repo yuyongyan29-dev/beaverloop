@@ -9,7 +9,13 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-from self_improve.sandbox import OUTPUT_LIMIT, ProbeResult, SandboxError, run_probe
+from self_improve.sandbox import (
+    MAINTENANCE_TOKEN_KEY,
+    OUTPUT_LIMIT,
+    ProbeResult,
+    SandboxError,
+    run_probe,
+)
 
 
 @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
@@ -31,13 +37,16 @@ class ProbeSandboxTests(unittest.TestCase):
         )
 
     def test_snapshot_and_temp_are_available_with_clean_environment(self) -> None:
-        with patch.dict("os.environ", {"SAMPLE_AUTH_TOKEN": "synthetic-token"}):
+        with patch.dict("os.environ", {
+            "SAMPLE_AUTH_TOKEN": "synthetic-token", MAINTENANCE_TOKEN_KEY: "a" * 32,
+        }):
             result = self.probe(
                 """
                 import os, subprocess, sys, tempfile
                 from pathlib import Path
 
                 assert "SAMPLE_AUTH_TOKEN" not in os.environ
+                assert os.environ[sys.argv[1]] == "a" * 32
                 assert not list(Path.home().iterdir())
                 assert Path("input.txt").read_text() == "frozen"
                 path = Path(tempfile.gettempdir()) / "output.txt"
@@ -50,6 +59,7 @@ class ProbeSandboxTests(unittest.TestCase):
                 print("trace", file=sys.stderr)
                 sys.exit(3)
                 """,
+                MAINTENANCE_TOKEN_KEY,
                 stdin="sample",
             )
         self.assertEqual(
@@ -171,6 +181,18 @@ class ProbeSandboxTests(unittest.TestCase):
                 str(OUTPUT_LIMIT + 1),
             )
 
+    @unittest.skipUnless(sys.platform == "darwin", "checks the macOS maintenance supervisor")
+    def test_managed_probe_reports_sigpipe_as_a_signal(self) -> None:
+        with (
+            patch.dict("os.environ", {MAINTENANCE_TOKEN_KEY: "a" * 32}),
+            self.assertRaisesRegex(SandboxError, f"ended by signal {signal.SIGPIPE}"),
+        ):
+            self.probe("""
+                import os, signal
+                signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+                os.kill(os.getpid(), signal.SIGPIPE)
+                """)
+
     def test_signal_termination_is_inconclusive_and_regular_exits_remain_observable(self) -> None:
         with self.assertRaises(SandboxError):
             self.probe("import os, signal; os.kill(os.getpid(), signal.SIGTERM)")
@@ -203,6 +225,25 @@ class ProbeSandboxTests(unittest.TestCase):
                 self.probe(source, marker, timeout=2)
         processes = subprocess.check_output(["ps", "-A", "-o", "args="])
         self.assertFalse(marker.encode() in processes, "a verification child is still running")
+
+    @unittest.skipUnless(sys.platform == "darwin", "checks the macOS maintenance probe supervisor")
+    def test_managed_probe_with_stderr_warning_rejects_lingering_child(self) -> None:
+        marker = "beaverloop-managed-probe-" + uuid4().hex
+        source = """
+            import subprocess, sys
+            subprocess.Popen(
+                ["python3", "-c", "import time; time.sleep(30)", sys.argv[1]],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            print("command warning", file=sys.stderr, flush=True)
+        """
+        with (
+            patch.dict("os.environ", {MAINTENANCE_TOKEN_KEY: "a" * 32}),
+            self.assertRaisesRegex(SandboxError, "timed out"),
+        ):
+            self.probe(source, marker, timeout=5)
+        processes = subprocess.check_output(["ps", "-A", "-o", "args="])
+        self.assertNotIn(marker.encode(), processes)
 
     def test_cleanup_permission_error_keeps_the_output_limit_failure(self) -> None:
         with (

@@ -30,6 +30,8 @@ class ProbeResult:
 
 
 OUTPUT_LIMIT = 64 * 1024
+MAINTENANCE_TOKEN_KEY = "BEAVERLOOP_VERIFY_TOKEN"
+MAINTENANCE_GROUP_DIR = "process-groups"
 _SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
 _BWRAP = Path("/usr/bin/bwrap")
 _LINUX_PYTHON = Path("/usr/bin/python3")
@@ -111,6 +113,80 @@ def _cleanup_probe_group(process: subprocess.Popen[bytes]) -> Iterator[None]:
             raise SandboxError(f"{original}. {message}") from failure
 
 
+def managed_process_environment() -> dict[str, str]:
+    token = os.getenv(MAINTENANCE_TOKEN_KEY, "")
+    if len(token) == 32 and all(char in "0123456789abcdef" for char in token):
+        return {MAINTENANCE_TOKEN_KEY: token}
+    return {}
+
+
+def managed_process_command(command: list[str], environment: dict[str, str]) -> list[str]:
+    if sys.platform != "darwin" or MAINTENANCE_TOKEN_KEY not in environment:
+        return command
+    # macOS hides environments of protected binaries such as sandbox-exec.
+    # Keep an identifiable session leader outside the child sandbox.
+    scratch = os.environ.get("BEAVERLOOP_SCRATCH")
+    registration_dir = str(Path(scratch) / MAINTENANCE_GROUP_DIR) if scratch else ""
+    supervisor = """
+import os, pathlib, signal, subprocess, sys, time
+if sys.argv[1]:
+    registration_dir = pathlib.Path(sys.argv[1])
+    registration_dir.mkdir(mode=0o700, exist_ok=True)
+    (registration_dir / str(os.getpgrp())).touch()
+
+owner_read, owner_write = os.pipe()
+watcher = os.fork()
+if watcher == 0:
+    os.close(owner_write)
+    if not os.read(owner_read, 1):
+        os.killpg(os.getpgrp(), signal.SIGKILL)
+    os._exit(0)
+os.close(owner_read)
+status = subprocess.call(sys.argv[2:])
+# Retain the group identity while confirming protected children have
+# exited. On failure, leaving the pipe closed triggers group-wide stop.
+group = os.getpgrp()
+deadline = time.monotonic() + 10
+had_lingering_children = False
+while time.monotonic() < deadline:
+    output = subprocess.check_output(
+        ["/bin/ps", "-U", str(os.getuid()), "-o", "pid=", "-o", "pgid=", "-o", "stat="],
+        text=True, timeout=3, start_new_session=True,
+    )
+    members = [
+        int(pid) for pid, pgid, state in (line.split() for line in output.splitlines())
+        if int(pgid) == group and int(pid) not in (os.getpid(), watcher) and not state.startswith("Z")
+    ]
+    if not members:
+        break
+    had_lingering_children = True
+    for pid in members:
+        try:
+            if os.getpgid(pid) == group:
+                os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    time.sleep(0.05)
+else:
+    raise TimeoutError("macOS verification group did not stop.")
+os.write(owner_write, b"1")
+os.close(owner_write)
+os.waitpid(watcher, 0)
+
+if status >= 0 and had_lingering_children:
+    status = -signal.SIGALRM
+if status < 0:
+    received = -status
+    if received != signal.SIGKILL:
+        signal.signal(received, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {received})
+    os.kill(os.getpid(), received)
+    os._exit(128 + received)
+sys.exit(status)
+"""
+    return [sys.executable, "-I", "-c", supervisor, registration_dir, *command]
+
+
 def _execute(
     command: list[str], root: Path, scratch: Path, stdin: bytes, timeout: float
 ) -> ProbeResult:
@@ -124,6 +200,7 @@ def _execute(
         "PYTHONUTF8": "1",
         "TMPDIR": str(scratch),
         "TZ": "UTC",
+        **managed_process_environment(),
     }
     deadline = time.monotonic() + timeout
     with tempfile.TemporaryFile(dir=scratch) as input_file:
@@ -131,7 +208,7 @@ def _execute(
         input_file.seek(0)
         with (
             subprocess.Popen(
-                command,
+                managed_process_command(command, environment),
                 cwd=root,
                 env=environment,
                 stdin=input_file,
@@ -146,15 +223,21 @@ def _execute(
             return _interpret_probe_result(returncode, stdout, stderr)
 
 
+def _reject_ambiguous_linux_status(returncode: int) -> None:
+    # Bubblewrap encodes a signal as 128 + its number, which a command can also return.
+    if sys.platform == "linux" and 128 < returncode < 128 + signal.NSIG:
+        raise SandboxError(f"ambiguous Bubblewrap exit status {returncode}")
+
+
 def _interpret_probe_result(returncode: int, stdout: bytes, stderr: bytes) -> ProbeResult:
+    if returncode == -signal.SIGALRM:
+        raise SandboxError("verification command timed out")
     if returncode < 0:
         raise SandboxError(f"verification command ended by signal {-returncode}")
     diagnostic_prefix = b"bwrap:" if sys.platform == "linux" else b"sandbox-exec:"
     if returncode and stderr.startswith(diagnostic_prefix):
         raise SandboxError(stderr.splitlines()[0][:240].decode("utf-8", "replace"))
-    # Bubblewrap encodes a signal as 128 + its number, which a command can also return.
-    if sys.platform == "linux" and 128 < returncode < 128 + signal.NSIG:
-        raise SandboxError(f"ambiguous Bubblewrap exit status {returncode}")
+    _reject_ambiguous_linux_status(returncode)
     try:
         return ProbeResult(returncode, stdout.decode("utf-8"), stderr.decode("utf-8"))
     except UnicodeDecodeError as error:
@@ -289,6 +372,13 @@ def _require_probe_platform(requires_loopback: bool) -> None:
         raise SandboxError("This check needs isolated loopback. Run it in a Linux BeaverLoop trial.")
 
 
+def _probe_temp_parent() -> str | None:
+    system_parent = "/private/tmp" if sys.platform == "darwin" else None
+    if managed_process_environment():
+        return os.environ.get("BEAVERLOOP_SCRATCH") or system_parent
+    return system_parent
+
+
 def run_probe(
     root: Path, argv: tuple[str, ...], stdin: str, timeout: float, *,
     installed_python: bool = False, requires_loopback: bool = False,
@@ -304,8 +394,7 @@ def run_probe(
         snapshot = root.resolve(strict=True)
         if snapshot == Path("/") or not snapshot.is_dir() or (snapshot / ".git").exists():
             raise SandboxError("verification requires an independent source snapshot")
-        temp_parent = "/private/tmp" if sys.platform == "darwin" else None
-        with tempfile.TemporaryDirectory(prefix="self-improve-probe-", dir=temp_parent) as path:
+        with tempfile.TemporaryDirectory(prefix="self-improve-probe-", dir=_probe_temp_parent()) as path:
             scratch = Path(path)
             command = _probe_command(snapshot, scratch, argv, installed_python)
             return _execute(command, snapshot, scratch, input_bytes, timeout)
