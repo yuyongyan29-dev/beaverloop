@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 from collections.abc import Iterator
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -12,14 +13,15 @@ from .architecture import analyze_python
 from .discovery import (
     _MAX_CONTEXT,
     _MAX_SCAN_BYTES,
+    _discover_config,
+    _discover_page,
+    _html_entry,
     _ordinary,
+    _project_map,
     _source,
     _tree,
-    discover_config,
-    discover_entry,
-    project_map,
 )
-from .project import LoopError, committed_target_entry, git, project_target
+from .project import LoopError, committed_target_entry, project_target, read_small_blobs
 from .trial_location import bound_trial
 
 
@@ -48,55 +50,68 @@ def _python_files(tree: dict[str, tuple[str, int]]) -> Iterator[tuple[str, int]]
             yield name, size
 
 
-def _architecture(root: Path, base: str, tree: dict[str, tuple[str, int]]) -> dict[str, Any]:
-    sources: dict[str, str] = {}
-    skipped = 0
+def _architecture_inputs(
+    files: list[tuple[str, int]], objects: dict[str, str]
+) -> Iterator[tuple[str, str]]:
     total = 0
-    for name, size in _python_files(tree):
-        if size > _MAX_CONTEXT or total + size > _MAX_SCAN_BYTES or len(sources) >= 350:
-            skipped += 1
-            continue
-        total += size
-        try:
-            sources[name] = git(root, "cat-file", "blob", f"{base}:{name}")
-        except UnicodeDecodeError:
-            skipped += 1
-    return {**analyze_python(sources), "omitted_files": skipped}
+    for name, size in files:
+        if size <= _MAX_CONTEXT and total + size <= _MAX_SCAN_BYTES:
+            total += size
+            yield name, objects[name]
 
 
-def _discover(root: Path, base: str, entry: str | None = None) -> tuple[list[dict[str, Any]], str]:
+def _architecture_sources(
+    root: Path, tree: dict[str, tuple[str, int]], objects: dict[str, str]
+) -> tuple[dict[str, str], int]:
+    files = list(_python_files(tree))
+    candidates = _architecture_inputs(files, objects)
+    sources: dict[str, str] = {}
+    while batch := dict(islice(candidates, 350 - len(sources))):
+        for name, contents in read_small_blobs(root, batch):
+            try:
+                sources[name] = contents.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+    return sources, len(files) - len(sources)
+
+
+def _discover(
+    root: Path,
+    base: str,
+    tree: dict[str, tuple[str, int]],
+    sources: dict[str, str],
+    entry: str | None = None,
+) -> tuple[list[str], str]:
     try:
-        config = discover_config(root, base) if entry is None else discover_entry(root, base, entry)
+        if entry is not None and _html_entry(entry):
+            config = _discover_page(root, base, entry)
+        else:
+            config = _discover_config(root, base, tree, sources, entry=entry)
         contracts = config["checks"]
         assert isinstance(contracts, list)
-        return contracts, str(config.get("discovery_note", ""))
+        return [check["id"] for check in contracts], str(config.get("discovery_note", ""))
     except LoopError as error:
         return [], str(error)
 
 
-def _entry_evidence(root: Path, base: str, entry: str) -> dict[str, object]:
-    contracts, note = _discover(root, base, entry)
-    return {
-        "entry_candidate_checks": [check["id"] for check in contracts],
-        "entry_discovery_note": note,
-    }
-
-
 def inspect_project(repo: Path, revision: str = "HEAD") -> dict[str, Any]:
     root, path = project_target(repo, revision)
-    base, tree = _tree(root, revision)
+    base, tree, objects = _tree(root, revision)
     entry = committed_target_entry(root, base, path)
-    contracts, reason = _discover(root, base)
+    sources, omitted_files = _architecture_sources(root, tree, objects)
+    architecture = {**analyze_python(sources), "omitted_files": omitted_files}
+    contracts, reason = _discover(root, base, tree, sources)
     report = {
-        **project_map(root, base),
+        **_project_map(root, base, tree),
         "repository": str(root),
         "selected_entry": entry,
-        "candidate_checks": [check["id"] for check in contracts],
+        "candidate_checks": contracts,
         "discovery_note": reason,
-        "python": _architecture(root, base, tree),
+        "python": architecture,
     }
     if entry is not None:
-        report.update(_entry_evidence(root, base, entry))
+        checks, note = _discover(root, base, tree, sources, entry)
+        report.update(entry_candidate_checks=checks, entry_discovery_note=note)
     return report
 
 

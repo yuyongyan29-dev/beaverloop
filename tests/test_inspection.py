@@ -157,6 +157,23 @@ class FirstVisitTests(unittest.TestCase):
         self.assertFalse(default_state(self.repo).exists())
         self.assertEqual(git(self.repo, "worktree", "list", "--porcelain"), before)
 
+    def test_inspect_batches_architecture_reads_and_skips_non_utf8_blobs(self):
+        (self.repo / "other.py").write_text("def helper():\n    return 1\n")
+        (self.repo / "invalid.py").write_bytes(b"\xff")
+        git(self.repo, "add", ".")
+        git(self.repo, "-c", "user.name=Trial", "-c", "user.email=trial@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "more source")
+        with (
+            patch("self_improve.project.subprocess.run", wraps=subprocess.run) as run,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(main(["inspect", str(self.repo), "--json"]), 0)
+        report = json.loads(output.getvalue())["python"]
+        self.assertEqual(report["modules_analyzed"], 2)
+        self.assertEqual(report["omitted_files"], 1)
+        reads = [call.args[0] for call in run.call_args_list if "cat-file" in call.args[0]]
+        self.assertEqual([args[-1] for args in reads], ["--batch"])
+
     def test_inspect_accepts_a_committed_entry_file_and_keeps_the_checkout_unchanged(self):
         entry = self.repo / "app.py"
         entry.write_text("def dirty(:")

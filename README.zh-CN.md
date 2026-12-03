@@ -4,13 +4,44 @@
 
 [English](README.md) · 简体中文
 
-BeaverLoop 帮你把现有软件里能复现的问题变成可以审阅的改动。它先检查项目行为，再让 Codex、Pi 或 OMP 在独立 Git 工作树提出改动。每轮都通过独立验收，并复查之前已经通过的检查。
+安装 BeaverLoop 后，让你的 Agent 按一个目标持续改进你的项目。Agent 在独立工作树里提出改动，BeaverLoop 负责独立验收，并在后续轮次重验已经通过的检查。
 
-[第一次使用](#第一次使用) · [离线复跑报表](#复跑双路径样板) · [实测前后对比](#实测前后对比) · [编程助手接入](#在编程助手里使用) · [开始本地试跑](#让项目持续改进) · [指定自己的验收方式](#指定自己的验收方式) · [跨轮迭代与审核](#跨轮迭代与审核) · [参与贡献](#开发)
+[第一次使用](#第一次使用) · [只读诊断](#只读诊断) · [实测前后对比](#实测前后对比) · [指定自己的验收方式](#指定自己的验收方式) · [跨轮迭代与审核](#跨轮迭代与审核) · [参与贡献](#开发)
 
 ## 第一次使用
 
-### 只读诊断
+### 在编程助手里使用
+
+**Codex 插件**
+
+```sh
+codex plugin marketplace add yuyongyan29-dev/beaverloop
+codex plugin add beaverloop@beaverloop
+```
+
+在 Codex 的 Hooks 设置中审阅并启用会话钩子，可在会话中接续试跑。
+
+**通用技能**
+
+在项目根目录安装。下例使用 Pi，Claude Code 或 Cursor 用户可将 `pi` 换成 `claude-code` 或 `cursor`，Oh My Pi 用户换成 `universal`。安装工具需要 Node.js 22.20.0 或更新版本和 npm。
+
+```sh
+npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent pi --yes
+```
+
+要跨项目使用，在命令中加 `--global`。也可以直接查看[技能说明](skills/beaverloop/SKILL.md)。
+
+### 给你的 Agent 一个目标
+
+在目标 Git 项目里打开新会话，例如发这句话。
+
+> 用 BeaverLoop 持续改进这个项目的报表导出。先复现重试会重复生成文件的问题，在同一个独立工作树里试改并独立验证。后续有可验证的问题就继续，并复查之前通过的检查。把每轮结果留给我审阅。
+
+持续试跑目前支持 macOS 和 Linux，需要 Git、Python 3.11 或更新版本、uv，以及已登录的 Codex CLI、Pi 或 Oh My Pi 来生成改动。技能可以装进多个 Agent，持续试跑会调用选定的受支持助手。Agent 可按技能说明安装本地执行工具；Linux 还需要 [Bubblewrap](#让项目持续改进)。找不到合适的自动检查时，把真实业务入口或可重复的检查交给 Agent。
+
+## 只读诊断
+
+安装前也可以先做一次只读诊断。
 
 把[首页上的只读诊断入口](https://github.com/yuyongyan29-dev/beaverloop/blob/main/README.zh-CN.md#只读诊断)交给当前项目的编程助手，在项目里发这句话。
 
@@ -148,42 +179,13 @@ Linux 试跑使用普通账户和发行版安装到 `/usr/bin/bwrap` 的 Bubblew
 
 前端提案可用 `frontend_references` 引用最多四个已有的项目设计文档、样式或组件路径。BeaverLoop 从试跑快照读取有限的摘录。引用文件与内部链接的目标均只读，缺少的参考会标为待确认。
 
-## 在编程助手里使用
-
-只做一次诊断，直接用[第一次使用](#第一次使用)的命令。要持续试跑，再按[安装方式](#让项目持续改进)安装 BeaverLoop。[通用技能](skills/beaverloop/SKILL.md)的安装工具需要 Node.js 22.20.0 或更新版本和 npm。以下命令以 Pi 为例，使用 Claude Code 或 Cursor 时，把 `--agent pi` 改为 `--agent claude-code` 或 `--agent cursor`。在 Oh My Pi（OMP）中安装到当前项目时，把下方「项目安装」命令中的 `--agent pi` 改为 `--agent universal`，OMP 会从 `.agents/skills` 读取技能。
-
-**个人安装**
-
-个人在多个仓库使用同一个助手时，只需安装一次。技能保存在当前用户的目录里，项目文件保持原样。
-
-```sh
-npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent pi --global --yes
-```
-
-**项目安装**
-
-在项目根目录运行以下命令，团队可以将技能和 `skills-lock.json` 一起纳入版本管理。
-
-```sh
-npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent pi --yes
-```
-
-安装结果列出 `beaverloop` 后，到要试跑的项目里新开助手会话，说「在独立工作树里开始持续改进」。后台试跑由已选择的编程助手执行。
-
-如果只读诊断发现零项候选检查，可以把项目的公开使用示例或本地产品入口交给助手，让它先用测试数据验证一个真实操作，再决定是否在独立工作树里试改。[Agent 小镇复跑](examples/agent_town/README.zh-CN.md)展示了这个起点。
+## Codex 会话钩子
 
 如果新助手会话找不到要用的 BeaverLoop，在安装 BeaverLoop 的终端运行 `uv tool list --show-paths`，把可执行文件的绝对路径交给助手。如果 uv 显示的是相对路径，先在同一个终端把它转换成绝对路径。
-
-使用 Codex 时也可以安装对话插件。要让会话钩子生效，请在 Codex 的 Hooks 设置中审阅并启用。
 
 会话已绑定试跑时，当前试跑收到反馈、有符合条件的新提交，或修好安装、升级验证器后有可运行的 pytest 检查，收尾钩子可请 Codex 运行一次。队列为空时也可以验收。一次复验未确认后，后续会话会安静等待验证环境、试跑快照或 UTC 日期变化。临时故障也可通过显式运行试跑重试。原工作树归档后，同一会话也能接续。钩子用当前试跑记录的 BeaverLoop 安装核对接续关系。暂停或控制器已经在运行时，信号仍留在当前队列。已因编程助手缺失、当日额度或 pytest 复验而等待的信号不会反复触发收尾提示。同一队列里可独立执行的检查仍可继续。pytest 环境改变或进入下一个 UTC 日后可重新尝试。先用 `status --summary` 查看当前工作树，切换查看差异时用 `git -C <当前工作树> diff`，执行 `review`、`preview`、`accept` 或 `reject` 时把该工作树的上一级目录传给 `--state`。直接运行 `git diff` 仍查看会话开启时的工作树。
 
 如果控制器预检无法启动验收沙箱，收尾钩子会等待。通过预检后，Codex 的工具沙箱仍可能拒绝实际运行。这时 BeaverLoop 会在切换提交前报告原因，并保留队列。在原项目的普通终端执行钩子提示里的命令，就能接续同一试跑。Codex 仍可查看试跑状态。
-
-```sh
-codex plugin marketplace add yuyongyan29-dev/beaverloop
-codex plugin add beaverloop@beaverloop
-```
 
 试跑会记录 Codex 控制需要使用的 BeaverLoop 安装。 如果把 BeaverLoop 移到新的工具目录或虚拟环境，先停止控制器，再从原项目用新安装运行 `start`，沿用同一试跑状态目录。这样会更新当前试跑的安装记录，并处理原来排队的信号。已绑定的 Codex 会话仍可查看历史工作树。管理当前试跑时，它会在当前会话的 `PATH` 和 uv 工具设置所指定的绝对目录中查找已记录的安装。若仍找不到，回到原项目，用可执行文件的完整路径和同一个 `--state` 目录继续。
 
@@ -273,14 +275,22 @@ uv run --no-project --with . python examples/report/run_demo.py
 
 欢迎提交问题复现、文档修正、测试和代码改进。参与前请读[贡献指南](CONTRIBUTING.zh-CN.md)，了解如何验证改动，以及哪些材料适合公开。
 
+日常修改复用同一个普通检出和虚拟环境。分支数量见[本地开发规则](AGENTS.md#local-development)。首次安装后，改源码直接运行受影响的测试，无需重新构建或安装。下面以验收发现为例。
+
 ```sh
-python -m pip install . mypy ruff
-python -m mypy src
-python -m ruff check
-python -m unittest discover -s tests -v
+uv venv --python 3.11
+uv pip install -e . mypy ruff hatchling
+uv run --no-sync ruff check
+uv run --no-sync mypy src
+uv run --no-sync python -m unittest discover -s tests -p test_discovery.py
 ```
 
-持续集成会在 macOS、Linux 和 Windows 上复验首次安装。在本机复跑时，先在开发环境安装 `uv` 和 `hatchling`，再设置 `BEAVERLOOP_UV_SMOKE=1` 运行测试。
+提交前运行适用的完整检查。改动打包或安装入口时，运行下方安装测试。实际浏览器及模拟器验证按改动范围运行，合并门禁使用 GitHub 上的具名检查。
+
+```sh
+uv run --no-sync python -m unittest discover -s tests -v
+BEAVERLOOP_UV_SMOKE=1 uv run --no-sync python -m unittest discover -s tests -p test_tool_installation.py -v
+```
 
 本仓库每天在 GitHub 检查代码债务、风险改动和最近合并的验证记录。巡检遇到已提出过的同一份清理时，会在摘要里链接原请求并继续寻找下一项。在首次启动、且 Git 远端 origin 指向本仓库时，使用 `beaverloop start --github yuyongyan29-dev/beaverloop`，下一轮提案就会读到近期 PR 的结论和缺失的验证证据。如果本地试跑已在后台运行，先执行 `beaverloop stop`，等 `beaverloop status` 显示已停止，再用上述命令启动。每项清理的补丁、检查和合并依据见[维护说明](maintenance/README.md)。
 
