@@ -1615,6 +1615,9 @@ class Engine:
             state["contract_sha256"] = contract_digest(settings)
             state.setdefault("appended_checks", []).append(check_id)
             if state.get("inspection_only"):
+                _require_initial_edit_target(
+                    settings, self.worktree, set(state["tracked"]), _declared_initial_edit_paths(settings)
+                )
                 state["processed"] = []
                 state["inspection_only"] = ""
                 self.activity(state, f"Added frozen check {check_id}. The original signals are queued.")
