@@ -275,22 +275,17 @@ uv run --no-project --with . python examples/report/run_demo.py
 
 欢迎提交问题复现、文档修正、测试和代码改进。参与前请读[贡献指南](CONTRIBUTING.zh-CN.md)，了解如何验证改动，以及哪些材料适合公开。
 
-日常修改复用同一个普通检出和虚拟环境。分支数量见[本地开发规则](AGENTS.md#local-development)。首次安装后，改源码直接运行受影响的测试，无需重新构建或安装。下面以验收发现为例。
+日常修改复用同一个普通检出和虚拟环境。分支数量见[本地开发规则](AGENTS.md#local-development)。首次安装后，改源码直接运行受影响的测试，无需重新构建或安装。下面以架构检查为例。
 
 ```sh
 uv venv --python 3.11
 uv pip install -e . mypy ruff hatchling
 uv run --no-sync ruff check
 uv run --no-sync mypy src
-uv run --no-sync python -m unittest discover -s tests -p test_discovery.py
+uv run --no-sync python -I maintenance/local_check.py test test_architecture.py
 ```
 
-提交前运行适用的完整检查。改动打包或安装入口时，运行下方安装测试。实际浏览器及模拟器验证按改动范围运行，合并门禁使用 GitHub 上的具名检查。
-
-```sh
-uv run --no-sync python -m unittest discover -s tests -v
-BEAVERLOOP_UV_SMOKE=1 uv run --no-sync python -m unittest discover -s tests -p test_tool_installation.py -v
-```
+提交前运行适用的本机专项检查。GitHub 在 macOS 跑全量测试和模拟器，在 Linux 和 Windows 跑选定用例与安装验收。Linux 另外跑隔离试跑和浏览器。具体范围见[本机开工与验收](maintenance/README.md#本机开工与验收)。
 
 本仓库每天在 GitHub 检查代码债务、风险改动和最近合并的验证记录。巡检遇到已提出过的同一份清理时，会在摘要里链接原请求并继续寻找下一项。在首次启动、且 Git 远端 origin 指向本仓库时，使用 `beaverloop start --github yuyongyan29-dev/beaverloop`，下一轮提案就会读到近期 PR 的结论和缺失的验证证据。如果本地试跑已在后台运行，先执行 `beaverloop stop`，等 `beaverloop status` 显示已停止，再用上述命令启动。每项清理的补丁、检查和合并依据见[维护说明](maintenance/README.md)。
 

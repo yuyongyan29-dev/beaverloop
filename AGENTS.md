@@ -2,9 +2,11 @@
 
 ## Local development
 
-Use one topic branch in an ordinary checkout for each task. Keep at most three topic branches for that task, including replacements and branches created by helpers. Reuse the same checkout and development environment. Keep the submitting and reviewing checkouts clean with ordinary clones when separation is needed. Do not add linked Git worktrees for contributor development.
+Before starting or resuming, read the existing task record and PRs. Record one user-visible result for this round, its acceptance check, scope, local resource budget, and stopping condition. Reuse that record throughout the task. Stop when the result is verified, the budget is spent, or a required prerequisite cannot be restored. Record unrelated discoveries for another round.
 
-At each long-task milestone, show the candidate branch and a direct link to its diff or pull request. If the chat shows trusted main, explain which checkout contains the changes. After delivery, retire temporary branches and checkouts using the [maintenance guide](maintenance/README.md#工作区交接与收尾).
+Use one topic branch in an ordinary checkout. Before allocating a branch or running a local suite, use the [local contributor checks](maintenance/README.md#本机开工与验收). The checks stop contributor workflows with attached Git worktrees or more than three topic branches, and run one focused local verification at a time. Keep the submitting and reviewing checkouts clean with ordinary clones when separation is needed.
+
+At each long-task milestone, show the candidate branch and a direct link to its diff or pull request. If the chat shows trusted main, explain which checkout contains the changes. After delivery, preserve the result and retire temporary branches and checkouts using the [maintenance guide](maintenance/README.md#工作区交接与收尾).
 
 ## Code Review Rules
 
