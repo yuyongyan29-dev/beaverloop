@@ -709,6 +709,42 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual((trial.worktree / route).read_text(), source)
         self.assertFalse((self.repo / route).exists())
 
+    def test_first_selected_entry_check_rejects_unusable_scope_before_freezing(self):
+        source = self.repo / "selected.py"
+        source.write_text("def answer(): return 41\n")
+        self.commit("Add an entry without discoverable tests")
+        trial = Engine(self.root / "selected-with-feedback")
+        trial.initialize(source, None, "HEAD")
+        trial.signal("wrong-answer", "feedback", "An answer should be 42.")
+        self.assertTrue(trial.status()["inspection_only"])
+        original = trial.state_path.read_bytes()
+        signals = list(trial.events(trial.load()))
+        config = self.root / "first-selected-check.json"
+        command = ["--state", str(trial.directory), "configure", "--add-check", str(config)]
+        check = {"id": "answer", "argv": ["python3", "guard.py"],
+                 "stdout": "fixed", "on": ["feedback"]}
+        invalid = (
+            ({**check, "edit_paths": ["value"]}, "No check can edit an approved path"),
+            ({**check, "edit_paths": ["../selected.py"]}, "Invalid project path"),
+            ({**check, "argv": ["python3", "selected.py"]}, "No check can edit an approved path"),
+        )
+        for body, reason in invalid:
+            with self.subTest(body=body):
+                config.write_text(json.dumps(body))
+                with contextlib.redirect_stderr(io.StringIO()) as error:
+                    self.assertEqual(main(command), 1)
+                self.assertIn(reason, error.getvalue())
+                self.assertEqual(trial.state_path.read_bytes(), original)
+                self.assertEqual(list(trial.events(trial.load())), signals)
+
+        config.write_text(json.dumps({**check, "edit_paths": ["selected.py", "value"]}))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(command), 0)
+        self.assertFalse(trial.status()["inspection_only"])
+        self.assertEqual(trial.load()["settings"]["allow"], ["selected.py"])
+        self.assertEqual(list(trial.events(trial.load())), signals)
+        self.assertEqual(source.read_text(), "def answer(): return 41\n")
+
     def test_first_check_resumes_the_same_selected_entry_and_survives_revisions(self):
         entry = "entry[old].py"
         source = self.repo / entry
