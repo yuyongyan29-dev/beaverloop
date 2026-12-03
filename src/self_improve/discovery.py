@@ -829,6 +829,41 @@ def _offline_test_candidates(
             yield name, *candidate
 
 
+def _discover_test_checks(
+    files: dict[str, tuple[str, int]],
+    read: Callable[[str], str],
+    entry: str | None,
+    node_exclusions: list[str],
+) -> tuple[list[dict[str, object]], set[str], list[tuple[str, set[str], dict[str, object]]], str]:
+    checks: list[dict[str, object]] = []
+    allowed: set[str] = set()
+    indirect: list[tuple[str, set[str], dict[str, object]]] = []
+    budget_exclusions: list[str] = []
+    for name, framework, sources, contract in _offline_test_candidates(files, read, entry, node_exclusions):
+        if not _covers_entry(sources, entry):
+            if framework == "pytest" and sources:
+                indirect.append((name, sources, contract))
+            continue
+        if sum(files[p][1] for p in sources) > _MAX_CONTEXT:
+            budget_exclusions.append(name)
+            continue
+        edit_scope = _edit_scope(sources, entry)
+        checks.append(_test_contract(name, framework, contract, edit_scope))
+        _require_check_limit(checks)
+        allowed.update(edit_scope)
+    return checks, allowed, indirect, _budget_note(budget_exclusions)
+
+
+def _budget_note(exclusions: list[str]) -> str:
+    if not exclusions:
+        return ""
+    examples = ", ".join(repr(name) for name in exclusions[:3])
+    return (
+        f"Skipped {len(exclusions)} test check(s) whose sources exceed the proposal budget "
+        f"(first matches: {examples}). Supply --config to select a narrower scope."
+    )
+
+
 def discover_config(repo: Path, revision: str, *, entry: str | None = None) -> dict[str, object]:
     base, tree = _tree(repo, revision)
     files = _discovery_files(tree)
@@ -852,23 +887,8 @@ def discover_config(repo: Path, revision: str, *, entry: str | None = None) -> d
                 ) from error
         return cache[name]
 
-    checks: list[dict[str, object]] = []
-    allowed: set[str] = set()
-    indirect: list[tuple[str, set[str], dict[str, object]]] = []
     node_exclusions: list[str] = []
-    for name, framework, sources, contract in _offline_test_candidates(files, read, entry, node_exclusions):
-        if not _covers_entry(sources, entry):
-            if entry is not None and framework == "pytest" and sources:
-                indirect.append((name, sources, contract))
-            continue
-        if sum(files[p][1] for p in sources) > _MAX_CONTEXT:
-            raise LoopError(
-                f"Sources exercised by {name} exceed the proposal budget. Narrow --config."
-            )
-        edit_scope = _edit_scope(sources, entry)
-        checks.append(_test_contract(name, framework, contract, edit_scope))
-        _require_check_limit(checks)
-        allowed.update(edit_scope)
+    checks, allowed, indirect, budget_note = _discover_test_checks(files, read, entry, node_exclusions)
     if not checks and entry is not None:
         checks = _entry_pytest_candidates(entry, indirect, files, read)
         _require_check_limit(checks)
@@ -894,9 +914,11 @@ def discover_config(repo: Path, revision: str, *, entry: str | None = None) -> d
             "Automatic discovery supports Python unittest and pytest, self-contained Node.js checks, "
             "and static HTML entries with forms or links. "
             "Supply --config for other runners, layouts or service dependencies." + node_note
+            + (" " + budget_note if budget_note else "")
         )
     return {
         "goal": "Fix reproducible failures in the project's existing offline tests.",
         "allow": sorted(allowed),
         "checks": checks,
+        "discovery_note": budget_note,
     }

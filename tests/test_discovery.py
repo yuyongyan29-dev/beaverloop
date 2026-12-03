@@ -589,6 +589,44 @@ class DiscoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(LoopError, "--config"):
             discover_config(self.repo, sha)
 
+    def test_oversized_suite_does_not_hide_eligible_checks(self):
+        implementation = "def add(a, b): return a + b\n#" + "x" * 1100 + "\n"
+        sha = self.revision({
+            "calc.py": implementation,
+            "arithmetic.py": implementation,
+            "test_a.py": PYTHON_TEST,
+            "test_b.py": "import arithmetic\n" + PYTHON_TEST,
+            "test_c.py": PYTHON_TEST,
+        })
+        with patch("self_improve.discovery._MAX_CONTEXT", 1800):
+            report = inspect_project(self.repo / "calc.py", sha)
+            config = discover_config(self.repo, sha, entry="calc.py")
+        eligible = report["entry_candidate_checks"]
+        self.assertEqual(eligible, report["candidate_checks"])
+        self.assertEqual(len(eligible), 2)
+        self.assertIn("-test_a-", eligible[0])
+        self.assertIn("-test_c-", eligible[1])
+        self.assertIn("test_b.py", report["entry_discovery_note"])
+        self.assertIn("proposal budget", inspection_text(report))
+        self.assertEqual(config["allow"], ["calc.py"])
+        for check in config["checks"]:
+            self.assertEqual(check["edit_paths"], ["calc.py"])
+            self.assertEqual(self.run_check(check).stdout, "PASS\n")
+
+    def test_all_oversized_suites_report_the_budget_and_stay_inspection_only(self):
+        implementation = "def add(a, b): return a + b\n#" + "x" * 1100 + "\n"
+        sha = self.revision({
+            "calc.py": implementation,
+            "arithmetic.py": implementation,
+            "test_large.py": "import arithmetic\n" + PYTHON_TEST,
+        })
+        with patch("self_improve.discovery._MAX_CONTEXT", 1800):
+            report = inspect_project(self.repo / "calc.py", sha)
+            with self.assertRaisesRegex(LoopError, "proposal budget.*test_large.py"):
+                discover_config(self.repo, sha, entry="calc.py")
+        self.assertEqual(report["entry_candidate_checks"], [])
+        self.assertIn("test_large.py", report["entry_discovery_note"])
+
     def test_discovery_refuses_oversized_scope_but_map_is_bounded(self):
         files = {f"tests/test_{n:02}.py": PYTHON_TEST for n in range(41)}
         files["calc.py"] = "def add(a,b): return a+b\n"

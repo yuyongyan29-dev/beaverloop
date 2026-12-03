@@ -69,7 +69,7 @@ def _discover(root: Path, base: str, entry: str | None = None) -> tuple[list[dic
         config = discover_config(root, base) if entry is None else discover_entry(root, base, entry)
         contracts = config["checks"]
         assert isinstance(contracts, list)
-        return contracts, ""
+        return contracts, str(config.get("discovery_note", ""))
     except LoopError as error:
         return [], str(error)
 
