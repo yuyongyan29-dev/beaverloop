@@ -204,6 +204,8 @@ beaverloop --state ~/trial-my-app status
 beaverloop --state ~/trial-my-app signal export-284 report.retry 'A retry wrote two files for one export'
 ```
 
+If an existing **whole-project trial** is inspection-only, apply this first configuration with `beaverloop --state ~/trial-my-app configure --initial-config ~/my-app-trial.json`. The background controller picks up the checks. If it is stopped, use `beaverloop --state ~/trial-my-app run`. Review the configuration’s `allow` paths before applying it. Write paths and patterns relative to the project root. At least one check must be associated with a readable, editable source file in the project's allowance. To create a file, name its path explicitly under a directory. Escape glob characters in literal names, for example `app/[[]id]/page.tsx` for `app/[id]/page.tsx`. Match each initial check's `on` to a queued signal you want it to verify. The original worktree, queued signals, and any goal you explicitly set carry forward. Existing runtime settings carry forward unless the configuration supplies new values. A trial started at a single file uses [the selected-entry instructions](#start-a-local-trial).
+
 Give each real event a stable ID. A linked trial remembers received IDs across source revisions, so a retry from either the original session or the active worktree keeps the original delivery. Use a new ID for a distinct event. Older trials can recover IDs from earlier trial directories that are still available. The [Linkding replay](examples/linkding_archive/README.md) shows how to follow the same bookmark through an application request, an incremental query, a database migration, and backup restoration.
 
 ## Review and continue
