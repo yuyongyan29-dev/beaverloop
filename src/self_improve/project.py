@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from io import BytesIO
 from itertools import dropwhile
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, TypedDict
@@ -56,6 +57,10 @@ def _git_env() -> dict[str, str]:
 
 
 def git(repo: Path, *args: str) -> str:
+    return git_bytes(repo, *args).decode("utf-8")
+
+
+def git_bytes(repo: Path, *args: str, input_data: bytes | None = None) -> bytes:
     result = subprocess.run(
         [
             "git",
@@ -69,13 +74,14 @@ def git(repo: Path, *args: str) -> str:
             *args,
         ],
         env=_git_env(),
+        input=input_data,
         capture_output=True,
         timeout=60,
         check=False,
     )
     if result.returncode:
         raise LoopError(result.stderr.decode(errors="replace").strip())
-    return result.stdout.decode("utf-8")
+    return result.stdout
 
 
 def committed_blobs(repo: Path, revision: str, names: set[str]) -> dict[str, tuple[str, int]]:
@@ -341,11 +347,15 @@ def tracked(repo: Path, revision: str) -> list[str]:
     ]
 
 
-def _copy_blob(stream: BinaryIO, target: Path, oid: str) -> None:
+def _blob_size(stream: BinaryIO, oid: str) -> int:
     header = stream.readline(150).split()
     if len(header) != 3 or header[:2] != [oid.encode(), b"blob"]:
         raise LoopError("The committed verification input is missing.")
-    remaining = int(header[2])
+    return int(header[2])
+
+
+def _copy_blob(stream: BinaryIO, target: Path, oid: str) -> None:
+    remaining = _blob_size(stream, oid)
     with target.open("xb") as out:
         while remaining:
             block = stream.read(min(1024 * 1024, remaining))
@@ -355,6 +365,20 @@ def _copy_blob(stream: BinaryIO, target: Path, oid: str) -> None:
             remaining -= len(block)
     if stream.read(1) != b"\n":
         raise LoopError("Invalid committed verification input.")
+
+
+def read_small_blobs(repo: Path, objects: dict[str, str]) -> Iterator[tuple[str, bytes]]:
+    """Read a caller-bounded batch of Git blobs by object ID."""
+    if not objects:
+        return
+    query = "".join(f"{oid}\n" for oid in objects.values()).encode("ascii")
+    with BytesIO(git_bytes(repo, "cat-file", "--batch", input_data=query)) as stream:
+        for name, oid in objects.items():
+            size = _blob_size(stream, oid)
+            payload = stream.read(size)
+            if len(payload) != size or stream.read(1) != b"\n":
+                raise LoopError("Invalid committed verification input.")
+            yield name, payload
 
 
 @contextmanager

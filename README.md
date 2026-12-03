@@ -4,13 +4,44 @@
 
 English · [简体中文](README.zh-CN.md)
 
-BeaverLoop turns reproducible problems in existing software into changes you can review. It checks the project's current behavior, asks Codex, Pi, or OMP for a scoped change in a separate Git worktree, and reruns saved checks before showing you the result.
+Install BeaverLoop to let your agent keep improving a project toward a goal you give it. Your agent proposes changes in a separate Git worktree. BeaverLoop verifies each change independently and reruns earlier checks in later rounds.
 
-[Quick start](#quick-start) · [Replay the report example](#replay-the-report-example) · [Before and after](#before-and-after) · [Assistant setup](#use-with-your-assistant) · [Start a local trial](#start-a-local-trial) · [Use your own checks](#use-your-own-checks) · [Review and continue](#review-and-continue) · [Contribute](#contributing)
+[Quick start](#quick-start) · [Read-only diagnosis](#read-only-diagnosis) · [Before and after](#before-and-after) · [Use your own checks](#use-your-own-checks) · [Review and continue](#review-and-continue) · [Contribute](#contributing)
 
 ## Quick start
 
-### Read-only diagnosis
+### Use with your assistant
+
+**Codex plugin**
+
+```sh
+codex plugin marketplace add yuyongyan29-dev/beaverloop
+codex plugin add beaverloop@beaverloop
+```
+
+Review and enable the session hooks in Codex Hooks settings to continue trials from a session.
+
+**Portable skill**
+
+Install in the root of the project. This example uses Pi. Replace `pi` with `claude-code` for Claude Code, `cursor` for Cursor, or `universal` for Oh My Pi. The installer needs Node.js 22.20.0 or later and npm.
+
+```sh
+npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent pi --yes
+```
+
+Add `--global` to use the skill across projects. See the [skill instructions](skills/beaverloop/SKILL.md).
+
+### Give your agent a goal
+
+Open a new agent session in the Git project you want it to improve. For example, ask:
+
+> Use BeaverLoop to keep improving report export in this project. Start by reproducing the duplicate files created on retry. Try a fix in a separate worktree and verify it independently. Keep using that worktree for later rounds when there is another verifiable issue, rerun earlier checks, and leave each round for review.
+
+Continuous trials run on macOS and Linux with Git, Python 3.11 or later, uv, and a signed-in Codex CLI, Pi, or Oh My Pi to propose changes. The skill can be installed in several agents; a continuous trial calls the supported assistant you select. Your agent can install the local runner from the skill instructions. Linux also needs [Bubblewrap](#start-a-local-trial). If discovery finds no usable check, give the agent a real workflow or a repeatable check.
+
+## Read-only diagnosis
+
+For a one-time check before installing, start with a read-only diagnosis.
 
 Give your coding assistant [this section of the homepage](https://github.com/yuyongyan29-dev/beaverloop#read-only-diagnosis) and ask from inside the project you want to check.
 
@@ -148,32 +179,13 @@ From a registered BeaverLoop worktree, the usual commands such as `status`, `sig
 
 For frontend proposals, `frontend_references` accepts up to four paths to existing project design notes, styles, or components. BeaverLoop reads bounded excerpts from the trial snapshot. Referenced files are read-only, including the targets of internal links. Missing references are marked as unconfirmed.
 
-## Use with your assistant
-
-For a one-time diagnosis, follow [Quick start](#quick-start). For ongoing improvement trials, install BeaverLoop first. The [portable skill](skills/beaverloop/SKILL.md) installer uses Node.js 22.20.0 or later and npm. Replace `pi` with `claude-code` or `cursor` for those assistants. For a project-local installation in Oh My Pi (OMP), replace `--agent pi` with `--agent universal` in the project installation command. OMP discovers the skill under `.agents/skills`.
-
-```sh
-# Use in this project
-npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent pi --yes
-
-# Use across your projects
-npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent pi --global --yes
-```
-
-To begin an improvement trial, open a new assistant session in the project and ask it to start a trial in a separate worktree. If inspection found zero candidates, give it a public usage example or a local product entry and ask it to verify one real operation with test data before changing the project. The [Agent Town replay](examples/agent_town/README.md) follows this path.
+## Codex session hooks
 
 If a new assistant session cannot find the BeaverLoop installation you want to use, run `uv tool list --show-paths` in the shell where you installed it and give the assistant the absolute path to the executable. If uv lists a relative path, resolve it in that shell first.
-
-For Codex, you can install the optional plugin and review and enable its session hooks in Codex Hooks settings.
 
 In a session bound to a trial, the stop hook can ask Codex to run the active trial once when it has queued feedback, an eligible new commit, or pytest checks ready after an installation repair or verifier upgrade. These checks can start with an empty queue. An unresolved attempt stays quiet in later sessions until the verifier, trial snapshot, or UTC date changes. You can also run the trial explicitly to retry a temporary failure. This also works after the original worktree is archived. The hook verifies the active trial with its recorded BeaverLoop installation. An active pause or a running controller leaves the queue for that trial. The hook waits on signals already blocked by the recorded proposal host, daily limit, or pytest revalidation. It can still continue independently runnable checks. A new pytest environment or a later UTC day can make a held check eligible to retry. Use `status --summary` to read the active worktree. Run `git -C <active-worktree> diff` to see its edits, and pass the worktree's parent directory to `--state` for `review`, `preview`, `accept`, or `reject`. Plain `git diff` stays with the worktree the session opened.
 
 The hook stays quiet when the controller's readiness check cannot start the verification sandbox. The Codex tool sandbox can also reject a run after the hook reports readiness. In that case, BeaverLoop reports the restriction before switching revisions and preserves the queue. Use the regular-terminal command in the hook message from the source project to continue the same trial. Codex can still read the trial status.
-
-```sh
-codex plugin marketplace add yuyongyan29-dev/beaverloop
-codex plugin add beaverloop@beaverloop
-```
 
 Trials record which BeaverLoop installation to use for Codex controls. If you move BeaverLoop to a new tool directory or virtual environment, stop the controller and run `start` with the new launcher from the original project. Use the same trial state directory. This updates the active trial's installation and continues its queued signals. An already-bound Codex session can still read its historical worktree. For active-trial controls, it looks for the recorded installation in absolute directories from the current session’s `PATH` and uv tool settings. If the session cannot find it, resume from the original project using the full launcher path and the same `--state` directory.
 
@@ -253,13 +265,21 @@ Start with [the contribution guide](CONTRIBUTING.md) for public reproductions, v
 
 Open a pull request from a fork branch based on current `main`. Include the before-and-after behavior, the checks you ran, and any coverage gaps. Use public test data and keep credentials and private project files out of reproductions.
 
+Reuse one ordinary checkout and development environment. See the [local development rules](AGENTS.md#local-development) for branch limits. Install once, then run the affected tests directly after editing source. This example checks discovery.
+
 ```sh
-python -m pip install . mypy ruff
-python -m mypy src
-python -m ruff check
-python -m unittest discover -s tests -v
+uv venv --python 3.11
+uv pip install -e . mypy ruff hatchling
+uv run --no-sync ruff check
+uv run --no-sync mypy src
+uv run --no-sync python -m unittest discover -s tests -p test_discovery.py
 ```
 
-Continuous integration tests the first install on macOS, Linux, and Windows. To replay that check locally, install `uv` and `hatchling` in the development environment and set `BEAVERLOOP_UV_SMOKE=1` when running the tests.
+Before submitting, run the applicable full checks. When changing packaging or installation, run the installation tests below. Run real browser and simulator checks when their behavior is affected. The merge gate reads the required checks from GitHub.
+
+```sh
+uv run --no-sync python -m unittest discover -s tests -v
+BEAVERLOOP_UV_SMOKE=1 uv run --no-sync python -m unittest discover -s tests -p test_tool_installation.py -v
+```
 
 BeaverLoop uses its own maintenance loop to check code debt and review evidence. A repeated cleanup links to the original request in the maintenance summary and the run moves on to the next candidate. For a local trial of this repository with its GitHub origin configured, use `beaverloop start --github yuyongyan29-dev/beaverloop`. Stop a running local trial before restarting it with GitHub polling enabled. [Maintenance guide (简体中文)](maintenance/README.md) · [Product requirements](PRD.md) · [MIT license](LICENSE)

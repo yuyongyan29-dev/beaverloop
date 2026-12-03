@@ -11,6 +11,7 @@ import tomllib
 from collections.abc import Callable, Iterator
 from functools import cache
 from glob import escape
+from itertools import chain
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
@@ -241,19 +242,23 @@ _JS_ENVIRONMENT = re.compile(
 )
 
 
-def _tree(repo: Path, revision: str) -> tuple[str, dict[str, tuple[str, int]]]:
+def _tree(
+    repo: Path, revision: str
+) -> tuple[str, dict[str, tuple[str, int]], dict[str, str]]:
     base = git(repo, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}").strip()
     try:
         rows = git(repo, "ls-tree", "--full-tree", "-rlz", base)
     except UnicodeDecodeError as error:
         raise LoopError("Automatic discovery requires UTF-8 Git paths.") from error
     files: dict[str, tuple[str, int]] = {}
+    objects: dict[str, str] = {}
     for row in rows.split("\0"):
         if row:
             header, name = row.split("\t", 1)
-            mode, _, _, size = header.split()
+            mode, _, oid, size = header.split()
+            objects[name] = oid
             files[name] = (mode, int(size) if size != "-" else 0)
-    return base, files
+    return base, files, objects
 
 
 def _ordinary(mode: str) -> bool:
@@ -396,7 +401,29 @@ def _package_entries(
 
 
 def project_map(repo: Path, revision: str) -> dict[str, object]:
-    base, files = _tree(repo, revision)
+    base, files, _ = _tree(repo, revision)
+    return _project_map(repo, base, files)
+
+
+def _pyproject_entries(
+    repo: Path, base: str, files: dict[str, tuple[str, int]], names: set[str]
+) -> set[str]:
+    if "pyproject.toml" not in names or files["pyproject.toml"][1] > _MAX_CONTEXT:
+        return set()
+    try:
+        project = tomllib.loads(git(repo, "cat-file", "blob", f"{base}:pyproject.toml")).get("project")
+    except ValueError:
+        return set()
+    scripts = project.get("scripts") if isinstance(project, dict) else None
+    targets = scripts.values() if isinstance(scripts, dict) else ()
+    return names.intersection(chain.from_iterable(
+        _module_paths(target.partition(":")[0]) for target in targets if isinstance(target, str)
+    ))
+
+
+def _project_map(
+    repo: Path, base: str, files: dict[str, tuple[str, int]]
+) -> dict[str, object]:
     names = {n for n, (mode, _) in files.items() if _ordinary(mode) and _visible(n)}
     entries = _entrypoints(names)
     entries.update(
@@ -406,18 +433,7 @@ def project_map(repo: Path, revision: str) -> dict[str, object]:
     )
     package_entries, omitted_manifests = _package_entries(repo, base, names, files)
     entries.update(package_entries)
-    if "pyproject.toml" in names and files["pyproject.toml"][1] <= _MAX_CONTEXT:
-        try:
-            project = tomllib.loads(git(repo, "cat-file", "blob", f"{base}:pyproject.toml")).get(
-                "project"
-            )
-            scripts = project.get("scripts") if isinstance(project, dict) else None
-            if isinstance(scripts, dict):
-                for target in scripts.values():
-                    if isinstance(target, str):
-                        entries.update(names.intersection(_module_paths(target.partition(":")[0])))
-        except ValueError:
-            pass
+    entries.update(_pyproject_entries(repo, base, files, names))
     tests = _mapped_tests(repo, base, files, names)
     return {
         "revision": base,
@@ -794,8 +810,16 @@ def _require_check_limit(checks: list[dict[str, object]]) -> None:
 
 def discover_entry(repo: Path, base: str, entry: str) -> dict[str, object]:
     require_committed_entry(repo, base, entry)
-    if PurePosixPath(entry).suffix.lower() not in {".html", ".htm"}:
+    if not _html_entry(entry):
         return discover_config(repo, base, entry=entry)
+    return _discover_page(repo, base, entry)
+
+
+def _html_entry(entry: str) -> bool:
+    return PurePosixPath(entry).suffix.lower() in {".html", ".htm"}
+
+
+def _discover_page(repo: Path, base: str, entry: str) -> dict[str, object]:
     checks = static_checks(repo, base, {entry}, entry=entry)
     if not checks:
         raise LoopError("No automatic static check for this page. Verify its behavior from the project entry.")
@@ -865,28 +889,65 @@ def _budget_note(exclusions: list[str]) -> str:
 
 
 def discover_config(repo: Path, revision: str, *, entry: str | None = None) -> dict[str, object]:
-    base, tree = _tree(repo, revision)
-    files = _discovery_files(tree)
-    cache: dict[str, str] = {}
+    base, tree, _ = _tree(repo, revision)
+    return _discover_config(repo, base, tree, {}, entry=entry)
+
+
+def _source_reader(
+    repo: Path, base: str, files: dict[str, tuple[str, int]], source_cache: dict[str, str]
+) -> Callable[[str], str]:
+    visited: set[str] = set()
     total = 0
 
     def read(name: str) -> str:
         nonlocal total
-        if name not in cache:
+        if name not in visited:
             size = files[name][1]
             total += size
             if size > _MAX_CONTEXT or total > _MAX_SCAN_BYTES:
                 raise LoopError(
                     "Discovery source exceeds the reading budget. Supply a narrower --config."
                 )
+            visited.add(name)
+        if name not in source_cache:
             try:
-                cache[name] = git(repo, "cat-file", "blob", f"{base}:{name}")
+                source_cache[name] = git(repo, "cat-file", "blob", f"{base}:{name}")
             except UnicodeDecodeError as error:
                 raise LoopError(
                     f"Automatic discovery requires UTF-8 source in {name}. Supply --config."
                 ) from error
-        return cache[name]
+        return source_cache[name]
 
+    return read
+
+
+def _no_automatic_checks(node_exclusions: list[str], budget_note: str) -> LoopError:
+    node_note = ""
+    if node_exclusions:
+        node_note = (
+            " Some Node.js tests were excluded. " + ". ".join(node_exclusions) + ". "
+            "If a listed test is relevant, check the project's documented command "
+            "(for example node --test for a native suite) in an isolated copy before configuring it."
+        )
+    return LoopError(
+        "No supported offline test linked to implementation source was found. "
+        "Automatic discovery supports Python unittest and pytest, self-contained Node.js checks, "
+        "and static HTML entries with forms or links. "
+        "Supply --config for other runners, layouts or service dependencies." + node_note
+        + (" " + budget_note if budget_note else "")
+    )
+
+
+def _discover_config(
+    repo: Path,
+    base: str,
+    tree: dict[str, tuple[str, int]],
+    source_cache: dict[str, str],
+    *,
+    entry: str | None = None,
+) -> dict[str, object]:
+    files = _discovery_files(tree)
+    read = _source_reader(repo, base, files, source_cache)
     node_exclusions: list[str] = []
     checks, allowed, indirect, budget_note = _discover_test_checks(files, read, entry, node_exclusions)
     if not checks and entry is not None:
@@ -902,20 +963,7 @@ def discover_config(repo: Path, revision: str, *, entry: str | None = None) -> d
         if isinstance(paths, list):
             allowed.update(paths)
     if not checks:
-        node_note = ""
-        if node_exclusions:
-            node_note = (
-                " Some Node.js tests were excluded. " + ". ".join(node_exclusions) + ". "
-                "If a listed test is relevant, check the project's documented command "
-                "(for example node --test for a native suite) in an isolated copy before configuring it."
-            )
-        raise LoopError(
-            "No supported offline test linked to implementation source was found. "
-            "Automatic discovery supports Python unittest and pytest, self-contained Node.js checks, "
-            "and static HTML entries with forms or links. "
-            "Supply --config for other runners, layouts or service dependencies." + node_note
-            + (" " + budget_note if budget_note else "")
-        )
+        raise _no_automatic_checks(node_exclusions, budget_note)
     return {
         "goal": "Fix reproducible failures in the project's existing offline tests.",
         "allow": sorted(allowed),

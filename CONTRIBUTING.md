@@ -18,7 +18,7 @@ We welcome bug reports, documentation improvements, tests, and code. To try Beav
 
 ## Submit an improvement
 
-English and Simplified Chinese reports are welcome. Create a branch from the current upstream main branch in your GitHub fork, then open a pull request against BeaverLoop's `main`. Run the applicable [development checks](README.md#contributing). Describe the user-visible change, reproduction steps, actual results, and the platform or account constraints behind any unrun checks.
+English and Simplified Chinese reports are welcome. Follow the [local development rules](AGENTS.md#local-development). Create a branch from the current upstream main branch in your GitHub fork, then open a pull request against BeaverLoop's `main`. Run the applicable [development checks](README.md#contributing). Describe the user-visible change, reproduction steps, actual results, and the platform or account constraints behind any unrun checks.
 
 External contributions that change execution entry points, verification code, or repository permissions require independent maintainer review. New commits need their own verification. [Repository checks and merge process (简体中文)](maintenance/README.md)
 

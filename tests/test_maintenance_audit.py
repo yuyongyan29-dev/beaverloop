@@ -64,6 +64,10 @@ class MaintenanceAuditTests(unittest.TestCase):
         for name in ("CLAUDE.md", "QWEN.md"):
             self.assertEqual((root / name).read_text(encoding="utf-8").strip(), "@AGENTS.md")
             self.write(name, "Changed project instructions")
+        skill = (root / "skills/beaverloop/SKILL.md").read_text(encoding="utf-8")
+        contribution = next(line for line in skill.splitlines() if line.startswith("When contributing to BeaverLoop"))
+        self.assertIn("Local development and Code Review Rules", contribution)
+        self.assertNotIn("worktree", contribution)
         code, report = self.scan(self.commit(), base)
         self.assertEqual(code, 1)
         self.assertEqual(
