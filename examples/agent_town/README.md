@@ -4,7 +4,7 @@ English · [简体中文](README.zh-CN.md)
 
 Agent Town displays a coding assistant's activity in a town. The public revision has three application entry points. BeaverLoop's initial diagnosis found zero test files. The project documents session events that can be sent directly, so synthetic events can verify what a user sees on the page. [Pinned upstream revision and sample events](https://github.com/yuyongyan29-dev/agent-town/blob/b2f685a9bdbc32ba70f3405b249ef8e268497d34/README.md#L71-L87)
 
-Install BeaverLoop from the repository homepage. You also need Git and Python 3.11 or later. Run the command from the BeaverLoop root. It fetches the pinned public revision into a temporary directory and inspects it. On macOS with Node.js 20 or later, it also uses a read-only source snapshot, temporary user directory, and synthetic events to reproduce two known problems. Linux and Windows display the read-only diagnosis. This step makes zero model calls.
+Follow the [runner installation guide](../../skills/beaverloop/references/runner.md#select-a-runner) and use `beaverloop --version` to confirm the command is available on your PATH. You also need Git and Python 3.11 or later. Run the command from the BeaverLoop root. It fetches the pinned public revision into a temporary directory and inspects it. On macOS with Node.js 20 or later, it also uses a read-only source snapshot, temporary user directory, and synthetic events to reproduce two known problems. Linux and Windows display the read-only diagnosis. This step makes zero model calls.
 
 ```sh
 python3 examples/agent_town/run_demo.py

@@ -4,7 +4,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Install BeaverLoop to let your agent keep improving a project toward a goal you give it. Your agent proposes changes in a separate Git worktree. BeaverLoop verifies each change independently and reruns earlier checks in later rounds.
+BeaverLoop gives your coding agent a bounded loop for improving an existing project. It finds a reproducible problem, verifies one small repair, and reruns earlier checks before keeping the next round.
 
 [Quick start](#quick-start) · [Read-only diagnosis](#read-only-diagnosis) · [Before and after](#before-and-after) · [Use your own checks](#use-your-own-checks) · [Review and continue](#review-and-continue) · [Contribute](#contributing)
 
@@ -19,8 +19,6 @@ codex plugin marketplace add yuyongyan29-dev/beaverloop
 codex plugin add beaverloop@beaverloop
 ```
 
-Review and enable the session hooks in Codex Hooks settings to continue trials from a session.
-
 **Portable skill**
 
 Install in the root of the project. This example uses Pi. Replace `pi` with `claude-code` for Claude Code, `cursor` for Cursor, or `universal` for Oh My Pi. The installer needs Node.js 22.20.0 or later and npm.
@@ -33,66 +31,15 @@ Add `--global` to use the skill across projects. See the [skill instructions](sk
 
 ### Give your agent a goal
 
-Open a new agent session in the Git project you want it to improve. For example, ask:
+From the project, ask your agent:
 
-> Use BeaverLoop to keep improving report export in this project. Start by reproducing the duplicate files created on retry. Try a fix in a separate worktree and verify it independently. Keep using that worktree for later rounds when there is another verifiable issue, rerun earlier checks, and leave each round for review.
+> Use BeaverLoop to improve report export. Fix the ordinary export first, then check what happens when the same request is retried. Show the results for each round.
 
-Continuous trials run on macOS and Linux with Git, Python 3.11 or later, uv, and a signed-in Codex CLI, Pi, or Oh My Pi to propose changes. The skill can be installed in several agents; a continuous trial calls the supported assistant you select. Your agent can install the local runner from the skill instructions. Linux also needs [Bubblewrap](#start-a-local-trial). If discovery finds no usable check, give the agent a real workflow or a repeatable check.
+The installed [skill](skills/beaverloop/SKILL.md) runs in the current agent session using the project's existing tools. It uses one ordinary checkout and runs at most two rounds by default, stopping early if a repair cannot be verified. For an explicitly unattended trial, use the [local runner](#start-a-local-trial).
 
 ## Read-only diagnosis
 
-For a one-time check before installing, start with a read-only diagnosis.
-
-Give your coding assistant [this section of the homepage](https://github.com/yuyongyan29-dev/beaverloop#read-only-diagnosis) and ask from inside the project you want to check.
-
-> Tell me what this project can verify right now. Leave it unchanged.
-
-**Start with the inventory.** Run this full command in the project you want to check before running its tests. It looks up the latest public GitHub release and uses its wheel in a temporary environment on macOS, Linux, and Windows. You need Git, Python 3.11 or later, and uv. Use PowerShell on Windows.
-
-```sh
-uv run --no-project --python ">=3.11" python -I -c "
-import re, subprocess, sys
-from urllib.request import Request, urlopen
-
-releases = 'https://github.com/yuyongyan29-dev/beaverloop/releases'
-try:
-    with urlopen(releases + '/latest', timeout=15) as response:
-        latest = response.geturl()
-except OSError as error:
-    sys.exit(f'Cannot read the latest BeaverLoop release: {error}')
-
-match = re.fullmatch(re.escape(releases) + r'/tag/(v[0-9]+[.][0-9]+[.][0-9]+)', latest)
-if not match:
-    sys.exit(f'Cannot identify a public BeaverLoop release. See {releases}')
-tag = match[1]
-wheel = f'{releases}/download/{tag}/beaverloop-{tag[1:]}-py3-none-any.whl'
-try:
-    with urlopen(Request(wheel, method='HEAD'), timeout=15):
-        pass
-except OSError as error:
-    sys.exit(f'Cannot verify the installable wheel for {tag}: {error}. See {releases}')
-arguments = sys.argv[1:]
-if arguments[:1] == ['install']:
-    command = ['uv', 'tool', 'install', wheel, *arguments[1:]]
-else:
-    command = ['uv', 'tool', 'run', '--isolated', '--from', wheel, 'beaverloop', *arguments]
-sys.exit(subprocess.call(command))
-" inspect . --json
-```
-
-The inventory reads the committed version. It lists entry points, test files, candidate checks, and Python architecture findings. At this point zero project tests have run.
-
-You can pass a committed entry file directly, for example `beaverloop inspect server/index.js --json`. The report records it as `selected_entry` and identifies its checkout and revision. When present, `entry_candidate_checks` lists checks linked to that file. `entry_discovery_note` explains gaps in discovery for the entry. If no supported test imports a selected Python file directly, short import chains can nominate pytest suites. The trial checks whether a test actually calls into the file before using it as evidence. The edit scope remains that one file.
-
-**Run existing offline tests in a temporary copy.** Export the exact commit from the report's `revision` to a temporary directory outside the checkout. Run the project's documented offline test command there, or use the standard runner for a recognized Python `unittest`, `pytest`, or Node.js `node:test` file. If inspection finds no supported checks, report why zero ran. If a candidate is blocked, say what it needs.
-
-When no automatic check qualifies, the inspection can name excluded Node.js tests and the import or construct it encountered. Use the documented offline command in the temporary copy, then [configure that check](#use-your-own-checks) to use it in later rounds.
-
-Inspection also lists TypeScript suites and type-test files, plus explicit file targets in the root and nested `package.json` files. It reports committed targets, including files named by conditional exports. Self-contained TypeScript `node:test` suites can run automatically on Node.js 22.18 or later. They use file extensions in relative imports and syntax supported by native type stripping. Configure the project's own test command for other runners, type-only checks, JSX, decorators, path aliases or external dependencies. [Custom checks](#use-your-own-checks) · [Node.js TypeScript support](https://nodejs.org/docs/latest-v22.x/api/typescript.html#type-stripping)
-
-For offline Node.js checks, discovery follows committed relative imports through local implementation and test helpers. Selecting an entry permits edits to that file even when a test reaches it indirectly. For a whole-project trial, each check’s edit scope comes from its directly imported implementation files. Test helpers and assertions stay read-only. Whole `import type` and `export type` declarations are excluded from runtime discovery. Value imports still need supported dependencies. Discovery also supports committed standalone scripts such as `qa/verify-total.ts` that use synchronous methods from `node:assert/strict` and have no external dependencies. BeaverLoop confirms a pass only after an assertion method succeeds. A script that finishes without a successful assertion is unconfirmed.
-
-**Report the results in plain language.** Say what the scan found, which tests actually ran and how they turned out, and what remains unconfirmed.
+Ask the agent to inspect the committed source and leave the checkout unchanged. Specify an entry file in a large project. The [runner guide](skills/beaverloop/references/runner.md#select-a-runner) covers optional inventory without project execution. Run an existing offline check only in an isolated test environment after confirming it sends no data and writes no business state. Report separately what was found and what actually ran.
 
 ## Before and after
 
@@ -142,7 +89,7 @@ A matched Zod experiment varied only whether the model saw the last rejection. E
 
 ## Start a local trial
 
-On macOS or Linux, sign in to Codex CLI, Pi, or OMP. To install BeaverLoop, rerun the [quick-start command](#read-only-diagnosis) with `install` in place of `inspect . --json`. Use `install --upgrade` for an existing installation. Then run these commands from the project you want to improve.
+On macOS or Linux, sign in to Codex CLI, Pi, or OMP. To install BeaverLoop, rerun the [runner installation command](skills/beaverloop/references/runner.md#select-a-runner) with `install` in place of `inspect . --json`. Use `install --upgrade` for an existing installation. Then run these commands from the project you want to improve.
 
 ```sh
 uv tool run --offline beaverloop start
@@ -180,6 +127,8 @@ From a registered BeaverLoop worktree, the usual commands such as `status`, `sig
 For frontend proposals, `frontend_references` accepts up to four paths to existing project design notes, styles, or components. BeaverLoop reads bounded excerpts from the trial snapshot. Referenced files are read-only, including the targets of internal links. Missing references are marked as unconfirmed.
 
 ## Codex session hooks
+
+To continue a runner-managed trial from Codex, review and enable the BeaverLoop session hooks in Codex Hooks settings.
 
 If a new assistant session cannot find the BeaverLoop installation you want to use, run `uv tool list --show-paths` in the shell where you installed it and give the assistant the absolute path to the executable. If uv lists a relative path, resolve it in that shell first.
 
