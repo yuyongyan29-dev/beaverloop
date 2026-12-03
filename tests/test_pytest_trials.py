@@ -1170,6 +1170,40 @@ class NativePytestTests(Project):
             (root / "shipping.py").write_text("def charge(): return 5\n")
             self.assertEqual(check_platform(root, check["platform"], 10).returncode, 0)
 
+    def test_initial_project_configuration_checks_scope_after_pytest_freezes_inputs(self):
+        self.write("tariff.py", "def expected(): return 9\n")
+        self.write("price.py", "def quote(): return 9\n")
+        self.write(
+            "tests/conftest.py",
+            "import pytest\nfrom tariff import expected\n"
+            "@pytest.fixture\ndef gold(): return expected()\n",
+        )
+        self.write(
+            self.test_path, "from price import quote\ndef test_price(gold): assert quote()==gold\n"
+        )
+        self.write(
+            "tests/test_tariff.py",
+            "from tariff import expected\ndef test_tariff(): assert expected()==9\n",
+        )
+        self.commit()
+        trial = Engine(self.root / "first-project-checks")
+        with patch("self_improve.engine.discover_config", side_effect=LoopError("No checks discovered")):
+            trial.initialize(self.repo, None, "HEAD")
+        self.assertTrue(trial.load()["inspection_only"])
+        path = self.root / "initial.json"
+        path.write_text(json.dumps({
+            "goal": "Keep the recorded price.",
+            "allow": ["tariff.py"],
+            "checks": [
+                {"id": "price", "platform": {"kind": "pytest", "test": self.test_path}},
+                {"id": "tariff", "platform": {"kind": "pytest", "test": "tests/test_tariff.py"}},
+            ],
+        }))
+        saved = trial.state_path.read_bytes()
+        with self.assertRaisesRegex(LoopError, "No check can edit an approved path"):
+            trial.configure_initial_checks(path)
+        self.assertEqual(trial.state_path.read_bytes(), saved)
+
     def test_source_that_also_supplies_expected_fixture_data_is_read_only(self):
         self.write("tariff.py", "def expected(): return 9\n")
         self.write("price.py", "def quote(): return 9\n")

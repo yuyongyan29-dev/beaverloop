@@ -74,7 +74,7 @@ def parser() -> argparse.ArgumentParser:
         "verify-templates",
         help="Check declared WeChat template states at one commit without a trial.",
     )
-    verify.add_argument("repo", type=Path, nargs="?", default=Path("."))
+    verify.add_argument("repo", type=Path, nargs="?", default=Path())
     verify.add_argument("--revision", default="HEAD")
     verify.add_argument("--config", type=Path, required=True)
     initialize = commands.add_parser("init", help="Create a trial from a committed Git version.")
@@ -139,7 +139,12 @@ def parser() -> argparse.ArgumentParser:
     configure.add_argument("--daily-calls", type=int)
     configure.add_argument("--max-pending", type=int)
     configure.add_argument("--focus", choices=ACTIVE_FOCI)
-    configure.add_argument("--add-check", type=Path, help="Append one frozen check from JSON.")
+    verification = configure.add_mutually_exclusive_group()
+    verification.add_argument("--add-check", type=Path, help="Append one frozen check from JSON.")
+    verification.add_argument(
+        "--initial-config", type=Path,
+        help="Freeze the first checks and edit scope of a whole-project inspection-only trial.",
+    )
     refresh = commands.add_parser(
         "refresh", help="Create a successor trial at another committed revision."
     )
@@ -377,8 +382,9 @@ def _print_initial_trial(engine: Engine) -> None:
             )
         else:
             print(
-                "For custom checks, use 'beaverloop --state <new-directory> init <project> --config <file>' "
-                "and then start that trial using the same --state."
+                "To continue this trial, use 'beaverloop configure --initial-config <file>' "
+                "with its first checks and allowed paths. "
+                "Keep the same --state for a named trial."
             )
     else:
         print(f"Trial ready: {engine.worktree}")
@@ -421,6 +427,10 @@ def _configure_trial(engine: Engine, args: argparse.Namespace) -> None:
         if adjust_settings or args.focus is not None:
             raise LoopError("Use --add-check separately from other trial changes.")
         engine.add_check(args.add_check)
+    elif args.initial_config is not None:
+        if adjust_settings or args.focus is not None:
+            raise LoopError("Use --initial-config separately from other trial changes.")
+        engine.configure_initial_checks(args.initial_config)
     else:
         engine.configure(
             args.goal, args.daily_calls, args.max_pending, model=args.model, host=args.host,

@@ -203,7 +203,7 @@ def require_committed_entry(repo: Path, base: str, name: str) -> None:
         raise LoopError(f"{name} is not a regular file in the selected commit.") from error
 
 
-def safe_path(root: Path, name: str) -> Path:
+def project_path_parts(name: str) -> tuple[str, ...]:
     raw = PurePosixPath(name)
     if (
         raw.is_absolute()
@@ -214,8 +214,12 @@ def safe_path(root: Path, name: str) -> Path:
         or "\x00" in name
     ):
         raise LoopError(f"Invalid project path: {name!r}")
+    return raw.parts
+
+
+def safe_path(root: Path, name: str) -> Path:
     path = root
-    for part in raw.parts:
+    for part in project_path_parts(name):
         path = path / part
         if path.is_symlink():
             raise LoopError(f"Symbolic link is outside the trial's editable scope: {name}")

@@ -519,6 +519,196 @@ class RevisionTests(unittest.TestCase):
         self.assertFalse(ready.signal("retry-report", "feedback", "Duplicate delivery"))
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
 
+    def test_first_project_config_resumes_queued_feedback_on_the_same_worktree(self):
+        trial = Engine(self.root / "project-without-checks")
+        trial.initialize(self.repo, None, "HEAD", goal="Return fixed once.", focus="backend")
+        trial.configure(None, 5, 2, host="pi", model="next-model")
+        trial.signal("original-feedback", "reported", "Return the corrected value.")
+        initial = trial.load()
+        original = next(event for event in trial.events(initial) if event["id"] == "original-feedback")
+        state = ["--state", str(trial.directory)]
+        config = self.root / "initial-verification.json"
+        settings = {
+            "goal": "Default project goal",
+            "allow": ["val*"],
+            "checks": [
+                {"id": "value", "argv": ["python3", "guard.py"], "stdout": "fixed",
+                 "on": ["reported"], "edit_paths": ["value"]},
+                {"id": "read-only-guard", "argv": ["python3", "guard.py"], "stdout": "fixed",
+                 "on": ["regression"], "edit_paths": ["guard.py"]},
+            ],
+        }
+        args = [*state, "configure", "--initial-config", str(config)]
+        pristine = trial.state_path.read_bytes()
+        invalid_scopes = (
+            {**settings, "allow": [str(self.repo / "value")]},
+            {**settings, "allow": ["../value"]},
+            {**settings, "checks": [{**settings["checks"][0], "edit_paths": ["../value"]}]},
+        )
+        for invalid in invalid_scopes:
+            with self.subTest(scope=invalid):
+                config.write_text(json.dumps(invalid))
+                with contextlib.redirect_stderr(io.StringIO()) as error:
+                    self.assertEqual(main(args), 1)
+                self.assertIn("Invalid project path", error.getvalue())
+                self.assertEqual(trial.state_path.read_bytes(), pristine)
+
+        config.write_text(json.dumps({
+            **settings, "checks": [{**settings["checks"][0], "edit_paths": ["other"]}],
+        }))
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(main(args), 1)
+        self.assertIn("No check can edit an approved path", error.getvalue())
+        self.assertEqual(trial.state_path.read_bytes(), pristine)
+
+        config.write_text(json.dumps(settings))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(args), 0)
+        configured = trial.load()
+        self.assertEqual(configured["base"], initial["base"])
+        self.assertFalse(configured["inspection_only"])
+        self.assertFalse(configured["auto_discovery"])
+        self.assertEqual(configured["settings"]["goal"], "Return fixed once.")
+        self.assertEqual(configured["settings"]["host"], "pi")
+        self.assertEqual(configured["settings"]["model"], "next-model")
+        self.assertEqual(configured["settings"]["max_calls_per_day"], 5)
+        self.assertEqual(configured["settings"]["max_pending"], 2)
+
+        frozen = trial.state_path.read_bytes()
+        config.write_text(json.dumps({**settings, "allow": ["guard.py"]}))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(main(args), 1)
+        self.assertEqual(trial.state_path.read_bytes(), frozen)
+
+        proposals = []
+        def propose(context, _timeout):
+            proposals.append(context["signal"])
+            self.assertEqual(list(context["sources"]), ["value"])
+            return {"summary": "Return the corrected value", "files": {"value": "fixed"}}
+
+        trial = Engine(trial.directory)
+        while trial.step(propose):
+            pass
+        self.assertEqual(proposals, [original])
+        self.assertEqual(trial.status()["rounds"][0]["verified_checks"], ["value"])
+        self.assertEqual((trial.worktree / "value").read_text(), "fixed")
+        self.assertEqual((self.repo / "value").read_text(), "base")
+
+        trial.review(1, None)
+        (self.repo / "value").write_text("fixed")
+        revision = self.commit("Adopt the verified value")
+        successor = refresh_trial(trial, self.root / "project-successor")
+        self.assertEqual(successor.load()["base"], revision)
+        self.assertEqual(successor.load()["settings"]["allow"], ["val*"])
+        self.assertEqual(successor.load()["settings"]["checks"], configured["settings"]["checks"])
+
+    def test_first_project_config_cannot_replace_a_selected_entry_or_partially_save(self):
+        trial = Engine(self.root / "single-entry-inspection")
+        trial.initialize(self.repo / "guard.py", None, "HEAD")
+        whole = Engine(self.root / "whole-project-inspection")
+        whole.initialize(self.repo, None, "HEAD")
+        config = self.root / "initial-verification.json"
+        configs = (
+            (trial, {"goal": "Broaden scope", "allow": ["value"], "checks": [
+                {"id": "value", "argv": ["python3", "guard.py"], "stdout": "fixed"},
+            ]}),
+            (whole, {"goal": "Invalid check", "allow": ["value"], "checks": []}),
+        )
+        for target, settings in configs:
+            with self.subTest(target=target.directory):
+                config.write_text(json.dumps(settings))
+                before = target.state_path.read_bytes()
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(main([
+                        "--state", str(target.directory), "configure", "--initial-config", str(config),
+                    ]), 1)
+                self.assertEqual(target.state_path.read_bytes(), before)
+
+    def test_first_project_config_can_explicitly_authorize_a_planned_file(self):
+        (self.repo / "binary.bin").write_bytes(b"\xff")
+        (self.repo / "large.txt").write_text("a" * 250_001)
+        self.commit("Include files outside the supported source limits")
+        trial = Engine(self.root / "project-with-planned-file")
+        trial.initialize(self.repo, None, "HEAD")
+        config = self.root / "planned-file.json"
+        check = {"id": "report", "argv": ["python3", "guard.py"], "stdout": "fixed"}
+        saved = trial.state_path.read_bytes()
+        invalid = (
+            ("value/report.txt", "Cannot create source file"),
+            ("binary.bin", "Cannot read the allowed sources for check 'report'"),
+            ("large.txt", "Cannot read the allowed sources for check 'report'"),
+        )
+        for target, message in invalid:
+            with self.subTest(target=target):
+                config.write_text(json.dumps({
+                    "goal": "Create the requested report.",
+                    "allow": [target],
+                    "checks": [{**check, "edit_paths": [target]}],
+                }))
+                with self.assertRaisesRegex(LoopError, message):
+                    trial.configure_initial_checks(config)
+                self.assertEqual(trial.state_path.read_bytes(), saved)
+        valid = {**check, "edit_paths": ["value"]}
+        mixed_scopes = (
+            ("binary.bin", "check 'invalid'"),
+            ("value/report.txt", "Cannot create source file"),
+        )
+        for target, message in mixed_scopes:
+            blocked = {**check, "id": "invalid", "edit_paths": [target]}
+            for checks in ([valid, blocked], [blocked, valid]):
+                with self.subTest(target=target, first=checks[0]["id"]):
+                    config.write_text(json.dumps({
+                        "goal": "Create the requested report.",
+                        "allow": [target, "value"],
+                        "checks": checks,
+                    }))
+                    with self.assertRaisesRegex(LoopError, message):
+                        trial.configure_initial_checks(config)
+                    self.assertEqual(trial.state_path.read_bytes(), saved)
+
+        config.write_text(json.dumps({
+            "goal": "Create the requested report.",
+            "allow": ["generated/*"],
+            "checks": [{**check, "edit_paths": ["generated/report.txt"]}],
+        }))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main([
+                "--state", str(trial.directory), "configure", "--initial-config", str(config),
+            ]), 0)
+        self.assertFalse(trial.load()["inspection_only"])
+        self.assertFalse((trial.worktree / "generated/report.txt").exists())
+
+    def test_first_project_config_accepts_an_escaped_new_route_path(self):
+        trial = Engine(self.root / "project-with-planned-route")
+        trial.initialize(self.repo, None, "HEAD")
+        config = self.root / "planned-route.json"
+        route = "app/[id]/page.tsx"
+        pattern = "app/[[]id]/page.tsx"
+        config.write_text(json.dumps({
+            "goal": "Create the planned project route.",
+            "allow": [pattern],
+            "checks": [{"id": "route", "argv": ["python3", "guard.py"],
+                        "stdout": "PASS", "edit_paths": [pattern]}],
+        }))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main([
+                "--state", str(trial.directory), "configure", "--initial-config", str(config),
+            ]), 0)
+
+        source = "export default function Page() { return 'A route'; }\n"
+
+        def verify(snapshot, _check, _settings):
+            path = snapshot / route
+            if path.is_file() and path.read_text() == source:
+                return ProbeResult(0, "PASS", "")
+            return ProbeResult(1, "FAIL route is missing", "")
+
+        with patch.object(Engine, "check", side_effect=verify):
+            while trial.step(lambda *_: {"summary": "Create route", "files": {route: source}}):
+                pass
+        self.assertEqual((trial.worktree / route).read_text(), source)
+        self.assertFalse((self.repo / route).exists())
+
     def test_first_check_resumes_the_same_selected_entry_and_survives_revisions(self):
         entry = "entry[old].py"
         source = self.repo / entry

@@ -58,11 +58,13 @@ from .project import (
     git,
     invert_changes,
     materialize,
+    project_path_parts,
     project_target,
     read_json,
     replay_changes,
     require_committed_entry,
     resolved_project_path,
+    safe_path,
     snapshot,
     source_limit_for_existing,
     tracked,
@@ -878,11 +880,16 @@ class Engine:
         if reason:
             state["inspection_only"] = reason
             return
-        self.ensure_baseline(state)
-        from .pytest_checks import freeze_pytest
-
         settings: Settings = {**state["settings"], "allow": [escape(entry)], "checks": discovered["checks"]}
         settings["goal"] = _trial_goal(state.get("requested_goal"), discovered["goal"])
+        self._freeze_first_checks(state, settings)
+        self.activity(state, "Entry checks discovered. The original signals are queued.")
+
+    def _freeze_first_checks(self, state: State, settings: Settings) -> None:
+        from .pytest_checks import freeze_pytest
+
+        self.ensure_baseline(state)
+        root, base = Path(state["repo"]), state["base"]
         reports = freeze_pytest(root, base, state["tracked"], settings, automatic=False)
         if state.get("focus") == "structure":
             settings, state["structure_note"] = _structure_settings(
@@ -893,7 +900,6 @@ class Engine:
         state["contract_sha256"] = contract_digest(settings)
         state["processed"] = []
         state["inspection_only"] = ""
-        self.activity(state, "Entry checks discovered. The original signals are queued.")
 
     def _wait_for_entry_checks(self, state: State) -> bool:
         self._retry_entry_discovery(state)
@@ -1562,6 +1568,30 @@ class Engine:
             message = "Trial settings updated." if focus is None else f"Next proposal will prioritize {focus}."
             self.activity(state, message)
 
+    def configure_initial_checks(self, path: Path) -> None:
+        """Freeze the first explicit scope and checks of a whole-project trial."""
+        raw = read_json(path)
+        if not isinstance(raw, dict):
+            raise LoopError("Configuration must contain a text goal.")
+        with self.controller():
+            state = self.load()
+            previous = state["settings"]
+            existing_work = (
+                state.get("successor"), previous["checks"], previous["allow"],
+                state["rounds"], state.get("verifying"), state["pending_write"],
+            )
+            if not state.get("inspection_only") or state.get("selected_entry") or any(existing_work):
+                raise LoopError("Initial configuration requires a whole-project trial without frozen checks.")
+            settings = validate_settings({**previous, "goal": None, **raw})
+            declared = _declared_initial_edit_paths(settings)
+            if settings.get("host") != previous.get("host", "codex") and "model" not in raw:
+                settings["model"] = None
+            settings["goal"] = _trial_goal(state.get("requested_goal"), settings["goal"])
+            self._freeze_first_checks(state, settings)
+            _require_initial_edit_target(state["settings"], self.worktree, set(state["tracked"]), declared)
+            state["auto_discovery"] = False
+            self.activity(state, "Initial verification configured. The original signals are queued.")
+
     def add_check(self, path: Path) -> None:
         """Extend the frozen contract without replacing any prior expectation."""
         raw = read_json(path)
@@ -1792,6 +1822,63 @@ def _probe_for_replay(
         f"Cannot complete rejection because {check['id']} could not be verified.\n"
         f"{detail}\nRetry from an environment that can run the original checks."
     )
+
+
+def _declared_initial_edit_paths(settings: Settings) -> set[str]:
+    scopes = [settings["allow"], *(check.get("edit_paths", []) for check in settings["checks"])]
+    paths: set[str] = set()
+    for scope in scopes:
+        for pattern in scope:
+            try:
+                project_path_parts(pattern)
+            except LoopError as error:
+                raise LoopError(f"{error}. Use paths or patterns relative to the project root.") from error
+            # A pattern that round-trips through escape() names one literal path.
+            name = re.sub(r"\[([*?\[])\]", r"\1", pattern)
+            if escape(name) == pattern:
+                paths.add(name)
+    return paths
+
+
+def _creatable_source(root: Path, name: str) -> bool:
+    try:
+        path = safe_path(root, name)
+        parent = next(parent for parent in path.parents if parent.exists())
+        return not path.exists() and parent.is_dir()
+    except (LoopError, OSError, StopIteration):
+        return False
+
+
+def _planned_edit_targets(settings: Settings, root: Path, declared: set[str]) -> set[str]:
+    planned: set[str] = set()
+    for name in sorted(declared):
+        if not any(editable(name, settings, check, root=root) for check in settings["checks"]):
+            continue
+        if not _creatable_source(root, name):
+            raise LoopError(f"Cannot create source file {name!r}. Choose a new path under a directory.")
+        planned.add(name)
+    return planned
+
+
+def _require_initial_edit_target(
+    settings: Settings, root: Path, tracked: set[str], declared: set[str]
+) -> None:
+    planned = _planned_edit_targets(settings, root, declared - tracked)
+    usable = False
+    for check in settings["checks"]:
+        try:
+            sources = Engine.sources(root, tracked, settings, check)
+        except (LoopError, OSError, UnicodeError) as error:
+            raise LoopError(
+                f"Cannot read the allowed sources for check {check['id']!r}. "
+                f"Narrow its edit paths. {error}"
+            ) from error
+        usable |= bool(sources or any(editable(name, settings, check, root=root) for name in planned))
+    if not usable:
+        raise LoopError(
+            "No check can edit an approved path. Give at least one check an editable UTF-8 "
+            "source file within 'allow', or name a new file explicitly under a directory."
+        )
 
 
 def selected_entry_scope(state: State) -> list[str]:
