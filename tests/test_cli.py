@@ -161,7 +161,7 @@ class WatchTests(unittest.TestCase):
         revision.assert_not_called()
 
 
-class LinuxReadinessTests(unittest.TestCase):
+class TrialReadinessTests(unittest.TestCase):
     def test_unavailable_isolation_leaves_no_state_and_never_asks_for_a_proposal(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         state = root / "trial"
@@ -189,6 +189,21 @@ class LinuxReadinessTests(unittest.TestCase):
             self.assertIn("namespaces denied", out.getvalue())
             engine.assert_not_called()
 
+    def test_macos_detects_nested_sandbox_before_opening_or_advancing_a_trial(self):
+        with (
+            patch("sys.platform", "darwin"),
+            patch("self_improve.sandbox.run_probe", side_effect=SandboxError(
+                "sandbox-exec: sandbox_apply: Operation not permitted"
+            )),
+            patch("self_improve.cli.Engine", side_effect=AssertionError("opened trial before preflight")),
+        ):
+            for command in (["init", "."], ["run"], ["start"], ["watch"]):
+                with self.subTest(command=command), contextlib.redirect_stderr(io.StringIO()) as out:
+                    self.assertEqual(main(["--state", "/trial", *command]), 1)
+                    self.assertIn("Cannot start an isolated macOS trial", out.getvalue())
+                    self.assertIn("regular terminal", out.getvalue())
+                    self.assertIn("Operation not permitted", out.getvalue())
+
     def test_diagnosis_and_stopping_do_not_require_a_working_backend(self):
         with (
             patch("sys.platform", "linux"),
@@ -200,6 +215,7 @@ class LinuxReadinessTests(unittest.TestCase):
         ):
             self.assertEqual(main(["inspect", ".", "--json"]), 0)
             engine.return_value.status.return_value = {}
+            engine.return_value.load.return_value = {}
             self.assertEqual(main(["--state", "/trial", "status"]), 0)
             self.assertEqual(main(["--state", "/trial", "stop"]), 0)
             engine.return_value.directory.__truediv__.return_value.touch.assert_called_once()

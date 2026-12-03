@@ -7,7 +7,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from itertools import dropwhile
 from pathlib import Path, PurePosixPath
@@ -23,6 +23,14 @@ class Change(TypedDict):
     before: str | None
     after: str | None
 
+
+MAX_SOURCE_BYTES = 128_000
+MAX_TRIAL_SOURCE_BYTES = 250_000
+
+
+
+def source_limit_for_existing(original_size: int) -> int:
+    return MAX_TRIAL_SOURCE_BYTES if original_size > MAX_SOURCE_BYTES else MAX_SOURCE_BYTES
 
 def read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
@@ -227,25 +235,82 @@ def resolved_project_path(root: Path | None, value: str) -> str:
         return ""
 
 
-def content_at(root: Path, name: str) -> str | None:
+def content_at(root: Path, name: str, *, max_bytes: int = MAX_SOURCE_BYTES) -> str | None:
     path = safe_path(root, name)
     if not path.exists():
         return None
-    if not path.is_file() or path.stat().st_size > 128_000:
+    if not path.is_file() or path.stat().st_size > max_bytes:
         raise LoopError(f"Expected a small UTF-8 source file: {name}")
     with path.open(encoding="utf-8", newline="") as handle:
         return handle.read()
 
 
+def trial_content_at(root: Path, name: str) -> str | None:
+    return content_at(root, name, max_bytes=MAX_TRIAL_SOURCE_BYTES)
+
+def invert_changes(changes: Iterable[Change]) -> list[Change]:
+    return [
+        {"path": change["path"], "before": change["after"], "after": change["before"]}
+        for change in changes
+    ]
+
+
+def _mergeable_source(text: bytes, limit: int) -> bool:
+    return len(text) <= limit and b"\0" not in text
+
+
+def _merge_replay_text(path: str, current: str, before: str, after: str) -> str | None:
+    inputs = [text.encode("utf-8") for text in (current, before, after)]
+    limit = source_limit_for_existing(len(inputs[1]))
+    if not all(_mergeable_source(item, limit) for item in inputs):
+        return None
+    with tempfile.TemporaryDirectory(prefix="beaverloop-replay-merge-") as isolated:
+        labels = ("current", "before", "after")
+        for label, contents in zip(labels, inputs, strict=True):
+            (Path(isolated) / label).write_bytes(contents)
+        result = subprocess.run(
+            ["git", "merge-file", "--stdout", "--quiet", *labels],
+            cwd=isolated, env=_git_env(), capture_output=True, timeout=5, check=False,
+        )
+    if 1 <= result.returncode <= 127:
+        return None
+    if result.returncode:
+        raise LoopError(f"Git could not replay the changes to {path}. Exit {result.returncode}.")
+    if len(result.stdout) > limit:
+        return None
+    return result.stdout.decode("utf-8")
+
+
+def replay_changes(root: Path, original: list[Change]) -> tuple[list[Change], list[str]]:
+    """Prepare a retained round against a private replay snapshot."""
+    resolved: list[Change] = []
+    conflicts: list[str] = []
+    for change in original:
+        path, before, after = change["path"], change["before"], change["after"]
+        current = trial_content_at(root, path)
+        if current == before:
+            resolved.append(change)
+            continue
+        if current is None or before is None or after is None:
+            conflicts.append(path)
+            continue
+        merged = _merge_replay_text(path, current, before, after)
+        if merged is None or merged == current:
+            conflicts.append(path)
+            continue
+        resolved.append({"path": path, "before": current, "after": merged})
+    return resolved, sorted(conflicts)
+
+
 def materialize(root: Path, changes: list[Change]) -> None:
     for change in changes:
-        actual = content_at(root, change["path"])
+        actual = trial_content_at(root, change["path"])
         if actual != change["before"] and actual != change["after"]:
             raise LoopError(f"Trial file changed outside the loop: {change['path']}")
     for change in changes:
         path = safe_path(root, change["path"])
         after = change["after"]
-        if content_at(root, change["path"]) == after:
+        if trial_content_at(root, change["path"]) == after:
             continue
         if after is None:
             path.unlink(missing_ok=True)

@@ -353,6 +353,22 @@ def _launch_and_read(device_set: Path, identifier: str) -> dict[str, Any]:
                 launch.kill()
 
 
+def _install_and_read(device_set: Path, identifier: str, app: Path) -> tuple[dict[str, Any], bool]:
+    install_timed_out = False
+    try:
+        _simctl(["--set", str(device_set), "install", identifier, str(app)], timeout=180)
+    except subprocess.TimeoutExpired:
+        # The client can stall after the simulator has installed the app.
+        install_timed_out = True
+    try:
+        observed = _launch_and_read(device_set, identifier)
+    except (LoopError, OSError, ValueError, subprocess.SubprocessError) as error:
+        if install_timed_out:
+            raise LoopError(f"模拟器安装命令超时，未能核实本次页面结果。{error}") from error
+        raise
+    return observed, install_timed_out
+
+
 def ios_preview(
     engine: Engine, file: str, element: str, expected: str, runtime: str, device_type: str
 ) -> dict[str, object]:
@@ -380,12 +396,12 @@ def ios_preview(
         )
         try:
             _simctl([*args, "bootstatus", identifier, "-b"], timeout=480)
-            _simctl([*args, "install", identifier, str(app)], timeout=180)
-            observed = _launch_and_read(device_set, identifier)
+            observed, install_timed_out = _install_and_read(device_set, identifier, app)
             return {
                 **_evidence("ios-simulator-webkit", source, element, expected, observed),
                 "runtime": runtime,
                 "device_type": device_type,
+                **({"install_command_timed_out": True} if install_timed_out else {}),
             }
         finally:
             _simctl([*args, "delete", identifier], timeout=120)

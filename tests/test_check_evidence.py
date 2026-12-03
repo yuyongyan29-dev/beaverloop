@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from self_improve.check_evidence import check_evidence
+from self_improve.check_evidence import check_evidence, probe_fingerprint
 from self_improve.cli import main
 from self_improve.engine import Engine
 from self_improve.project import git
@@ -15,6 +15,14 @@ from self_improve.updates import refresh_trial
 
 PASS = ProbeResult(0, "PASS\n", "")
 FAIL = ProbeResult(1, "FAIL first\n", "")
+
+
+class FailureFingerprintTests(unittest.TestCase):
+    def test_diagnostic_stream_boundaries_are_part_of_the_identity(self):
+        first = ProbeResult(1, "same log\nstderr: warning", "actual error")
+        second = ProbeResult(1, "same log", "warning\nstderr: actual error")
+
+        self.assertNotEqual(probe_fingerprint(first), probe_fingerprint(second))
 
 
 class CheckEvidenceTests(unittest.TestCase):

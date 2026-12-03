@@ -1,0 +1,224 @@
+{
+  "source_revision": "b2f685a9bdbc32ba70f3405b249ef8e268497d34",
+  "candidate_beaverloop_revision": "4c4efc2ed3a946ae7aa011cfd5eb71d1a7a902a5",
+  "one_run_each": true,
+  "extra_guard_added_after_the_pair": true,
+  "baseline": [
+    {
+      "width": 390,
+      "motion": "reduce",
+      "focus_to_report_tab": false,
+      "escape_focus_restored": false,
+      "labels_unchanged": true,
+      "toolbar_buttons": 18
+    },
+    {
+      "width": 1280,
+      "motion": "no-preference",
+      "focus_to_report_tab": false,
+      "escape_focus_restored": false,
+      "labels_unchanged": true,
+      "toolbar_buttons": 18
+    }
+  ],
+  "trials": [
+    {
+      "setting": "with-context",
+      "calls": 2,
+      "start": [
+        {
+          "width": 390,
+          "motion": "reduce",
+          "focus_to_report_tab": true,
+          "escape_focus_restored": false,
+          "labels_unchanged": true,
+          "toolbar_buttons": 18
+        },
+        {
+          "width": 1280,
+          "motion": "no-preference",
+          "focus_to_report_tab": true,
+          "escape_focus_restored": false,
+          "labels_unchanged": true,
+          "toolbar_buttons": 18
+        }
+      ],
+      "close": [
+        {
+          "width": 390,
+          "motion": "reduce",
+          "focus_to_report_tab": true,
+          "escape_focus_restored": true,
+          "labels_unchanged": true,
+          "toolbar_buttons": 18,
+          "idle_escape_preserved_focus": true
+        },
+        {
+          "width": 1280,
+          "motion": "no-preference",
+          "focus_to_report_tab": true,
+          "escape_focus_restored": true,
+          "labels_unchanged": true,
+          "toolbar_buttons": 18,
+          "idle_escape_preserved_focus": true
+        }
+      ],
+      "proposal_inputs": [
+        {
+          "model": "gpt-6.2-sol",
+          "check": "enter-drawer-focus",
+          "sources": [
+            "public/js/hud.js"
+          ],
+          "design_status": "available",
+          "references": [
+            {
+              "path": "public/index.html",
+              "sha256": "bdcc1dbefdb200256eb521378f4c561acd76adc4f04f07212699ece54f5df925"
+            },
+            {
+              "path": "public/style.css",
+              "sha256": "a2b4be495257ca120763b2e0f2d47865798131133d4d8807451eac9040e53a00"
+            }
+          ],
+          "protected_checks": [
+            "escape-guard"
+          ],
+          "review_feedback": []
+        },
+        {
+          "model": "gpt-6.1-sol",
+          "check": "escape-focus-restore",
+          "sources": [
+            "public/js/main.js"
+          ],
+          "design_status": "available",
+          "references": [
+            {
+              "path": "public/index.html",
+              "sha256": "bdcc1dbefdb200256eb521378f4c561acd76adc4f04f07212699ece54f5df925"
+            },
+            {
+              "path": "public/style.css",
+              "sha256": "a2b4be495257ca120763b2e0f2d47865798131133d4d8807451eac9040e53a00"
+            }
+          ],
+          "protected_checks": [
+            "enter-drawer-focus",
+            "escape-guard"
+          ],
+          "review_feedback": [
+            {
+              "base": "ab396ae7d4ac51304f6731baa3d45a3f7fe8dab0",
+              "round": 1,
+              "check": "enter-drawer-focus",
+              "area": "drawer-keyboard",
+              "decision": "accepted",
+              "reason": "Preserve the existing 报表 tab, keyboard entry focus, and the original compact toolbar and report controls."
+            }
+          ]
+        }
+      ],
+      "additional_check_result": "passed",
+      "round_statuses_after_review": [
+        "reviewed",
+        "reviewed"
+      ],
+      "checks_passing_before_extra_guard": [
+        "enter-drawer-focus",
+        "escape-focus-restore",
+        "escape-guard"
+      ]
+    },
+    {
+      "setting": "without-context",
+      "calls": 2,
+      "start": [
+        {
+          "width": 390,
+          "motion": "reduce",
+          "focus_to_report_tab": true,
+          "escape_focus_restored": false,
+          "labels_unchanged": true,
+          "toolbar_buttons": 18
+        },
+        {
+          "width": 1280,
+          "motion": "no-preference",
+          "focus_to_report_tab": true,
+          "escape_focus_restored": false,
+          "labels_unchanged": true,
+          "toolbar_buttons": 18
+        }
+      ],
+      "close": [
+        {
+          "width": 390,
+          "motion": "reduce",
+          "focus_to_report_tab": true,
+          "escape_focus_restored": true,
+          "labels_unchanged": true,
+          "toolbar_buttons": 18,
+          "idle_escape_preserved_focus": false
+        },
+        {
+          "width": 1280,
+          "motion": "no-preference",
+          "focus_to_report_tab": true,
+          "escape_focus_restored": true,
+          "labels_unchanged": true,
+          "toolbar_buttons": 18,
+          "idle_escape_preserved_focus": false
+        }
+      ],
+      "proposal_inputs": [
+        {
+          "model": "gpt-6.2-sol",
+          "check": "enter-drawer-focus",
+          "sources": [
+            "public/js/hud.js"
+          ],
+          "design_status": "unconfirmed",
+          "references": [],
+          "protected_checks": [
+            "escape-guard"
+          ],
+          "review_feedback": []
+        },
+        {
+          "model": "gpt-6.1-sol",
+          "check": "escape-focus-restore",
+          "sources": [
+            "public/js/main.js"
+          ],
+          "design_status": "unconfirmed",
+          "references": [],
+          "protected_checks": [
+            "enter-drawer-focus",
+            "escape-guard"
+          ],
+          "review_feedback": [
+            {
+              "base": "ab396ae7d4ac51304f6731baa3d45a3f7fe8dab0",
+              "round": 1,
+              "check": "enter-drawer-focus",
+              "area": "drawer-keyboard",
+              "decision": "accepted",
+              "reason": "Preserve the existing 报表 tab, keyboard entry focus, and the original compact toolbar and report controls."
+            }
+          ]
+        }
+      ],
+      "additional_check_result": "reproduced",
+      "round_statuses_after_review": [
+        "reviewed",
+        "rejected"
+      ],
+      "checks_passing_before_extra_guard": [
+        "enter-drawer-focus",
+        "escape-focus-restore",
+        "escape-guard"
+      ]
+    }
+  ]
+}

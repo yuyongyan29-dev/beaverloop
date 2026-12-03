@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from benchmarks.compare import measure
 from benchmarks.review import score
+from examples.zod_json_schema.failure_feedback import matched_prompt
 from self_improve.sandbox import ProbeResult, SandboxError
 
 
@@ -44,6 +45,24 @@ class BenchmarkEvidenceTest(unittest.TestCase):
                 self.assertFalse(
                     measure(Path(directory), set(), {"checks": [ordinary]})["unit"]["pass"]
                 )
+
+    def test_a_rejection_comparison_can_mask_only_the_receipt(self):
+        note = "The previous proposal lost a verified check."
+        original = {
+            "previous_failure": note,
+            "attempts_at_this_version": 1,
+            "protected_checks": ["earlier"],
+            "sources": {"file.py": "before"},
+        }
+        compared = []
+        masked = matched_prompt(original, note, compared)
+        self.assertEqual(masked, {**original, "previous_failure": None})
+        self.assertEqual(original["previous_failure"], note)
+        self.assertEqual(matched_prompt(dict(original), note, compared), masked)
+        with self.assertRaisesRegex(RuntimeError, "same input"):
+            matched_prompt({**original, "protected_checks": []}, note, compared)
+        with self.assertRaisesRegex(RuntimeError, "shared rejected attempt"):
+            matched_prompt({**original, "attempts_at_this_version": 0}, note, compared)
 
     def test_duplicate_corrections_do_not_inflate_a_review(self):
         report = {

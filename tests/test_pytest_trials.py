@@ -6,12 +6,21 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from self_improve.cli import main
 from self_improve.discovery import discover_config
-from self_improve.engine import Engine, editable
+from self_improve.engine import Engine, contract_digest, editable
 from self_improve.inspection import inspect_project
 from self_improve.native_checks import check_platform
 from self_improve.project import LoopError, git, snapshot
-from self_improve.pytest_checks import _python_identity, _receipt
+from self_improve.pytest_checks import (
+    PytestInventoryMismatch,
+    _python_identity,
+    _receipt,
+    _runtime,
+    verify_runtime_change,
+)
+from self_improve.pytest_runtime import ready_pytest_runtime
+from self_improve.sandbox import ProbeResult
 from self_improve.structure import verify_structure
 from self_improve.updates import observe_revision
 
@@ -49,6 +58,54 @@ class Project(unittest.TestCase):
 
 
 class PytestInventoryTests(Project):
+    def test_missing_installed_verifier_dependency_explains_how_to_recover(self):
+        self.write("price.py", "def quote(): return 7\n")
+        self.write("test_price.py", "from price import quote\n\ndef test_price(): assert quote() == 7\n")
+        with (
+            patch("self_improve.pytest_checks._installed", return_value={}),
+            patch("self_improve.pytest_checks._python_identity", return_value=b"missing-verifier-fixture"),
+        ):
+            engine = self.start()
+        report = engine.status()["pytest_baseline"]["test_price.py"]
+        self.assertEqual((report["outcome"], report["collected_cases"]), ("unknown", 0))
+        self.assertIn("iniconfig", report["detail"])
+        self.assertIn("uv tool install <wheel>", report["detail"])
+        self.assertIn("python -m pip install <wheel>", report["detail"])
+        self.assertIn("Run the trial again", report["detail"])
+        self.assertIn("use a new --state directory", report["detail"])
+        self.assertIn("Start a new structure trial", report["detail"])
+
+    def test_initial_verifier_recovery_replays_the_original_feedback(self):
+        self.write("price.py", "def quote(): return 7\n")
+        self.write("test_price.py", "from price import quote\n\ndef test_price(): assert quote() == 7\n")
+        with (
+            patch("self_improve.pytest_checks._installed", return_value={}),
+            patch("self_improve.pytest_checks._python_identity", return_value=b"first-verifier-unavailable"),
+        ):
+            engine = self.start()
+            engine.signal("price-feedback", "feedback", "Verify the price after installation.")
+            while engine.step(lambda *_: self.fail("unavailable checker requested a proposal")):
+                pass
+            self.assertFalse(ready_pytest_runtime(engine))
+        self.assertEqual(engine.status()["pending_signals"], 0)
+        before = engine.load()
+        restored = Engine(engine.directory)
+        self.assertTrue(ready_pytest_runtime(restored))
+        self.assertEqual(restored.load(), before)
+        with patch.object(restored, "investigate", wraps=restored.investigate) as investigate:
+            while restored.step(lambda *_: self.fail("passing checker requested a proposal")):
+                pass
+        self.assertIn("price-feedback", [call.args[1]["id"] for call in investigate.call_args_list])
+        after = restored.load()
+        self.assertEqual(restored.worktree, engine.worktree)
+        self.assertEqual(after["settings"]["allow"], before["settings"]["allow"])
+        self.assertEqual(after["base"], before["base"])
+        self.assertEqual(after["pytest_baseline"]["test_price.py"]["outcome"], "pass")
+        self.assertIn("price-feedback", after["processed"])
+        result, = restored.status()["check_evidence"].values()
+        self.assertEqual(result["outcome"], "passed")
+        self.assertFalse(ready_pytest_runtime(restored))
+
     def test_linux_runtime_identity_follows_the_distribution_interpreter(self):
         interpreter = self.root / "python3"
         interpreter.write_bytes(b"first interpreter")
@@ -142,6 +199,500 @@ class PytestInventoryTests(Project):
 
 @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires the real read-only verifier")
 class NativePytestTests(Project):
+    def test_selected_entry_follows_public_imports_but_requires_a_test_to_call_it(self):
+        entry = "src/shop/pricing.py"
+        task = "tests/test_price.py"
+        unrelated = "tests/test_uncalled.py"
+        self.write("src/shop/__init__.py", "from .api import total\n")
+        self.write("src/shop/api.py", "from .pricing import quote\ndef total(): return quote()\n")
+        self.write(entry, "def quote(): return 8\n")
+        self.write(task, "import shop\ndef test_total(): assert shop.total() == 9\n")
+        self.write(unrelated, "import shop\ndef test_unrelated(): assert 1 == 2\n")
+        self.commit()
+        report = inspect_project(self.repo / entry)
+        self.assertEqual(len(report["entry_candidate_checks"]), 2)
+        self.assertEqual(report["entry_discovery_note"], "")
+        engine = Engine(self.root / "state")
+        engine.initialize(self.repo / entry, None, "HEAD")
+        state = engine.load()
+        self.assertEqual(state["settings"]["allow"], [entry])
+        self.assertEqual(state["pytest_baseline"][task]["outcome"], "fail")
+        self.assertEqual(state["pytest_baseline"][unrelated]["outcome"], "unknown")
+        contexts = []
+
+        def propose(context, _timeout):
+            contexts.append(context)
+            return {"summary": "Restore quoted price", "files": {entry: "def quote(): return 9\n"}}
+
+        while engine.step(propose):
+            pass
+        self.assertEqual(len(contexts), 1)
+        self.assertEqual(set(contexts[0]["sources"]), {entry})
+        fixed, = engine.load()["rounds"]
+        self.assertEqual(fixed["verified_checks"], [report["entry_candidate_checks"][0]])
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+
+    def test_cli_recovers_selected_entry_after_discovery_improves_at_same_commit(self):
+        entry = "pricing.py"
+        self.write(entry, "def quote(): return 8\n")
+        self.write(self.test_path, "from pricing import quote\ndef test_quote(): assert quote() == 9\n")
+        self.commit()
+        trial = Engine(self.root / "unverified-entry")
+        with patch("self_improve.engine.discover_entry", side_effect=LoopError("Old discovery missed this")):
+            trial.initialize(self.repo / entry, None, "HEAD", goal="Keep the agreed total", host="codex")
+        trial.configure(None, 2, 1, model="explicit-model")
+        trial.signal("quoted-total", "feedback", "The total is one short")
+        old = trial.load()
+        expected = next(event for event in trial.events(old) if event["id"] == "quoted-total")
+        old["processed"] = ["startup", "quoted-total"]
+        trial.save(old)
+        signals = {p.name: p.read_bytes() for p in trial.inbox.iterdir()}
+        with patch("builtins.print"), patch("self_improve.engine.discover_entry") as discover:
+            self.assertEqual(main(["--state", str(trial.directory), "status", "--summary"]), 0)
+            discover.assert_not_called()
+        attempted = []
+
+        def propose(context, _timeout):
+            attempted.append(context["signal"])
+            self.assertEqual(set(context["sources"]), {entry})
+            return {"summary": "Restore total", "files": {entry: "def quote(): return 9\n"}}
+
+        with patch("self_improve.cli._selected_proposer", return_value=propose):
+            self.assertEqual(main(["--state", str(trial.directory), "run"]), 0)
+        state = trial.load()
+        self.assertEqual(attempted, [expected])
+        self.assertEqual(state["base"], old["base"])
+        self.assertEqual(state["settings"]["allow"], [entry])
+        self.assertEqual(trial.status()["goal"], "Keep the agreed total")
+        self.assertEqual(trial.status()["model"], "explicit-model")
+        self.assertEqual((state["settings"]["max_calls_per_day"], state["settings"]["max_pending"]), (2, 1))
+        self.assertFalse(state["inspection_only"])
+        self.assertEqual({p.name: p.read_bytes() for p in trial.inbox.iterdir()}, signals)
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD").strip(), old["base"])
+        self.assertEqual(git(trial.worktree, "diff", "--name-only").strip(), entry)
+
+    def test_inspection_retries_discovery_once_and_preserves_manual_edits(self):
+        self.write("pricing.py", "def quote(): return 8\n")
+        self.write(self.test_path, "from pricing import quote\ndef test_quote(): assert quote() == 9\n")
+        self.commit()
+        trial = Engine(self.root / "unverified-entry")
+        propose = lambda *_: self.fail("unexpected proposal while inspection is blocked")
+        with patch("self_improve.engine.discover_entry", side_effect=LoopError("No eligible checks")) as discover:
+            trial.initialize(self.repo / "pricing.py", None, "HEAD")
+            discover.reset_mock()
+            self.assertFalse(trial.step(propose))
+            self.assertFalse(trial.step(propose))
+            discover.assert_called_once()
+        old = trial.state_path.read_bytes()
+        local_edit = trial.worktree / "notes.txt"
+        local_edit.write_text("manual work")
+        with self.assertRaisesRegex(LoopError, "manual changes"):
+            Engine(trial.directory).step(propose)
+        self.assertEqual(trial.state_path.read_bytes(), old)
+        self.assertEqual(local_edit.read_text(), "manual work")
+
+    def test_pytest_runtime_renewal_keeps_the_original_contract_and_reviewed_round(self):
+        self.write("price.py", "def quote(): return 8\n")
+        self.write(self.test_path, "from price import quote\ndef test_price(): assert quote() == 9\n")
+        engine = self.start()
+        proposal = {"summary": "Restore quote", "files": {"price.py": "def quote(): return 9\n"}}
+        while engine.step(lambda *_: proposal):
+            pass
+        engine.review(1, None)
+        prior = engine.load()
+        check, = prior["settings"]["checks"]
+        contract = dict(check["platform"])
+        check["platform"]["runtime"] = "0" * 64
+        prior["contract_sha256"] = contract_digest(prior["settings"])
+        engine.save(prior)
+        engine.signal("tool-upgrade", "feedback", "Keep the reviewed price")
+
+        status = engine.status()
+        self.assertEqual(status["pytest_runtime_pending"], [check["id"]])
+        self.assertTrue(status["check_evidence"][check["id"]]["stale_verifier"])
+        self.assertFalse(status["check_evidence"][check["id"]]["current_code"])
+        while engine.step(lambda *_: self.fail("Revalidation requested a model.")):
+            pass
+        fresh = engine.load()
+        self.assertEqual(fresh["settings"]["checks"][0]["platform"], contract)
+        self.assertEqual(fresh["settings"]["allow"], prior["settings"]["allow"])
+        self.assertEqual(fresh["rounds"], prior["rounds"])
+        self.assertEqual(fresh["calls_today"], prior["calls_today"])
+        self.assertEqual(engine.status()["pytest_runtime_pending"], [])
+        self.assertEqual(engine.status()["pending_signals"], 0)
+        self.assertEqual(engine.status()["check_evidence"][check["id"]]["outcome"], "passed")
+
+    def test_idle_trial_requests_a_new_verifier_once_and_still_allows_an_explicit_retry(self):
+        self.write("price.py", "def quote(): return 9\n")
+        self.write(self.test_path, "from price import quote\ndef test_price(): assert quote() == 9\n")
+        engine = self.start()
+        stopper = lambda *_: self.fail("Revalidation requested a model.")
+        while engine.step(stopper):
+            pass
+        self.assertEqual(engine.status()["pending_signals"], 0)
+        prior = engine.load()
+        check, = prior["settings"]["checks"]
+        check["platform"]["runtime"] = "0" * 64
+        prior["contract_sha256"] = contract_digest(prior["settings"])
+        engine.save(prior)
+        unconfirmed = ProbeResult(77, "Test runner was temporarily unavailable\n", "")
+        with (
+            patch("self_improve.engine.now", return_value="2026-01-01T12:00:00Z") as clock,
+            patch("self_improve.pytest_runtime.verify_runtime_change", return_value=unconfirmed) as verify,
+        ):
+            self.assertTrue(ready_pytest_runtime(engine))
+            self.assertEqual(engine.load(), prior)
+            manual = engine.worktree / "notes.txt"
+            manual.write_text("manual work")
+            self.assertFalse(ready_pytest_runtime(engine))
+            manual.unlink()
+            self.assertFalse(engine.step(stopper))
+            engine = Engine(engine.directory)
+            self.assertFalse(ready_pytest_runtime(engine))
+            verify.assert_called_once()
+            self.assertEqual(engine.status()["pytest_runtime_pending"], [check["id"]])
+            self.assertEqual(engine.load()["settings"]["checks"], prior["settings"]["checks"])
+            self.assertFalse(engine.step(stopper))
+            self.assertEqual(verify.call_count, 2)
+            clock.return_value = "2026-01-02T12:00:00Z"
+            self.assertTrue(ready_pytest_runtime(engine))
+
+        self.assertFalse(engine.step(stopper))
+        self.assertFalse(ready_pytest_runtime(engine))
+        self.assertEqual(engine.status()["pytest_runtime_pending"], [])
+        self.assertEqual(engine.status()["check_evidence"][check["id"]]["outcome"], "passed")
+
+    def test_identical_revision_holds_review_if_upgraded_verifier_reads_new_input_after_edit(self):
+        self._assert_replay_rejects_new_input(change_runtime=True)
+
+    def test_identical_revision_holds_review_if_same_verifier_reads_new_input_after_edit(self):
+        self._assert_replay_rejects_new_input(change_runtime=False)
+
+    def _assert_replay_rejects_new_input(self, *, change_runtime):
+        self.write("price.py", "def quote(): return 8\n")
+        self.write(self.test_path, "from price import quote\ndef test_price(): assert quote() == 9\n")
+        engine = self.start()
+        proposal = {"summary": "Restore quote", "files": {"price.py": "def quote(): return 9\n"}}
+        while engine.step(lambda *_: proposal):
+            pass
+        engine.review(1, None)
+        old = engine.load()
+        if change_runtime:
+            check, = old["settings"]["checks"]
+            check["platform"]["runtime"] = "0" * 64
+            old["contract_sha256"] = contract_digest(old["settings"])
+            engine.save(old)
+        git(self.repo, "-c", "user.name=Trial", "-c", "user.email=trial@example.invalid",
+            "commit", "--allow-empty", "-qm", "Unchanged tested sources")
+
+        def validate(root, spec, timeout, implementation):
+            if "return 9" in (root / "price.py").read_text():
+                return ProbeResult(77, "UNCONFIRMED the installed verifier read new test inputs\n", "")
+            return verify_runtime_change(root, spec, timeout, implementation)
+
+        with patch("self_improve.pytest_runtime.verify_runtime_change", side_effect=validate):
+            child = observe_revision(engine)
+        self.assertEqual(child.load()["rounds"], [])
+        self.assertIn("read new test inputs", child.status()["revision_notice"]["reviewed_replay_failure"])
+        self.assertIn("return 8", (child.worktree / "price.py").read_text())
+        self.assertEqual(engine.load()["rounds"], old["rounds"])
+        self.assertIn("return 9", (engine.worktree / "price.py").read_text())
+
+    def test_pytest_runtime_renewal_rejects_new_inputs_and_waits_on_inventory_changes(self):
+        self.write("price.py", "def quote(): return 9\n")
+        self.write(self.test_path, "from price import quote\ndef test_price(): assert quote() == 9\n")
+        self.write("tests/reference.txt", "9\n")
+        engine = self.start()
+        prior = engine.load()
+        check, = prior["settings"]["checks"]
+        spec = check["platform"]
+        with snapshot(engine.worktree, set(prior["tracked"])) as root:
+            receipt = _receipt(root, self.test_path, 10)
+            receipt["inputs"].append("tests/reference.txt")
+            with patch("self_improve.pytest_checks._receipt", return_value=receipt):
+                blocked = verify_runtime_change(root, spec, 10, {"price.py"})
+        self.assertEqual(blocked.returncode, 77)
+        self.assertIn("read new test inputs", blocked.stdout)
+        spec.update(runtime="0" * 64, inventory="1" * 64)
+        prior["contract_sha256"] = contract_digest(prior["settings"])
+        engine.save(prior)
+
+        stopper = lambda *_: self.fail("Incompatible verification requested a model.")
+        with patch("self_improve.pytest_runtime.verify_runtime_change", wraps=verify_runtime_change) as verify:
+            self.assertFalse(engine.step(stopper))
+            stored = engine.load()["observations"]
+            engine = Engine(engine.directory)
+            before = engine.load()
+            self.assertFalse(engine.ready_signals(stopper))
+            self.assertEqual(engine.load(), before)
+            self.assertFalse(engine.step(stopper))
+            verify.assert_called_once()
+        fresh = engine.load()
+        self.assertEqual(fresh["observations"], stored)
+        self.assertEqual(fresh["settings"]["checks"], prior["settings"]["checks"])
+        status = engine.status()
+        self.assertEqual(status["pytest_runtime_pending"], [check["id"]])
+        self.assertEqual(status["pending_signals"], 1)
+        self.assertIn("collected pytest cases changed", status["inconclusive_checks"][check["id"]])
+
+    def test_pytest_runtime_renewal_keeps_an_earlier_pass_protected_after_restart(self):
+        self.write("price.py", "def quote(): return 9\n")
+        self.write(self.test_path, "from price import quote\ndef test_price(): assert quote() == 9\n")
+        engine = self.start()
+        stopper = lambda *_: self.fail("Verification requested a model.")
+        while engine.step(stopper):
+            pass
+        prior = engine.load()
+        check, = prior["settings"]["checks"]
+        check["platform"]["runtime"] = "0" * 64
+        prior["contract_sha256"] = contract_digest(prior["settings"])
+        engine.save(prior)
+        engine.signal("runtime-change", "feedback", "The previously passing price should stay valid")
+
+        changed = ProbeResult(1, "FAIL changed verifier result\n", "")
+        with patch("self_improve.pytest_runtime.verify_runtime_change", return_value=changed) as verify:
+            for attempts in (1, 2):
+                engine = Engine(engine.directory)
+                self.assertFalse(engine.step(stopper))
+                self.assertFalse(engine.step(stopper))
+                self.assertEqual(verify.call_count, attempts)
+                self.assertEqual(engine.load()["settings"]["checks"], prior["settings"]["checks"])
+                status = engine.status()
+                self.assertEqual(status["pytest_runtime_pending"], [check["id"]])
+                self.assertEqual(status["pending_signals"], 1)
+                self.assertIn("previously passing check failed", status["inconclusive_checks"][check["id"]])
+
+    def test_receipt_survives_sibling_renewal_but_rechecks_on_a_later_day(self):
+        for module in ("fee", "price"):
+            self.write(f"{module}.py", "def value(): return 9\n")
+            self.write(
+                f"tests/test_{module}.py",
+                f"from {module} import value\ndef test_value(): assert value() == 9\n",
+            )
+        engine = self.start()
+        state = engine.load()
+        for check in state["settings"]["checks"]:
+            check["platform"]["runtime"] = "0" * 64
+        state["contract_sha256"] = contract_digest(state["settings"])
+        engine.save(state)
+        fee, price = [check["id"] for check in state["settings"]["checks"]]
+        collected = []
+
+        def collect(root, test, *args):
+            result = _receipt(root, test, *args)
+            collected.append(test)
+            if test == "tests/test_price.py" and collected.count(test) == 1:
+                result["inventory"] = "1" * 64
+            return result
+
+        with (
+            patch("self_improve.engine.now", return_value="2026-01-01T12:00:00Z") as clock,
+            patch("self_improve.pytest_checks._receipt", side_effect=collect),
+        ):
+            engine._prepare_pytest_runtime(engine.load())
+            self.assertEqual(engine.status()["pytest_runtime_pending"], [price])
+            self.assertEqual(engine.status()["check_evidence"][fee]["outcome"], "passed")
+            self.assertEqual(engine.status()["pending_signals"], 1)
+            engine._prepare_pytest_runtime(engine.load())
+            engine = Engine(engine.directory)
+            engine._prepare_pytest_runtime(engine.load())
+            self.assertEqual(collected, ["tests/test_fee.py", "tests/test_price.py"])
+            self.assertEqual(engine.status()["pending_signals"], 1)
+
+            clock.return_value = "2026-01-02T12:00:00Z"
+            engine._prepare_pytest_runtime(engine.load())
+            self.assertEqual(collected.count("tests/test_price.py"), 2)
+            self.assertEqual(engine.status()["pytest_runtime_pending"], [])
+            while engine.step(lambda *_: self.fail("Verification requested a model.")):
+                pass
+            self.assertEqual(engine.status()["pending_signals"], 0)
+            self.assertEqual(engine.status()["check_evidence"][price]["outcome"], "passed")
+
+    def _price_and_stock_trial(self, *, review_price=True, inherit_price=False):
+        self.write("price.py", f"def quote(): return {9 if inherit_price else 8}\n")
+        self.write(self.test_path, "from price import quote\ndef test_price(): assert quote() == 9\n")
+        self.write("stock.py", "def available(): return False\n")
+        self.write(
+            "stock_probe.py", "from stock import available\nif not available(): raise SystemExit(1)\nprint('PASS')\n"
+        )
+        self.write("health.py", "print('PASS')\n")
+        self.write(
+            "stock_baseline.py", "from stock import available\nif available(): raise SystemExit(1)\nprint('PASS')\n"
+        )
+        self.commit()
+        config = self.root / "config.json"
+        config.write_text(json.dumps({
+            "goal": "Keep the repaired price while changing stock.",
+            "allow": ["price.py", "stock.py"],
+            "checks": [
+                {"id": "price", "platform": {"kind": "pytest", "test": self.test_path},
+                 "edit_paths": ["price.py"], "on": ["startup"]},
+                {"id": "stock", "argv": ["python3", "-B", "stock_probe.py"], "stdout": "PASS\n",
+                 "edit_paths": ["stock.py"], "on": ["stock.error"]},
+                {"id": "health", "argv": ["python3", "-B", "health.py"], "stdout": "PASS\n",
+                 "on": ["health"]},
+                {"id": "stock-baseline", "argv": ["python3", "-B", "stock_baseline.py"],
+                 "stdout": "PASS\n", "on": ["revision"]},
+            ],
+        }))
+        engine = Engine(self.root / "state")
+        engine.initialize(self.repo, config, "HEAD")
+        pricing = {"summary": "Restore price", "files": {"price.py": "def quote(): return 9\n"}}
+        while engine.step(lambda *_: pricing):
+            pass
+        if inherit_price:
+            self.assertEqual(engine.status()["check_evidence"]["price"]["outcome"], "passed")
+            updated = engine.load()
+            updated["inherited_guards"] = ["price"]
+            engine.save(updated)
+        elif review_price:
+            engine.review(1, None)
+        engine.signal("original-stock", "stock.error", "The item should stay available.")
+        return engine
+
+    def test_stale_prior_check_holds_new_proposals_but_other_signals_keep_running(self):
+        engine = self._price_and_stock_trial(review_price=False)
+        engine.signal("independent-health", "health", "Check health independently.")
+        previous = engine.load()
+        mismatch = PytestInventoryMismatch(77, "UNCONFIRMED collected pytest cases changed\n", "")
+
+        with (
+            patch("self_improve.pytest_runtime._runtime", return_value=(b"", b"", "1" * 64)),
+            patch("self_improve.pytest_runtime.verify_runtime_change", return_value=mismatch),
+        ):
+            while engine.step(lambda *_: self.fail("Unverifiable stock proposal consumed model budget.")):
+                pass
+            status = engine.status()
+            self.assertEqual(status["pending_signals"], 1)
+            self.assertEqual(status["check_evidence"]["stock"]["outcome"], "reproduced")
+            self.assertEqual(status["check_evidence"]["health"]["outcome"], "passed")
+            self.assertEqual(engine.load()["calls_today"], previous["calls_today"])
+            self.assertEqual(engine.load()["rounds"], previous["rounds"])
+            self.assertEqual([event["id"] for event in engine.events(engine.load())], ["original-stock"])
+
+            # Removing the only guard can unblock a waiting event without a controller restart.
+            engine.review(1, "Withdraw the pending price change.")
+            stock = {"summary": "Restore stock", "files": {"stock.py": "def available(): return True\n"}}
+            while engine.step(lambda *_: stock):
+                pass
+        last = engine.load()["rounds"][-1]
+        self.assertEqual(last["event"], "original-stock")
+        self.assertEqual(last["verified_checks"], ["stock"])
+
+    def test_upgrade_preserves_legacy_committed_pass_when_a_pytest_recheck_cannot_run(self):
+        engine = self._price_and_stock_trial(inherit_price=True)
+        saved = engine.load()
+        self.assertEqual(saved.pop("inherited_guards"), ["price"])
+        self.assertEqual(saved["observations"]["price"]["after_rounds"], [])
+        engine.save(saved)
+        engine = Engine(engine.directory)
+        engine.signal("independent-health", "health", "Check health during the runtime upgrade.")
+        mismatch = PytestInventoryMismatch(77, "UNCONFIRMED collected pytest cases changed\n", "")
+        with (
+            patch("self_improve.pytest_runtime._runtime", return_value=(b"", b"", "1" * 64)),
+            patch("self_improve.pytest_runtime.verify_runtime_change", return_value=mismatch),
+        ):
+            while engine.step(lambda *_: self.fail("A committed guard was lost before requesting a proposal.")):
+                pass
+            status = engine.status()
+        fresh = engine.load()
+        self.assertEqual(fresh["observations"]["price"]["outcome"], "inconclusive")
+        self.assertEqual(fresh["inherited_guards"], ["health", "price"])
+        self.assertEqual(fresh["calls_today"], 0)
+        self.assertEqual(status["pytest_runtime_pending"], ["price"])
+        self.assertEqual(status["pending_signals"], 1)
+        self.assertEqual(status["check_evidence"]["health"]["outcome"], "passed")
+
+    def _interrupt_stock_verification(self, engine):
+        stock = {"summary": "Restore stock", "files": {"stock.py": "def available(): return True\n"}}
+        original_check = engine.check
+
+        def interrupt_after_price(root, check, settings):
+            if check["id"] == "stock" and engine.load().get("verifying"):
+                raise InterruptedError("Stop after saving the earlier check.")
+            return original_check(root, check, settings)
+
+        with patch.object(engine, "check", side_effect=interrupt_after_price), self.assertRaises(InterruptedError):
+            engine.step(lambda *_: stock)
+
+        stored = engine.load()["verifying"]
+        self.assertEqual(set(stored["row"]["verification"]), {"price"})
+        return stored
+
+    def test_pending_proposal_waits_and_reruns_saved_checks_after_compatible_verifier_change(self):
+        engine = self._price_and_stock_trial()
+        stored = self._interrupt_stock_verification(engine)
+        stopped = lambda *_: self.fail("Requested a proposal while saved validation was waiting.")
+        engine = Engine(engine.directory)
+        engine.signal("independent-health", "health", "Check health before the saved proposal resumes.")
+        engine.signal("later-stock", "stock.error", "Another observation of the stock failure.")
+        mismatch = PytestInventoryMismatch(77, "UNCONFIRMED collected pytest cases changed\n", "")
+
+        with (
+            patch("self_improve.pytest_runtime._runtime", return_value=(b"", b"", "1" * 64)),
+            patch("self_improve.pytest_runtime.verify_runtime_change", return_value=mismatch),
+        ):
+            while engine.step(stopped):
+                pass
+            self.assertEqual(engine.load()["verifying"], stored)
+            status = engine.status()
+            self.assertEqual(status["check_evidence"]["health"]["outcome"], "passed")
+            self.assertEqual([event["id"] for event in engine.events(engine.load())],
+                             ["original-stock", "later-stock"])
+            self.assertEqual(len(engine.load()["rounds"]), 1)
+            self.assertNotIn("return True", (engine.worktree / "stock.py").read_text())
+            with patch.object(engine, "save", wraps=engine.save) as save:
+                self.assertFalse(engine.ready_signals(stopped))
+                self.assertFalse(engine.step(stopped))
+                save.assert_not_called()
+
+        runner, bundle, _ = _runtime()
+        compatible = (runner, bundle, "2" * 64)
+        engine = Engine(engine.directory)
+        with (
+            patch("self_improve.pytest_runtime._runtime", return_value=compatible),
+            patch("self_improve.pytest_checks._runtime", return_value=compatible),
+            patch.object(engine, "check", wraps=engine.check) as check,
+        ):
+            self.assertTrue(engine.ready_signals(stopped))
+            check.assert_not_called()
+            self.assertTrue(engine.step(stopped))
+            self.assertEqual([call.args[1]["id"] for call in check.call_args_list], ["price", "stock"])
+        current = engine.load()
+        self.assertNotIn("verifying", current)
+        self.assertEqual(current["rounds"][-1]["event"], "original-stock")
+        self.assertEqual(current["rounds"][-1]["verified_checks"], ["price", "stock"])
+        self.assertEqual(current["rounds"][-1]["contract_sha256"], contract_digest(current["settings"]))
+
+    def test_resumed_proposal_checks_a_regression_rediscovered_while_waiting(self):
+        engine = self._price_and_stock_trial(inherit_price=True)
+        stored = self._interrupt_stock_verification(engine)
+        self.assertEqual(stored["row"]["verified_checks"], ["price", "stock"])
+        state = engine.load()
+        identifier = f"recheck-{state['base']}"
+        (engine.inbox / f"{identifier}.json").write_text(json.dumps({
+            "id": identifier, "kind": "regression", "created": "", "checks": ["stock-baseline"],
+            "message": "Recheck the behavior that had passed in the previous revision.",
+        }))
+        engine = Engine(engine.directory)
+        stopped = lambda *_: self.fail("Requested a new proposal while the previous one waited.")
+        mismatch = PytestInventoryMismatch(77, "UNCONFIRMED collected pytest cases changed\n", "")
+        with (
+            patch("self_improve.pytest_runtime._runtime", return_value=(b"", b"", "1" * 64)),
+            patch("self_improve.pytest_runtime.verify_runtime_change", return_value=mismatch),
+        ):
+            while engine.step(stopped):
+                pass
+            self.assertEqual(engine.load()["inherited_guards"], ["price", "stock-baseline"])
+            self.assertEqual(engine.load()["verifying"], stored)
+
+        self.assertTrue(engine.step(stopped))
+        self.assertEqual(engine.load()["rounds"], [])
+        self.assertNotIn("return True", (engine.worktree / "stock.py").read_text())
+        self.assertTrue(any("Independent check failed: stock-baseline" in message
+                            for message in engine.load()["failure_notes"].values()))
+
     def test_selected_pytest_entry_limits_editing_when_other_modules_are_executed(self):
         self.write("price.py", "def price(): return 3\n")
         self.write("fees.py", "def fee(): return 1\n")
@@ -382,6 +933,13 @@ class NativePytestTests(Project):
             self.assertEqual(verify_structure(root, spec, 10).returncode, 1)
             (root / "src/price.py").write_text("def quote(n): return n + 10 if 0 <= n < 9 else 0\n")
             self.assertEqual(verify_structure(root, spec, 10).returncode, 0)
+        runtime = spec["pytest"]["runtime"]
+        spec["pytest"]["runtime"] = "0" * 64
+        state["contract_sha256"] = contract_digest(state["settings"])
+        engine.save(state)
+        engine._prepare_pytest_runtime(engine.load())
+        renewed = engine.load()["settings"]["checks"][-1]["platform"]
+        self.assertEqual(renewed, {**spec, "pytest": {**spec["pytest"], "runtime": runtime}})
 
     def test_initially_incomplete_suites_are_not_resent_as_repair_work(self):
         self.write("price.py", "def quote(): return 9\n")

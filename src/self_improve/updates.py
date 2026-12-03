@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import cast
 
-from .check_evidence import record_probe, result_kind
+from .check_evidence import observation_order, record_probe, result_kind
 from .engine import (
     Check,
     Engine,
@@ -18,6 +18,7 @@ from .engine import (
     State,
     contract_digest,
     now,
+    selected_entry_scope,
     verifier_paths,
 )
 from .maintenance_delivery import inherit_cleanup
@@ -28,17 +29,28 @@ from .project import (
     config_allows,
     content_at,
     git,
+    materialize,
     read_json,
     safe_path,
     snapshot,
     write_json,
 )
+from .revision_replay import replay_reviewed
 from .sandbox import SandboxError
 from .structure import structure_regression
 
+STOP_REQUEST = "stop.requested"
+_FRESH_BASELINE = "Fresh committed baseline; previous trial changes remain in their original worktree."
 DAILY_CHECK_MESSAGE = "Recheck the project's daily offline checks."
 _REVISION_MESSAGE = "Inspect committed source {sha} in its own worktree."
-_LEGACY_DAILY_ID = re.compile(r"scheduled-[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_RECHECK_MESSAGE = "Reproduce these previously guarded checks on the new committed baseline."
+_COMMIT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+_UTC_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_LEGACY_AUTOMATIC_SIGNALS = {
+    "revision": (_COMMIT_ID, "revision", _REVISION_MESSAGE),
+    "recheck": (_COMMIT_ID, "regression", _RECHECK_MESSAGE),
+    "scheduled": (_UTC_DAY, "scheduled", DAILY_CHECK_MESSAGE),
+}
 
 
 def _revision(state: State, revision: str) -> str:
@@ -63,7 +75,7 @@ def _blocker(engine: Engine, state: State) -> str:
 
 
 def _notice(engine: Engine, state: State, sha: str, reason: str) -> None:
-    notice = {"sha": sha, "reason": reason}
+    notice = {**state.get("revision_notice", {}), "sha": sha, "reason": reason}
     if state.get("revision_notice") != notice:
         state["revision_notice"] = notice
         engine.save(state)
@@ -72,6 +84,7 @@ def _notice(engine: Engine, state: State, sha: str, reason: str) -> None:
 def _register(engine: Engine, state: State, child: Engine, sha: str) -> None:
     state["successor"] = str(child.directory)
     state["revision_notice"] = {
+        **state.get("revision_notice", {}),
         "sha": sha,
         "reason": "Continued in a separate trial at this commit.",
     }
@@ -82,35 +95,77 @@ def _event(child: Engine, event: Event) -> None:
     write_json(child.inbox / (event["id"] + ".json"), event)
 
 
-def _scheduled_event(event: Event) -> bool:
+
+def _automatic_signal(path: Path, state: State) -> bool:
+    prefix, _, revision = path.stem.removeprefix("_").partition("-")
+    legacy = _LEGACY_AUTOMATIC_SIGNALS.get(prefix)
+    if legacy is None:
+        return False
+    event = cast(Event, read_json(path))
+    if "automatic" in event:
+        return event["automatic"]
+    if prefix != "scheduled" and not state.get("predecessor"):
+        return False
+    pattern, kind, message = legacy
     return (
-        event["kind"] == "scheduled"
-        and _LEGACY_DAILY_ID.fullmatch(event["id"].removeprefix("_")) is not None
-        and event.get("automatic", event["message"] == DAILY_CHECK_MESSAGE)
+        pattern.fullmatch(revision) is not None
+        and event["kind"] == kind
+        and event["message"] == message.format(sha=revision)
     )
 
 
-def _stale_inspection_event(event: Event, old: State) -> bool:
+def _inbox_ids(engine: Engine, state: State) -> set[str]:
+    return {
+        path.stem for path in engine.inbox.glob("*.json")
+        if path.stem != "startup" and not _automatic_signal(path, state)
+    }
+
+
+def _predecessor(engine: Engine, state: State) -> tuple[Engine, State] | None:
+    if not (path := state.get("predecessor")):
+        return None
+    previous = Engine(Path(path))
+    if not previous.state_path.is_file():
+        return None
+    recorded = previous.load()
+    if recorded.get("successor") != str(engine.directory):
+        raise LoopError("The previous trial does not link to this trial.")
+    _check_successor(previous, recorded, state)
+    return previous, recorded
+
+
+def inherited_signal_ids(engine: Engine, state: State) -> set[str]:
+    """Use recorded IDs, or recover them from connected archives for older trials."""
+    delivered: set[str] = set()
+    seen: set[Path] = set()
+    while "inherited_signal_ids" not in state and state.get("predecessor"):
+        if engine.directory in seen:
+            raise LoopError("The predecessor chain contains a cycle.")
+        seen.add(engine.directory)
+        previous = _predecessor(engine, state)
+        if previous is None:
+            break
+        engine, state = previous
+        delivered.update(_inbox_ids(engine, state))
+    return delivered | set(state.get("inherited_signal_ids", []))
+
+
+def _stale_inspection_event(event: Event, path: Path, old: State) -> bool:
     if not old.get("inspection_only"):
         return False
-    if _scheduled_event(event):
-        return True
-    if not old.get("predecessor"):
-        return False
-    base = old["base"]
-    if event["id"].removeprefix("_") != f"revision-{base}":
-        return False
-    return event["kind"] == "revision" and event.get(
-        "automatic", event["message"] == _REVISION_MESSAGE.format(sha=base)
-    )
+    same_revision = event["id"].removeprefix("_") == f"revision-{old['base']}"
+    return (event["kind"] == "scheduled" or same_revision) and _automatic_signal(path, old)
 
 
 def _inherit_signals(engine: Engine, old: State, child: Engine, new: State) -> None:
+    new["inherited_signal_ids"] = sorted(inherited_signal_ids(engine, old) | _inbox_ids(engine, old))
     for event in engine.events(old):
         # Related-check events belong to numbered rounds in the original trial.
-        if event["id"] == "startup" or not (engine.inbox / f"{event['id']}.json").is_file():
+        event_id = event["id"]
+        path = engine.inbox / (event_id + ".json")
+        if event_id == "startup" or not path.is_file():
             continue
-        if _stale_inspection_event(event, old):
+        if _stale_inspection_event(event, path, old):
             continue
         _event(child, event)
     if recovered := _recover_legacy_daily_feedback(engine, old):
@@ -163,6 +218,19 @@ def _inherit_appended_checks(old: State, new: State) -> None:
                 checks[check["id"]] = check
         settings["checks"] = list(checks.values())
         new["appended_checks"] = appended.copy()
+        _restore_appended_entry_scope(old, new)
+
+
+def _restore_appended_entry_scope(old: State, new: State) -> None:
+    if not new.get("inspection_only"):
+        return
+    try:
+        scope = selected_entry_scope(new)
+    except LoopError:
+        return
+    new["settings"]["allow"] = scope
+    new["settings"]["goal"] = old["settings"]["goal"]
+    new["inspection_only"] = ""
 
 
 def _guard_result(child: Engine, new: State, fresh: Path, check: Check) -> str:
@@ -182,22 +250,6 @@ def schedule_origin_day(engine: Engine, state: State) -> str:
         return ""
 
 
-def _daily_predecessor(engine: Engine, state: State) -> tuple[Engine, State] | None:
-    if not (link := state.get("predecessor")):
-        return None
-    prior = Engine(Path(link))
-    if not prior.state_path.is_file():
-        return None
-    archived = prior.load()
-    if (
-        archived["repo"] != state["repo"]
-        or archived.get("successor") != str(engine.directory)
-        or archived.get("revision_notice", {}).get("sha") != state["base"]
-    ):
-        return None
-    return prior, archived
-
-
 def _legacy_daily_origin(
     engine: Engine, state: State, event_id: str, *, require_runnable: bool
 ) -> bool:
@@ -207,21 +259,23 @@ def _legacy_daily_origin(
         seen.add(engine.directory)
         path = engine.inbox / f"{event_id}.json"
         usable = not state.get("inspection_only") or not require_runnable
-        if usable and path.is_file() and _scheduled_event(read_json(path)):
+        if usable and path.is_file() and _automatic_signal(path, state):
             return True
-        previous = _daily_predecessor(engine, state)
+        previous = _predecessor(engine, state)
         if previous is None:
             break
         engine, state = previous
     return False
 
 
-def _legacy_daily_feedback(engine: Engine, event_id: str) -> Event | None:
+def _legacy_daily_feedback(engine: Engine, state: State, event_id: str) -> Event | None:
+    if not event_id.startswith("scheduled-") or not _UTC_DAY.fullmatch(event_id.removeprefix("scheduled-")):
+        return None
     path = engine.inbox / f"{event_id}.json"
-    if _LEGACY_DAILY_ID.fullmatch(event_id) is None or not path.is_file():
+    if not path.is_file():
         return None
     event = cast(Event, read_json(path))
-    if "automatic" in event or _scheduled_event(event):
+    if "automatic" in event or _automatic_signal(path, state):
         return None
     return event
 
@@ -233,16 +287,16 @@ def _feedback_was_checked(state: State, event_id: str) -> bool:
 
 
 def _recover_legacy_daily_feedback(engine: Engine, state: State) -> Event | None:
-    if state.get("inspection_only"):
+    if state.get("inspection_only") or not state.get("predecessor"):
         return None
     if not state["processed"]:
         return None
     # The legacy handoff inserted the daily marker before the successor could process a signal.
     event_id = state["processed"][0]
-    event = _legacy_daily_feedback(engine, event_id)
+    event = _legacy_daily_feedback(engine, state, event_id)
     if event is None or _feedback_was_checked(state, event_id):
         return None
-    previous = _daily_predecessor(engine, state)
+    previous = _predecessor(engine, state)
     if previous is not None and _legacy_daily_origin(*previous, event_id, require_runnable=False):
         return {**event, "automatic": False}
     return None
@@ -255,7 +309,7 @@ def daily_check_recorded(engine: Engine, state: State, day: str, *, pending: boo
     if current in state["processed"] or (pending and (engine.inbox / f"{current}.json").is_file()):
         return True
     path = engine.inbox / f"{legacy}.json"
-    if pending and path.is_file() and _scheduled_event(read_json(path)):
+    if pending and path.is_file() and _automatic_signal(path, state):
         return True
     return _legacy_daily_origin(engine, state, legacy, require_runnable=True)
 
@@ -315,15 +369,8 @@ def _revision_guard(
     state: State,
     fresh: Path,
     check: Check,
-    changed: set[str],
     outside: set[str],
 ) -> str:
-    inputs = verifier_paths(check, fresh)
-    inputs.update(arg.removeprefix("./").casefold() for arg in check.get("preview", []))
-    if inputs.intersection(map(str.casefold, changed)):
-        return "unconfirmed"
-    if not outside:
-        return _guard_outcome(child, fresh, check, state)
     if check.get("platform", {}).get("kind") != "python-import-cycle":
         return "unconfirmed"
     # Test the new implementation against both generations' verification inputs. A doc
@@ -351,20 +398,53 @@ def _revision_guard(
 
 
 def _compare_guard(
-    engine: Engine, child: Engine, state: State, fresh: Path, check: Check,
+    engine: Engine, child: Engine, state: State, fresh: Path, prior: Check | None, check: Check | None,
     changed: set[str], changed_inputs: set[str],
 ) -> str:
-    if changed_inputs:
-        result = _revision_guard(engine, child, state, fresh, check, changed, changed_inputs)
-        return {"inherited": "passed", "failing": "failed_once", "unconfirmed": "inconclusive"}[result]
+    if state.get("inspection_only") or prior is None or check is None:
+        return "inconclusive"
     protected = verifier_paths(check, fresh)
     protected.update(arg.removeprefix("./").casefold() for arg in check.get("preview", []))
-    if protected.intersection(map(str.casefold, changed)):
-        return "inconclusive"
+    if prior != check or protected.intersection(map(str.casefold, changed)):
+        return "verifier_changed"
+    if changed_inputs:
+        result = _revision_guard(engine, child, state, fresh, check, changed_inputs)
+        return {"inherited": "passed", "failing": "failed_once", "unconfirmed": "inconclusive"}[result]
     return _guard_result(child, state, fresh, check)
 
 
-def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
+def _record_revision_guard_results(
+    child: Engine, new: State, old_base: str, outcomes: dict[str, set[str]], available: set[str]
+) -> None:
+    new["inherited_guards"] = sorted(outcomes["passed"])
+    changed, failing = outcomes["verifier_changed"], outcomes["failed_once"]
+    unconfirmed = outcomes["inconclusive"] | changed
+    sha = new["base"]
+    new["revision_notice"] = {
+        "sha": sha,
+        "previous_base": old_base,
+        "reason": _FRESH_BASELINE,
+    }
+    if unconfirmed:
+        new["revision_notice"]["changed_or_unconfirmed_checks"] = ", ".join(sorted(unconfirmed))
+    if changed:
+        new["revision_notice"]["changed_verifiers"] = ", ".join(sorted(changed))
+    if failing:
+        new["revision_notice"]["checks_to_reproduce"] = ", ".join(sorted(failing))
+    replayed = Engine.guards(new) - Engine.committed_guards(new)
+    revisit = sorted((failing | (unconfirmed & available)) - replayed)
+    if revisit and not new.get("inspection_only"):
+        _event(child, {
+            "id": f"_recheck-{sha}",
+            "kind": "regression",
+            "automatic": True,
+            "created": now(),
+            "checks": revisit,
+            "message": _RECHECK_MESSAGE,
+        })
+
+
+def _inherit(engine: Engine, old: State, child: Engine, new: State, *, reuse_reviewed: bool) -> None:
     inherit_decisions(engine.directory, child.directory)
     _inherit_appended_checks(old, new)
     inherit_cleanup(engine.directory, child.directory)
@@ -373,6 +453,7 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     new["follow_head"] = old.get("follow_head", True)
     new["controller_installation"] = old.get("controller_installation")
     new["feedback"] = list(old["feedback"])
+    new["review_feedback"] = list(old.get("review_feedback", []))
     new_settings, old_settings = new["settings"], old["settings"]
     if not old.get("inspection_only"):
         new_settings["goal"] = old_settings["goal"]
@@ -397,8 +478,7 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     prior_notice = Engine.revision_notice(old).get("changed_or_unconfirmed_checks", "")
     awaiting = set(prior_notice.split(", ")) if prior_notice else set()
     _cycle_guards(old, new, guarded | awaiting)
-    previous = {check["id"]: check for check in old["settings"]["checks"]}
-    _carry_structure_checks(engine, new, previous, guarded)
+    previous, replay_error = _prepare_reviewed_handoff(engine, old, child, new, guarded, reuse_reviewed)
     new["contract_sha256"] = contract_digest(new["settings"])
     current = {check["id"]: check for check in new["settings"]["checks"]}
     changed = {
@@ -420,60 +500,71 @@ def _inherit(engine: Engine, old: State, child: Engine, new: State) -> None:
     # fixtures indirectly, so a change outside implementation scope warrants rechecking
     # both versions of the evidence before carrying a regression claim.
     changed_inputs = {name for name in changed if not config_allows(name, old["settings"]["allow"])}
-    inherited: set[str] = set()
-    unconfirmed: set[str] = set()
-    failing: set[str] = set()
-    outcomes = {"passed": inherited, "failed_once": failing, "inconclusive": unconfirmed}
+    outcomes: dict[str, set[str]] = {
+        "passed": set(), "failed_once": set(), "inconclusive": set(), "verifier_changed": set(),
+    }
     if rechecks := guarded | awaiting:
         with snapshot(child.worktree, child.snapshot_paths(new, set(new["tracked"]))) as fresh:
             for check_id in sorted(rechecks):
-                if check_id not in previous or current.get(check_id) != previous[check_id]:
-                    unconfirmed.add(check_id)
-                    continue
                 outcome = _compare_guard(
-                    engine, child, new, fresh, current[check_id], changed, changed_inputs
+                    engine, child, new, fresh, previous.get(check_id), current.get(check_id),
+                    changed, changed_inputs,
                 )
                 outcomes[outcome].add(check_id)
-    new["inherited_guards"] = sorted(inherited)
-    new["revision_notice"] = {
-        "sha": new["base"],
-        "previous_base": old["base"],
-        "reason": "Fresh committed baseline; previous trial changes remain in their original worktree.",
-    }
-    if unconfirmed:
-        new["revision_notice"]["changed_or_unconfirmed_checks"] = ", ".join(sorted(unconfirmed))
-    if failing:
-        new["revision_notice"]["checks_to_reproduce"] = ", ".join(sorted(failing))
-    sha = new["base"]
-    revisit = sorted(failing | (unconfirmed & current.keys()))
-    if revisit:
-        _event(
-            child,
-            {
-                "id": f"_recheck-{sha}",
-                "kind": "regression",
-                "automatic": True,
-                "created": now(),
-                "checks": revisit,
-                "message": "Reproduce these previously guarded checks on the new committed baseline.",
-            },
-        )
+    _finish_revision(child, new, old["base"], outcomes, set(current), replay_error)
+
+
+def _prepare_reviewed_handoff(
+    engine: Engine, old: State, child: Engine, new: State, guarded: set[str], reuse_reviewed: bool,
+) -> tuple[dict[str, Check], str | None]:
+    previous = {check["id"]: check for check in old["settings"]["checks"]}
+    replay_error = None
+    if reuse_reviewed and not new.get("inspection_only"):
+        replay_error = replay_reviewed(engine, old, child, new)
+    if not new["rounds"]:
+        # A structural repair still needs its original check while replaying. On a
+        # fresh baseline, carry its frozen post-repair constraint as a separate guard.
+        _carry_structure_checks(engine, new, previous, guarded)
+    return previous, replay_error
+
+
+def _finish_revision(
+    child: Engine, new: State, old_base: str, outcomes: dict[str, set[str]],
+    available: set[str], replay_error: str | None,
+) -> None:
+    _record_revision_guard_results(child, new, old_base, outcomes, available)
+    for number, row in enumerate(new["rounds"], 1):
+        row["number"] = number
+        row["verification_event"] = f"_revision-{new['base']}"
+        row["verification_order"] = observation_order(new)
+        row["contract_sha256"] = new["contract_sha256"]
+    if replay_error:
+        new["revision_notice"]["reviewed_replay_failure"] = replay_error
+    if new["rounds"]:
+        new["revision_notice"]["replayed_reviewed_rounds"] = str(len(new["rounds"]))
+        new["revision_notice"]["reason"] = "Rechecked reviewed edits in the new isolated worktree."
 
 
 class _Successor(Engine):
     """Install inherited limits and evidence before the new controller can see state.json."""
 
-    def __init__(self, directory: Path, parent: Engine, old: State) -> None:
+    def __init__(self, directory: Path, parent: Engine, old: State, *, reuse_reviewed: bool) -> None:
         super().__init__(directory)
         self.parent = parent
         self.old = old
+        self.reuse_reviewed = reuse_reviewed
 
     def save(self, state: State) -> None:
         if self.state_path.exists():
             super().save(state)
             return
         with self.parent.signal_route():
-            _inherit(self.parent, self.old, self, state)
+            _inherit(self.parent, self.old, self, state, reuse_reviewed=self.reuse_reviewed)
+            # Finish the private worktree before the parent makes it discoverable.
+            materialize(self.worktree, state["pending_write"])
+            state["pending_write"] = []
+            if (self.parent.directory / STOP_REQUEST).is_file():
+                (self.directory / STOP_REQUEST).touch()
             staged = self.directory / "handoff-state.json"
             write_json(staged, state)
             # Retire the old model-call budget before making the successor runnable. The
@@ -482,30 +573,37 @@ class _Successor(Engine):
             os.replace(staged, self.state_path)
 
 
-def linked_successor(engine: Engine, old: State) -> Engine:
-    child = Engine(Path(old["successor"]))
-    staged = child.directory / "handoff-state.json"
-    if not child.state_path.exists() and staged.is_file():
-        pending = cast(State, read_json(staged))
-        if (
-            pending.get("predecessor") != str(engine.directory)
-            or pending["base"] != old["revision_notice"]["sha"]
-        ):
-            raise LoopError("The staged successor does not match the revision handoff.")
-        os.replace(staged, child.state_path)
-    fresh = child.load()
+def _check_successor(engine: Engine, old: State, fresh: State) -> None:
     if (
-        fresh.get("predecessor") != str(engine.directory)
-        or fresh["repo"] != old["repo"]
-        or fresh["base"] != old["revision_notice"]["sha"]
+        not isinstance(fresh, dict)
+        or fresh.get("version") != 1
+        or fresh.get("predecessor") != str(engine.directory)
+        or fresh.get("repo") != old["repo"]
+        or fresh.get("base") != old["revision_notice"]["sha"]
     ):
         raise LoopError("The linked successor does not match this trial and source commit.")
-    if not (child.inbox / "startup.json").is_file():
-        child.signal("startup", "startup", "Check the project from its initial version.")
+
+
+def _recover_successor(engine: Engine, old: State, child: Engine) -> None:
+    staged = child.directory / "handoff-state.json"
+    if not child.state_path.exists() and staged.is_file():
+        _check_successor(engine, old, cast(State, read_json(staged)))
+        os.replace(staged, child.state_path)
+
+
+def linked_successor(engine: Engine, old: State, *, recover: bool = True) -> Engine:
+    child = Engine(Path(old["successor"]))
+    if recover:
+        _recover_successor(engine, old, child)
+    _check_successor(engine, old, child.load())
+    if recover and not (child.inbox / "startup.json").is_file():
+        child.signal("startup", "startup", "Check the project from its initial version.", automatic=True)
     return child
 
 
-def _refresh(engine: Engine, old: State, target: Path, sha: str) -> Engine:
+def _refresh(
+    engine: Engine, old: State, target: Path, sha: str, *, reuse_reviewed: bool = False,
+) -> Engine:
     if target.exists() or target.is_symlink():
         raise LoopError(
             "Choose a new unused directory for the successor; existing files are preserved."
@@ -513,7 +611,7 @@ def _refresh(engine: Engine, old: State, target: Path, sha: str) -> Engine:
     for protected in (engine.directory, Path(old["repo"])):
         if target == protected or protected in target.parents:
             raise LoopError("Put the successor outside the source repository and old trial.")
-    child = _Successor(target, engine, old)
+    child = _Successor(target, engine, old, reuse_reviewed=reuse_reviewed)
     source = Path(old["repo"])
     focus = old.get("focus", "repairs")
     goal = old.get("requested_goal")
@@ -550,6 +648,25 @@ def refresh_trial(engine: Engine, destination: Path, revision: str = "HEAD") -> 
         return _refresh(engine, old, target, sha)
 
 
+def _follow_blocker(engine: Engine, state: State, sha: str) -> str:
+    try:
+        common = git(Path(state["repo"]), "merge-base", state["base"], sha).strip()
+    except LoopError:
+        common = ""
+    if common != state["base"]:
+        return "Source HEAD is on a different history. Use an explicit refresh to choose this revision."
+    return _blocker(engine, state)
+
+
+def ready_source_revision(engine: Engine) -> str | None:
+    """Read whether a bound session can continue this trial, without starting work."""
+    state = engine.load()
+    if not state.get("follow_head") or state.get("successor"):
+        return None
+    sha = _revision(state, "HEAD")
+    return sha if sha != state["base"] and not _follow_blocker(engine, state, sha) else None
+
+
 def observe_revision(engine: Engine) -> Engine | None:
     """Return the successor for a newly committed descendant; repeated polls are idempotent."""
     with engine.controller():
@@ -558,19 +675,9 @@ def observe_revision(engine: Engine) -> Engine | None:
             return linked_successor(engine, old)
         sha = _revision(old, "HEAD")
         if sha == old["base"]:
-            if old.get("revision_notice", {}).get("sha") not in {None, sha}:
-                old.pop("revision_notice", None)
-                engine.save(old)
+            _restore_current_notice(engine, old)
             return None
-        try:
-            common = git(Path(old["repo"]), "merge-base", old["base"], sha).strip()
-        except LoopError:
-            common = ""
-        reason = (
-            "Source HEAD is on a different history. Use an explicit refresh to choose this revision."
-            if common != old["base"]
-            else _blocker(engine, old)
-        )
+        reason = _follow_blocker(engine, old, sha)
         if reason:
             _notice(engine, old, sha, reason)
             return None
@@ -583,10 +690,29 @@ def observe_revision(engine: Engine) -> Engine | None:
         while target.exists() or target.is_symlink():
             index += 1
             target = engine.directory.parent / f"{stem}-{index}"
-        return _refresh(engine, old, target, sha)
+        return _refresh(engine, old, target, sha, reuse_reviewed=_can_reuse_reviewed(old, sha))
 
 
-def active_trial(engine: Engine) -> Engine:
+def _can_reuse_reviewed(old: State, revision: str) -> bool:
+    if old.get("pause_reason") or not any(row["status"] == "reviewed" for row in old["rounds"]):
+        return False
+    repo = Path(old["repo"])
+    trees = git(repo, "rev-parse", f"{old['base']}^{{tree}}", f"{revision}^{{tree}}").splitlines()
+    return len(trees) == 2 and trees[0] == trees[1]
+
+
+def _restore_current_notice(engine: Engine, state: State) -> None:
+    notice = state.get("revision_notice", {})
+    if notice.get("sha") in {None, state["base"]}:
+        return
+    if "previous_base" in notice:
+        _notice(engine, state, state["base"], _FRESH_BASELINE)
+        return
+    state.pop("revision_notice", None)
+    engine.save(state)
+
+
+def active_trial(engine: Engine, *, recover: bool = True) -> Engine:
     seen: set[Path] = set()
     while True:
         state = engine.load()
@@ -595,4 +721,15 @@ def active_trial(engine: Engine) -> Engine:
         if engine.directory in seen:
             raise LoopError("The successor chain contains a cycle.")
         seen.add(engine.directory)
+        engine = linked_successor(engine, state, recover=recover)
+
+
+def request_stop(engine: Engine) -> None:
+    """Send a stop to the active trial, serialized with the handoff."""
+    while True:
+        with engine.signal_route():
+            state = engine.load()
+            if not state.get("successor"):
+                (engine.directory / STOP_REQUEST).touch()
+                return
         engine = linked_successor(engine, state)

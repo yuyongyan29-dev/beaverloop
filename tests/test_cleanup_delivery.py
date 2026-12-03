@@ -331,6 +331,7 @@ class CleanupDeliveryTests(unittest.TestCase):
             patch.object(delivery, "reproduce"),
             patch.object(delivery, "validate", side_effect=ValueError("failed tests")) as validate,
             patch.object(delivery, "publish") as publish,
+            patch.object(delivery, "open_cleanup_requests", return_value=[]),
         ):
             with self.assertRaisesRegex(ValueError, "failed tests"):
                 delivery.deliver(self.reports, self.repo, True)
@@ -344,6 +345,103 @@ class CleanupDeliveryTests(unittest.TestCase):
             )
             self.assertEqual(validate.call_count, 1)
             publish.assert_not_called()
+
+    def test_later_empty_delivery_reads_the_open_cleanup_waiting_for_checks(self):
+        self.patch = b""
+        self.meta.update(path=None, status="no-safe-fix", sha256=hashlib.sha256(b"").hexdigest())
+        self.save()
+        repo = {"full_name": delivery.REPOSITORY}
+        owner = delivery.REPOSITORY.partition("/")[0]
+        old_base = "a" * 40
+        head = "b" * 40
+        branch = f"maintenance/cleanup-{old_base[:12]}-{'c' * 12}"
+        older = {
+            "number": 74, "state": "open", "merged_at": None,
+            "user": {"id": 41898282, "type": "Bot"},
+            "head": {"sha": head, "ref": branch, "repo": repo, "label": f"{owner}:{branch}"},
+            "base": {"sha": old_base, "ref": "main", "repo": repo},
+        }
+        other = {**older, "number": 75, "user": {"id": 29, "type": "User"}}
+        run = {
+            "id": 456, "run_attempt": 1, "event": "pull_request",
+            "head_repository": repo, "head_branch": branch, "head_sha": head,
+            "pull_requests": [{"number": 74}], "conclusion": "action_required",
+        }
+        with (
+            patch("cleanup_history._get", return_value=json.dumps([older, other]).encode()) as pulls,
+            patch.object(delivery, "api", return_value={"total_count": 1, "workflow_runs": [run]}) as api,
+            patch.object(delivery, "verify_artifact"),
+            patch.object(delivery, "reproduce"),
+            patch.object(delivery, "publish") as publish,
+        ):
+            receipt = delivery.deliver(self.reports, self.repo, True)
+
+        self.assertEqual(receipt["status"], "no-safe-fix")
+        self.assertEqual(receipt["open_cleanup_checks"], {
+            "state": "observed",
+            "pull_requests": [{
+                "pr": 74, "branch": branch, "head": head, "base": old_base,
+                "checks": {"state": "approval-required", "run": 456},
+            }],
+        })
+        self.assertIn("state=open", pulls.call_args.args[0])
+        self.assertIn(f"head_sha={head}", api.call_args.args[0])
+        publish.assert_not_called()
+        summary = delivery.delivery_summary(receipt)
+        for evidence in ("/pull/74", "/actions/runs/456", "平台检查仍待批准", "记录的基准不同"):
+            self.assertIn(evidence, summary)
+        self.assertNotIn("/pull/75", summary)
+
+    def test_open_cleanup_reads_share_a_deadline_and_report_remaining_requests(self):
+        rows = [
+            {"pr": number, "branch": f"branch-{number}", "head": self.head, "base": self.head}
+            for number in (74, 75)
+        ]
+        with (
+            patch.object(delivery, "open_cleanup_requests", return_value=rows) as requests,
+            patch.object(delivery, "monotonic", side_effect=[100, 103, 114], create=True),
+            patch.object(delivery, "platform_checks", return_value={"state": "unconfirmed"}) as checks,
+        ):
+            queue = delivery.open_cleanup_checks()
+
+        requests.assert_called_once_with(delivery.REPOSITORY, deadline=112)
+        checks.assert_called_once_with("branch-74", self.head, 74, timeout=9)
+        self.assertEqual([row["checks"]["state"] for row in queue["pull_requests"]],
+                         ["unconfirmed", "unconfirmed"])
+
+    def test_unavailable_open_cleanup_list_is_reported_as_unconfirmed(self):
+        with patch("cleanup_history._get", side_effect=OSError("unavailable")):
+            queue = delivery.open_cleanup_checks()
+
+        self.assertEqual(queue, {"state": "unconfirmed", "pull_requests": []})
+        summary = delivery.delivery_summary({
+            "open_cleanup_checks": queue, "status": "no-safe-fix",
+            "path": None, "base": self.head, "skipped": [],
+        })
+        self.assertIn("无法回读其他开放清理请求", summary)
+
+    def test_new_cleanup_pr_is_in_english_and_keeps_its_historical_commit_identity(self):
+        delivery.apply_candidate(self.repo, self.meta, self.patch)
+        receipt = {"status": "open", "pr": f"https://github.com/{delivery.REPOSITORY}/pull/74"}
+        with (
+            patch.object(delivery, "existing_pr", side_effect=[None, receipt]) as read_pr,
+            patch.object(delivery, "ensure_branch") as create_branch,
+            patch.object(delivery, "api") as api,
+        ):
+            self.assertEqual(delivery.publish(self.repo, self.meta, self.review), receipt)
+
+        _, branch, commit = create_branch.call_args.args
+        read_pr.assert_called_with(branch, commit)
+        title = self.git("show", "-s", "--format=%s", commit).decode().strip()
+        self.assertEqual(title, f"清理 {self.path} 中已验证的冗余写法")
+        api.assert_called_once()
+        self.assertEqual(api.call_args.args, ("pulls",))
+        proposal = api.call_args.kwargs["body"]
+        self.assertEqual(proposal["title"], f"Remove verified redundancy in {self.path}")
+        self.assertEqual((proposal["head"], proposal["base"]), (branch, "main"))
+        self.assertIn("passed type checking, linting, and the applicable tests", proposal["body"])
+        self.assertIn(f"Base commit `{self.head}`.", proposal["body"])
+        self.assertIn(f"[Maintenance run](https://github.com/{delivery.REPOSITORY}/actions/runs/123)", proposal["body"])
 
     def test_repeated_or_previously_closed_delivery_is_not_reopened(self):
         delivery.apply_candidate(self.repo, self.meta, self.patch)

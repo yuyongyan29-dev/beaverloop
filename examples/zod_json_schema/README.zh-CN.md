@@ -76,3 +76,18 @@ fi
 ```
 
 [Zod 源码许可证](LICENSE-zod)
+
+## 对照是否看到上次退回原因
+
+复用同一份固定 Zod 源码、Node.js 以及已登录的 Codex CLI。明确指定账户可用的同一个模型。两组先重放空元组修复，再重放被独立验收退回的字符串模式补丁。这两步使用已有改动。然后每组各实际调用模型一次。两组都保留原审阅、失败次数、修改范围和元组验收。程序把两份提案输入中的 `previous_failure` 换成 `null` 后逐项核对，确认其余输入相同。只有实验组实际收到原退回原因。
+
+```sh
+python3 -m examples.zod_json_schema.failure_feedback "$trial/source" \
+  --model "$BENCH_MODEL" --output "$trial/feedback-first"
+python3 -m examples.zod_json_schema.failure_feedback "$trial/source" \
+  --model "$BENCH_MODEL" --output "$trial/feedback-second" --reverse
+```
+
+安装此版本后，从 BeaverLoop 根目录执行。第二条命令交换两组的执行顺序。两份结果目录都放在源码仓库之外。查看状态为 `complete` 的结果，再对照 `accepted` 和 `pattern_fixed`。程序通过真实 Zod 接口重新核对每组保留下来的元组和字符串模式。原始提案随各次实验保留。这项试验衡量显示一次退回原因对下一次提案的影响。
+
+GPT-6.2 Sol 的两对记录中，两组各先跑一次。四份提案均一次通过元组与字符串模式验收，四份候选也各自通过同一上游文件的 170 项测试。这两对未测出显示上次退回原因的额外收益。人工纠正尚未独立评估。[对照记录](../../benchmarks/zod-failure-feedback-results.json)

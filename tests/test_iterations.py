@@ -1,3 +1,4 @@
+import io
 import json
 import subprocess
 import sys
@@ -87,14 +88,21 @@ class IterationContracts(unittest.TestCase):
         self.assertEqual(self.engine.load()["contract_sha256"], original["contract_sha256"])
 
     @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires the local trial CLI")
-    def test_focus_and_host_flags_in_one_command_preserve_the_trial_on_error(self):
+    def test_invalid_combined_configuration_preserves_the_trial(self):
         self.engine.initialize(self.repo, None, "HEAD", host="codex")
         original = self.engine.load()
-        with patch("sys.stderr"):
-            self.assertEqual(main([
-                "--state", str(self.engine.directory), "configure", "--focus", "frontend", "--host", "pi",
-            ]), 1)
-        self.assertEqual(self.engine.load(), original)
+        command = [
+            "--state", str(self.engine.directory), "configure", "--focus", "frontend",
+        ]
+        for extra, error in (
+            (["--model", " "], "nonempty model"),
+            (["--goal", " ", "--daily-calls", "4"], "nonempty trial goal"),
+            (["--add-check", str(self.config)], "Use --add-check separately"),
+        ):
+            with self.subTest(extra=extra), patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                self.assertEqual(main([*command, *extra]), 1)
+                self.assertIn(error, stderr.getvalue())
+                self.assertEqual(self.engine.load(), original)
 
     @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
     def test_linked_frontend_reference_is_readable_and_its_target_is_protected(self):
@@ -262,11 +270,22 @@ class IterationContracts(unittest.TestCase):
             pass
         self.engine.review(1, None)
         before = self.engine.load()
-        cli = ["--state", str(self.engine.directory), "configure", "--focus", "architecture"]
+        cli = [
+            "--state", str(self.engine.directory), "configure", "--focus", "architecture",
+            "--goal", "Preserve the accepted data", "--host", "pi", "--model", "next-model",
+            "--daily-calls", "4", "--max-pending", "2",
+        ]
         self.assertEqual(main(cli), 0)
         after = self.engine.load()
-        for key in ("settings", "rounds", "base", "contract_sha256", "calls_today"):
+        for key in ("rounds", "base", "contract_sha256", "calls_today"):
             self.assertEqual(after[key], before[key])
+        for key in ("checks", "allow"):
+            self.assertEqual(after["settings"][key], before["settings"][key])
+        self.assertEqual(after["settings"]["goal"], "Preserve the accepted data")
+        self.assertEqual(after["settings"]["host"], "pi")
+        self.assertEqual(after["settings"]["model"], "next-model")
+        self.assertEqual(after["settings"]["max_calls_per_day"], 4)
+        self.assertEqual(after["settings"]["max_pending"], 2)
         self.engine.signal("structure-signal", "feedback", "Keep the same worktree.")
 
         def second(context, _timeout):
@@ -375,6 +394,19 @@ class IterationContracts(unittest.TestCase):
         self.assertEqual(self.engine.status()["pending_signals"], 1)
         self.assertIn("Confirmed failure in output for signal startup.", self.engine.status()["activity"])
 
+        restarted = Engine(self.engine.directory)
+        with patch.object(restarted, "check", side_effect=probe):
+            self.assertFalse(restarted.step(lambda *_: self.fail("unexpected model call")))
+            self.assertEqual(probe.call_count, 2)
+
+        source = restarted.worktree / "helper.txt"
+        source.write_text("manual edit")
+        fresh = Engine(restarted.directory)
+        with self.assertRaisesRegex(LoopError, "manual changes"):
+            fresh.step(lambda *_: self.fail("unexpected model call"))
+        self.assertEqual(source.read_text(), "manual edit")
+        source.write_text("no")
+
         self.engine.configure(None, 2, None)
         proposal = {"summary": "Complete the output", "files": {"helper.txt": "yes"}}
         self.assertTrue(self.engine.step(lambda *_: proposal))
@@ -459,6 +491,52 @@ class IterationContracts(unittest.TestCase):
         self.assertEqual((self.repo / "helper.txt").read_text(), "no")
 
     @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
+    def test_passing_committed_check_guards_a_later_signal_after_restart(self):
+        self.config.write_text(json.dumps({
+            "goal": "Fix fallback without hiding the existing summary",
+            "allow": ["page.html", "helper.txt"],
+            "checks": [
+                {"id": "visible-summary", "on": ["startup"],
+                 "argv": ["python3", "-c", "print('Summary' in open('page.html').read())"],
+                 "stdout": "True\n"},
+                {"id": "fallback", "on": ["feedback"],
+                 "argv": ["python3", "-c", "print(open('helper.txt').read(), end='')"],
+                 "stdout": "yes"},
+            ],
+        }))
+        self.engine.initialize(self.repo, self.config, "HEAD")
+        while self.engine.step(lambda *_: self.fail("The startup check passes as committed.")):
+            pass
+        original = self.engine.status()["check_evidence"]["visible-summary"]
+        self.assertEqual((original["outcome"], original["after_rounds"]), ("passed", []))
+        self.assertEqual(self.engine.load()["rounds"], [])
+        # A trial saved by the previous package only has the successful observation.
+        saved = self.engine.load()
+        self.assertEqual(saved.pop("inherited_guards"), ["visible-summary"])
+        self.engine.save(saved)
+        self.engine = Engine(self.engine.directory)
+        self.engine.signal("fix-fallback", "feedback", "Fix the fallback.")
+
+        requests = []
+        def propose(context, _timeout):
+            requests.append(context)
+            if len(requests) == 1:
+                return {
+                    "summary": "Break the summary while fixing fallback",
+                    "files": {"helper.txt": "yes", "page.html": "<details>Details</details>"},
+                }
+            return {"summary": "Fix fallback only", "files": {"helper.txt": "yes"}}
+
+        while self.engine.step(propose):
+            pass
+        rows = self.engine.load()["rounds"]
+        self.assertEqual((self.engine.worktree / "page.html").read_text(), "<details>Summary</details>")
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[0]["protected_checks"], ["visible-summary"])
+        self.assertIn("Independent check failed: visible-summary", requests[1]["previous_failure"])
+        self.assertEqual(rows[0]["verified_checks"], ["fallback", "visible-summary"])
+
+    @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
     def test_passing_added_check_guards_a_proposal_on_a_different_signal(self):
         config = {
             "goal": "Improve the existing page",
@@ -537,6 +615,8 @@ class IterationContracts(unittest.TestCase):
         def propose(context, _timeout):
             name = context["failed_check"]["id"]
             calls.append(name)
+            if name == "footer":
+                self.assertNotIn("Keep the existing navigation.", json.dumps(context))
             return {"summary": name, "files": {"page.html": f"<p>{name}</p>"}}
 
         def signal(trial, name):
@@ -562,6 +642,87 @@ class IterationContracts(unittest.TestCase):
         signal(trial, "footer")
         self.assertEqual(calls, ["topbar", "footer"])
         self.assertEqual([row["area"] for row in trial.load()["rounds"]], ["footer"])
+        self.assertEqual(
+            trial.status()["review_feedback"],
+            [{
+                "base": self.engine.load()["base"], "round": 1, "check": "topbar",
+                "area": "navigation", "decision": "rejected", "reason": "Keep the existing navigation.",
+            }],
+        )
+
+    @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
+    def test_accepted_visual_feedback_follows_same_area_after_model_and_revision_change(self):
+        checks = [
+            {
+                "id": name,
+                "argv": ["python3", "-c", "import sys; print(sys.argv[1] in open('page.html').read())", text],
+                "stdout": "True\n",
+                "on": [name],
+                "area": area,
+                "preview": ["cat", "page.html"],
+            }
+            for name, area, text in (
+                ("details-order", "details", "short label"),
+                ("details-empty", "details", "empty state"),
+                ("footer-help", "footer", "help link"),
+            )
+        ]
+        self.config.write_text(json.dumps({
+            "goal": "Keep a readable details view", "allow": ["page.html"],
+            "checks": checks, "max_calls_per_day": 3,
+        }))
+        self.engine.initialize(self.repo, self.config, "HEAD")
+        first, second, third = (
+            "<details>short label</details>",
+            "<details>short label: empty state</details>",
+            "<details>short label: empty state</details><footer>help link</footer>",
+        )
+        self.engine.configure(None, None, None, model="original-model")
+        self.engine.signal("first", "details-order", "Check the label.")
+        while self.engine.step(lambda *_: {"summary": "Short label", "files": {"page.html": first}}):
+            pass
+        self.assertEqual(main([
+            "--state", str(self.engine.directory), "accept", "1",
+            "--reason", "Keep the short label ahead of the detail.",
+        ]), 0)
+        original = self.engine.load()
+        self.assertEqual(original["feedback"], [])
+        expected = [{
+            "base": original["base"], "round": 1, "check": "details-order", "area": "details",
+            "decision": "accepted", "reason": "Keep the short label ahead of the detail.",
+        }]
+        self.assertEqual(self.engine.status()["review_feedback"], expected)
+        (self.repo / "page.html").write_text(first)
+        git(self.repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "commit", "-qam", "adopt the details change")
+        child = observe_revision(self.engine)
+        self.assertIsNotNone(child)
+        self.assertEqual(main([
+            "--state", str(child.directory), "configure", "--host", "pi", "--model", "new-model",
+        ]), 0)
+        self.assertEqual((child.status()["host"], child.status()["model"]), ("pi", "new-model"))
+        self.assertNotEqual(child.load()["base"], original["base"])
+
+        def propose(context, _timeout):
+            if context["failed_check"]["id"] == "details-empty":
+                self.assertEqual(context["review_feedback"], expected)
+                self.assertIn("details-order", context["protected_checks"])
+                return {"summary": "Empty state", "files": {"page.html": second}}
+            self.assertEqual(context["review_feedback"], [])
+            self.assertNotIn(expected[0]["reason"], json.dumps(context))
+            return {"summary": "Help link", "files": {"page.html": third}}
+
+        child.signal("second", "details-empty", "Check the details empty state.")
+        while child.step(propose):
+            pass
+        self.assertEqual(main(["--state", str(child.directory), "accept", "1"]), 0)
+        child.signal("third", "footer-help", "Check footer help.")
+        while child.step(propose):
+            pass
+        self.assertEqual(child.status()["review_feedback"], expected)
+        self.assertEqual(child.load()["rounds"][-1]["verified_checks"],
+                         ["details-empty", "details-order", "footer-help"])
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
 
     def test_legacy_handoff_recovers_only_the_previously_rejected_area(self):
         state = {
@@ -643,8 +804,8 @@ class IterationContracts(unittest.TestCase):
         self.assertNotIn("hold-hidden-fragment-destination", lessons_by_check["summary"])
         self.assertIn("hold-hidden-fragment-destination", lessons_by_check["form-navigation"])
         page = self.engine.preview(1).read_text()
-        self.assertIn("改动前", page)
-        self.assertIn("本轮方案", page)
+        self.assertIn('title="Before"', page)
+        self.assertIn('title="Proposed"', page)
         self.assertEqual(page.count("<iframe sandbox"), 2)
         self.assertEqual(
             self.engine.load()["rounds"][1]["verified_checks"], ["form-navigation", "preserved", "summary"]

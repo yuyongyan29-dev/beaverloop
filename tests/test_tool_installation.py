@@ -25,6 +25,14 @@ QUICKSTART_LAUNCHER = ("uv", "run", "--no-project", "--python", ">=3.11", "pytho
 
 
 class ReleaseInstallationTests(unittest.TestCase):
+    def test_codex_default_prompt_starts_an_english_local_trial(self):
+        manifest = SOURCE / ".codex-plugin/plugin.json"
+        plugin = json.loads(manifest.read_text(encoding="utf-8"))
+        self.assertEqual(
+            plugin["interface"]["defaultPrompt"],
+            ["Start a BeaverLoop trial for this project in a separate Git worktree, using repeatable checks."],
+        )
+
     def _quickstart(self, name):
         guide = (SOURCE / name).read_text(encoding="utf-8")
         (block,) = re.findall(r'(?s)```sh\n(uv run --no-project --python .*?)\n```', guide)

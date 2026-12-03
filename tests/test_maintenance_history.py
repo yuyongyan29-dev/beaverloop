@@ -232,17 +232,19 @@ class MergeEvidenceTests(unittest.TestCase):
         other_run = {**self.first, "id": 2, "created_at": FINISH, "run_started_at": FINISH}
         self.runs.append(other_run)
         self.attempts[(2, 1)] = other_run
-        for status, conclusion in [
-            ("completed", "failure"),
-            ("queued", None),
-            ("in_progress", None),
+        for status, conclusion, detail in [
+            ("completed", "failure", "did not complete successfully"),
+            ("queued", None, "still queued"),
+            ("in_progress", None, "still running"),
         ]:
             with (
                 self.subTest(status=status),
                 patch.dict(latest, status=status, conclusion=conclusion),
             ):
-                self.assertEqual(self.check()["status"], "unconfirmed")
-                self.assertTrue(self.check()["run"].endswith("/1/attempts/2"))
+                result = self.check()
+                self.assertEqual(result["status"], "unconfirmed")
+                self.assertTrue(result["run"].endswith("/1/attempts/2"))
+                self.assertIn(detail, result["reason"])
 
     def test_distinct_runs_starting_in_the_same_second_have_no_proven_order(self):
         competing = {**self.first, "id": 2, "conclusion": "failure"}

@@ -8,7 +8,7 @@ from self_improve.architecture import PythonImports, analyze_python
 from self_improve.engine import Engine
 from self_improve.import_cycle import ImportRoute, _candidates, check_import_edit, validate_cycle
 from self_improve.project import LoopError, git, snapshot
-from self_improve.updates import _revision_guard, refresh_trial
+from self_improve.updates import _compare_guard, refresh_trial
 
 FACADE = "from .leaf import convert as public\nfrom .orders import price\n"
 CONSUMER = (
@@ -201,10 +201,10 @@ class ImportRoundTests(unittest.TestCase):
             (fresh / ORDER).write_text(DIRECT)
             (fresh / "README.md").write_text("Adoption notes")
             updated = dict(state, tracked=[*state["tracked"], "README.md"])
-            decision = _revision_guard(
-                parent, parent, updated, fresh, target, {ORDER, "README.md"}, {"README.md"}
+            decision = _compare_guard(
+                parent, parent, updated, fresh, target, target, {ORDER, "README.md"}, {"README.md"}
             )
-            self.assertEqual(decision, "inherited")
+            self.assertEqual(decision, "passed")
 
     def test_a_weakened_expectation_cannot_receive_credit_for_previous_behavior(self):
         expected = "expected-price.txt"
@@ -223,10 +223,10 @@ class ImportRoundTests(unittest.TestCase):
             (fresh / "pkg/leaf.py").write_text(LEAF.replace("+ 10", "+ 9"))
             (fresh / expected).write_text("14")
             self.assertEqual(parent.check(fresh, target, state["settings"]).stdout, "PASS\n")
-            decision = _revision_guard(
-                parent, parent, state, fresh, target, {ORDER, "pkg/leaf.py", expected}, {expected}
+            decision = _compare_guard(
+                parent, parent, state, fresh, target, target, {ORDER, "pkg/leaf.py", expected}, {expected}
             )
-            self.assertEqual(decision, "unconfirmed")
+            self.assertEqual(decision, "inconclusive")
 
     def test_only_exercising_the_leaf_an_alias_or_startup_is_insufficient(self):
         test_path = self.repo / "tests/test_prices.py"

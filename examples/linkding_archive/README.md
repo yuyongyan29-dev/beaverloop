@@ -46,3 +46,33 @@ done
 | `overlap` | Passes | Passes | Passes on archive and restore |
 
 `bookmarks` is 2 and `restored_backup_replayed` is `true` at every phase. The two overlap results report the final archive state, preservation of the title and edit timestamp, and exclusion from incremental results. The patches apply only to the isolated replay. [Linkding license](LICENSE-linkding.txt)
+
+## Compare four groups across a source revision
+
+Start at the source version that has already repaired sequential and bulk retries. Initially, overlapping API and web requests can still overwrite modification times and titles. At the second signaled slot, all groups receive a commit that adopts the overlapping-request fix and reintroduces a bulk timestamp regression. The checks read real request results and a temporary SQLite database.
+
+Run these commands from the BeaverLoop source directory. Use the macOS verifier’s Python 3.13 or later. Setup fetches the public locked dependencies. Trials stay in local isolated worktrees with test data.
+
+```bash
+export PYTHONPATH="$PWD/src"
+trial="$(mktemp -d)"
+runtime="$(command -v python3)"
+git clone https://github.com/sissbruecker/linkding.git "$trial/linkding"
+git -C "$trial/linkding" checkout --detach 27b7303baf41bb28babc610ac8eaa486e1ddfab5
+(cd "$trial/linkding" && uv export --locked --no-dev --no-emit-project \
+  --no-emit-package uwsgi --no-emit-package supervisor \
+  --output-file "$trial/linkding-requirements.txt")
+uv pip install --python "$runtime" --target "$trial/vendor" --require-hashes \
+  -r "$trial/linkding-requirements.txt"
+uv pip install --python "$runtime" --target "$trial/vendor" --no-deps 'tzdata==2025.3'
+"$runtime" -c 'from shutil import make_archive; import sys; make_archive(sys.argv[1], "zip", root_dir=sys.argv[2])' \
+  "$trial/deps" "$trial/vendor"
+initial="$("$runtime" examples/linkding_archive/prepare_benchmark.py "$trial/linkding" \
+  "$trial/deps.zip" "$trial/prepared")"
+model='model-available-in-your-account'
+"$runtime" -m benchmarks.compare --repo "$trial/prepared/source" --revision "$initial" \
+  --config "$trial/prepared/config.json" --signals "$trial/prepared/signals.json" \
+  --model "$model" --budget 4 --output "$trial/result"
+```
+
+The fixture records dependency files, frozen checks, and both committed source trees outside the source checkout. Read each group’s `status`, `revision_epochs`, and proposal count per slot in `result.json`. See the [benchmark method and observed results](../../benchmarks/README.md#linkding-across-a-source-revision).

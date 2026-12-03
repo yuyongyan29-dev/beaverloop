@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 from .sandbox import ProbeResult, SandboxError
 
 if TYPE_CHECKING:
-    from .engine import Check, Round, State
+    from .engine import Check, Event, Round, State
 
 Outcome = Literal["passed", "failed_once", "reproduced", "unstable", "inconclusive", "unrecorded"]
 
@@ -21,19 +22,34 @@ class CheckEvidence(TypedDict):
     event: NotRequired[str]
     after_rounds: NotRequired[list[int]]
     current_code: NotRequired[bool]
+    stale_verifier: NotRequired[bool]
     first: NotRequired[str]
     repeat: NotRequired[str]
 
 
-def excerpt(text: str) -> str:
-    if len(text) <= 1400:
+def excerpt(text: str, limit: int = 1400) -> str:
+    if len(text) <= limit:
         return text
     digest = hashlib.sha256(text.encode()).hexdigest()
-    return f"{text[:700]}\n[output shortened; sha256 {digest}]\n{text[-700:]}"
+    half = limit // 2
+    return f"{text[:half]}\n[output shortened; sha256 {digest}]\n{text[-half:]}"
 
 
-def probe_text(result: ProbeResult) -> str:
-    return f"exit {result.returncode}\nstdout: {excerpt(result.stdout)}\nstderr: {excerpt(result.stderr)}"
+def probe_text(result: ProbeResult, *, limit: int = 1400) -> str:
+    return (
+        f"exit {result.returncode}\nstdout: {excerpt(result.stdout, limit)}"
+        f"\nstderr: {excerpt(result.stderr, limit)}"
+    )
+
+
+def probe_fingerprint(result: ProbeResult) -> str:
+    streams = (result.stdout, result.stderr)
+    if any(len(text) > 3500 or "\nstderr: " in text for text in streams):
+        payload = json.dumps([result.returncode, *streams])
+    else:
+        # Preserve stored cooldown keys when the old report included each stream in full.
+        payload = probe_text(result, limit=3500)
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def result_kind(result: ProbeResult, expected: str, optional: bool) -> Outcome:
@@ -69,6 +85,28 @@ def newer(item: CheckEvidence, prior: CheckEvidence) -> bool:
 
 def active_rounds(state: State) -> list[Round]:
     return [row for row in state["rounds"] if row["status"] in {"pending", "reviewed"}]
+
+
+def committed_pass(item: CheckEvidence | None) -> bool:
+    return (
+        item is not None and item.get("source") == "baseline"
+        and item.get("after_rounds") == [] and item["outcome"] == "passed"
+    )
+
+
+def covered_handoff_check(state: State, event: Event, check: Check) -> bool:
+    """Reuse a current committed pass for the automatic handoff signals only."""
+    if not state.get("predecessor") or state["rounds"]:
+        return False
+    base = state["base"]
+    generated = {"startup": "startup", f"revision-{base}": "revision"}
+    if event.get("automatic") is False or generated.get(event["id"].removeprefix("_")) != event["kind"]:
+        return False
+    saved = state.get("observations", {}).get(check["id"])
+    return bool(
+        saved and committed_pass(saved)
+        and saved.get("event", "").removeprefix("_") in {*generated, f"recheck-{base}"}
+    )
 
 
 def observation_order(state: State) -> int:
@@ -151,6 +189,24 @@ def unconfirmed_checks(evidence: dict[str, CheckEvidence]) -> dict[str, str]:
     }
 
 
+def revision_reproduction_status(
+    notice: dict[str, str], evidence: dict[str, CheckEvidence],
+) -> dict[str, str]:
+    if not (initial := notice.get("checks_to_reproduce")):
+        return notice
+    status = {**notice, "initially_failed_checks": initial}
+    confirmed = {
+        name for name, item in evidence.items()
+        if item.get("current_code") is True and item["outcome"] in {"passed", "reproduced"}
+    }
+    pending = ", ".join(name for name in initial.split(", ") if name not in confirmed)
+    if pending:
+        status["checks_to_reproduce"] = pending
+    else:
+        status.pop("checks_to_reproduce")
+    return status
+
+
 def record_probe(
     state: State,
     event_id: str,
@@ -177,11 +233,16 @@ def record_probe(
     if first is not None:
         item["first"], item["repeat"] = probe_text(first), detail
     observations = state.setdefault("observations", {})
-    if already_repeated(observations.get(check["id"]), item):
+    name = check["id"]
+    previous = observations.get(name)
+    if already_repeated(previous, item):
         return
+    # Old states can have a verified baseline pass only in the observation being replaced.
+    if committed_pass(previous) or committed_pass(item):
+        state["inherited_guards"] = sorted({*state.get("inherited_guards", []), name})
     item["order"] = observation_order(state)
-    observations[check["id"]] = item
-    state.get("inconclusive", {}).pop(check["id"], None)
+    observations[name] = item
+    state.get("inconclusive", {}).pop(name, None)
 
 
 def readable(text: str, limit: int = 180) -> str:
@@ -203,7 +264,9 @@ def evidence_line(name: str, item: CheckEvidence) -> str:
     origin = item.get("event", "older record, revision and execution order unknown")
     if "round" in item:
         origin += f", round {item['round']}"
-    if item.get("current_code") is False:
+    if item.get("stale_verifier"):
+        origin += ", prior pytest verifier"
+    elif item.get("current_code") is False:
         origin += ", earlier trial code"
     label = f"  {name}: {labels[outcome]} ({origin})"
     if outcome in {"failed_once", "inconclusive", "reproduced", "unstable"}:

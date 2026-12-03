@@ -9,19 +9,33 @@ import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from glob import has_magic
+from functools import partial
+from glob import escape, has_magic
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
-from .agent import SUPPORTED_HOSTS, Proposal, Proposer, missing_proposal_host
+from .agent import (
+    SUPPORTED_HOSTS,
+    Proposal,
+    ProposalSource,
+    Proposer,
+    missing_proposal_host,
+    proposal_source,
+)
 from .cases import CASES, case_context
 from .check_evidence import (
     CheckEvidence,
     active_rounds,
     check_evidence,
+    committed_pass,
+    covered_handoff_check,
+    excerpt,
     observation_order,
+    probe_fingerprint,
+    probe_text,
     record_probe,
     result_kind,
+    revision_reproduction_status,
     unconfirmed_checks,
 )
 from .discovery import discover_config, discover_entry, project_map
@@ -30,8 +44,10 @@ from .lessons import lessons_for
 from .maintenance_delivery import prior_cleanup
 from .maintenance_feed import prior_decisions, prior_scan_coverage
 from .native_checks import check_platform, platform_contract, validate_platform_edit
-from .preview import comparison, render, reopen_comparison
+from .preview import comparison, render, reopen_comparison, same_comparison
 from .project import (
+    MAX_SOURCE_BYTES,
+    MAX_TRIAL_SOURCE_BYTES,
     Change,
     LoopError,
     committed_blobs,
@@ -40,13 +56,25 @@ from .project import (
     config_allows,
     content_at,
     git,
+    invert_changes,
     materialize,
     project_target,
     read_json,
+    replay_changes,
+    require_committed_entry,
     resolved_project_path,
     snapshot,
+    source_limit_for_existing,
     tracked,
+    trial_content_at,
     write_json,
+)
+from .pytest_runtime import (
+    pytest_wait_key,
+    recover_initial_pytest,
+    reverify_pytest,
+    runtime_evidence,
+    waiting_pytest_signals,
 )
 from .sandbox import ProbeResult, SandboxError, run_probe
 
@@ -68,6 +96,7 @@ class Check(TypedDict):
     on: list[str]
     edit_paths: NotRequired[list[str]]
     inconclusive_exit: NotRequired[int]
+    requires_loopback: NotRequired[Literal[True]]
     platform: NotRequired[dict[str, Any]]
     related: NotRequired[list[str]]
     cases: NotRequired[list[str]]
@@ -94,8 +123,8 @@ class Event(TypedDict):
     kind: str
     message: str
     created: str
-    checks: NotRequired[list[str]]
     automatic: NotRequired[bool]
+    checks: NotRequired[list[str]]
 
 
 RoundStatus = Literal["pending", "reviewed", "rejected", "blocked"]
@@ -127,6 +156,8 @@ class Round(TypedDict):
     signal: NotRequired[Event]
     summary: str
     before: str
+    before_fingerprint: NotRequired[str]
+    proposer: NotRequired[ProposalSource | None]
     verified_checks: list[str]
     changes: list[Change]
     status: RoundStatus
@@ -143,6 +174,26 @@ class PendingVerification(TypedDict):
     row: Round
     failure_key: str
     protected: list[str]
+    proposal: NotRequired[Proposal]
+
+
+class WaitingProposal(TypedDict):
+    check: str
+    host: str | None
+
+
+class ProposalWait(TypedDict):
+    basis: str
+    events: dict[str, WaitingProposal]
+
+
+class ReviewFeedback(TypedDict):
+    base: str
+    round: int
+    check: str
+    area: str
+    decision: Literal["accepted", "rejected"]
+    reason: str
 
 
 class State(TypedDict):
@@ -161,6 +212,7 @@ class State(TypedDict):
     schedule_origin_day: NotRequired[str]
     calls_today: int
     feedback: list[str]
+    review_feedback: NotRequired[list[ReviewFeedback]]
     activity: str
     pytest_baseline: NotRequired[dict[str, dict[str, Any]]]
     project_map: NotRequired[dict[str, object]]
@@ -170,6 +222,10 @@ class State(TypedDict):
     inconclusive: NotRequired[dict[str, str]]
     observations: NotRequired[dict[str, CheckEvidence]]
     observation_count: NotRequired[int]
+    pytest_runtime_protected: NotRequired[list[str]]
+    pytest_inventory_mismatches: NotRequired[dict[str, str]]
+    pytest_recheck_attempts: NotRequired[dict[str, str]]
+    pytest_wait: NotRequired[dict[str, str]]
     inspection_only: NotRequired[str]
     requested_goal: NotRequired[str | None]
     deferred: NotRequired[dict[str, list[str]]]
@@ -177,6 +233,7 @@ class State(TypedDict):
     appended_checks: NotRequired[list[str]]
     successor: NotRequired[str]
     predecessor: NotRequired[str]
+    inherited_signal_ids: NotRequired[list[str]]
     revision_notice: NotRequired[dict[str, str]]
     rejected_checks: NotRequired[list[str]]
     rejected_areas: NotRequired[list[str]]
@@ -186,6 +243,7 @@ class State(TypedDict):
     follow_head: NotRequired[bool]
     controller_installation: NotRequired[str | None]
     verifying: NotRequired[PendingVerification]
+    proposal_wait: NotRequired[ProposalWait]
 
 
 def now() -> str:
@@ -200,6 +258,17 @@ def token(value: str) -> str:
 
 def load_settings(path: Path) -> Settings:
     return validate_settings(read_json(path))
+
+
+def _set_loopback_requirement(check: Check, requested: object) -> None:
+    if type(requested) is not bool:
+        raise LoopError(f"Check {check['id']} needs a boolean requires_loopback.")
+    if requested is False:
+        return
+    if "platform" in check:
+        raise LoopError(f"Check {check['id']} can require loopback only for a command verifier.")
+    check["requires_loopback"] = True
+    check.setdefault("inconclusive_exit", 77)
 
 
 def validate_settings(raw: object) -> Settings:
@@ -257,6 +326,7 @@ def validate_settings(raw: object) -> Settings:
             ):
                 raise LoopError(f"Check {name} needs an inconclusive_exit between 2 and 255.")
             check["inconclusive_exit"] = item["inconclusive_exit"]
+        _set_loopback_requirement(check, item.get("requires_loopback", False))
         if "preview" in item or "area" in item:
             preview, area = item.get("preview"), item.get("area")
             if (
@@ -344,7 +414,43 @@ def _investigation_context(state: State, check: Check, baseline: Path) -> dict[s
         context["frontend_design"] = frontend_context(
             baseline, state["settings"].get("frontend_references", [])
         )
+    if "area" in check:
+        context["review_feedback"] = [
+            note for note in state.get("review_feedback", []) if note["area"] == check["area"]
+        ]
     return context
+
+
+def _record_review_feedback(
+    state: State, row: Round, reason: str | None, decision: Literal["accepted", "rejected"]
+) -> None:
+    if reason is None:
+        return
+    if "area" not in row:
+        if decision == "accepted":
+            raise LoopError("Use accept without a reason for rounds without a visual area.")
+        state["feedback"].append(reason[:1000])
+        return
+    state.setdefault("review_feedback", []).append({
+        "base": state["base"],
+        "round": row["number"],
+        "check": row["check"],
+        "area": row["area"],
+        "decision": decision,
+        "reason": reason[:1000],
+    })
+
+
+def _require_review_for_changed_preview(state: State, row: Round, previous_preview: str | None) -> None:
+    if row["status"] != "reviewed" or same_comparison(previous_preview, row.get("preview_html")):
+        return
+    row["status"] = "pending"
+    if "review_feedback" in state:
+        accepted = (state["base"], row["number"], "accepted")
+        state["review_feedback"] = [
+            note for note in state["review_feedback"]
+            if (note["base"], note["round"], note["decision"]) != accepted
+        ]
 
 
 def add_structure_check(
@@ -418,8 +524,13 @@ class Engine:
         self.worktree = self.directory / "worktree"
         self.state_path = self.directory / "state.json"
         self.inbox = self.directory / "signals"
-        self._proposal_wait: dict[str, tuple[str, str | None]] = {}
-        self._wait_state: dict[str, object] = {}
+        self._checked_wait_basis = ""
+        self._retried_entry_discovery = False
+        self._checked_initial_pytest = False
+        self._pytest_attempts: set[tuple[str, str]] = set()
+        self._pytest_pending: set[str] = set()
+        self._pytest_guard_pending: set[str] = set()
+        self._pytest_wait: set[str] = set()
 
     def initialize(
         self,
@@ -493,7 +604,7 @@ class Engine:
         }
         self._create_worktree(root, base)
         self.save(state)
-        self.signal("startup", "startup", "Check the project from its initial version.")
+        self.signal("startup", "startup", "Check the project from its initial version.", automatic=True)
 
     def _create_worktree(self, root: Path, base: str) -> None:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -550,22 +661,25 @@ class Engine:
             yield
 
     def signal(self, event_id: str, kind: str, message: str, *, automatic: bool = False) -> bool:
+        from .updates import inherited_signal_ids, linked_successor
+
+        token(event_id.removeprefix("_") if automatic else event_id)
+        kind = token(kind)
         self.load()
         engine = self
         while True:
             with engine.signal_route():
                 state = engine.load()
                 if not state.get("successor"):
+                    if event_id != "startup" and event_id in inherited_signal_ids(engine, state):
+                        return False
                     return engine._enqueue(event_id, kind, message, automatic=automatic)
-            from .updates import linked_successor
-
             engine = linked_successor(engine, state)
 
     def _enqueue(self, event_id: str, kind: str, message: str, *, automatic: bool) -> bool:
-        token(event_id.removeprefix("_") if automatic else event_id)
         event: Event = {
             "id": event_id,
-            "kind": token(kind),
+            "kind": kind,
             "automatic": automatic,
             "message": message[:2000],
             "created": now(),
@@ -583,12 +697,14 @@ class Engine:
     def status(self, *, state: State | None = None) -> dict[str, object]:
         if state is None:
             state = self.load()
-        evidence = check_evidence(state)
+        evidence, stale = runtime_evidence(state)
+        review_feedback = state.get("review_feedback", [])
         return {
+            "state_directory": str(self.directory),
             "worktree": str(self.worktree),
             "successor": state.get("successor"),
             "predecessor": state.get("predecessor"),
-            "revision_notice": self.revision_notice(state),
+            "revision_notice": revision_reproduction_status(self.revision_notice(state), evidence),
             "base": state["base"],
             "selected_entry": state.get("selected_entry"),
             "activity": state["activity"],
@@ -602,6 +718,7 @@ class Engine:
             "model": state["settings"].get("model"),
             "pause_reason": state.get("pause_reason"),
             "pytest_baseline": state.get("pytest_baseline", {}),
+            "pytest_runtime_pending": stale,
             "inspection_only": state.get("inspection_only", ""),
             "check_evidence": evidence,
             "worktree_write_pending": bool(state.get("pending_write")),
@@ -609,7 +726,8 @@ class Engine:
             "last_processed_signal": next(reversed(_processed_signals(state)), None),
             "repository_scan_coverage": prior_scan_coverage(self.directory),
             "project_map": self.map_with_changes(state),
-            "feedback": state["feedback"],
+            "feedback": [*state["feedback"], *(note["reason"] for note in review_feedback)],
+            "review_feedback": review_feedback,
             "budget_limit": state["settings"]["max_calls_per_day"],
             "pending_signals": len(self.events(state)),
             "latest_attempts": list(state["failure_notes"].values())[-8:],
@@ -721,39 +839,88 @@ class Engine:
             item for item in git(self.worktree, "ls-files", "-z", "--others").split("\0") if item
         )
         if actual != set(expected) or any(
-            content_at(self.worktree, name) != change["after"] for name, change in expected.items()
+            trial_content_at(self.worktree, name) != change["after"] for name, change in expected.items()
         ):
             raise LoopError(
                 "The trial worktree contains manual changes. Preserve them before resuming."
             )
+
+    def _prepare_pytest_runtime(self, state: State) -> None:
+        if not self._checked_initial_pytest:
+            self._checked_initial_pytest = True
+            if recover_initial_pytest(self, state):
+                state["contract_sha256"] = contract_digest(state["settings"])
+                self.activity(state, "First pytest inventory recovered. The original signals are queued.")
+        stale, checked = reverify_pytest(self, state, self._pytest_attempts)
+        guarded_stale = stale & self.guards(state)
+        if stale != self._pytest_pending or guarded_stale != self._pytest_guard_pending:
+            self._pytest_wait.clear()
+        self._pytest_pending = stale
+        self._pytest_guard_pending = guarded_stale
+        if checked:
+            state["contract_sha256"] = contract_digest(state["settings"])
+            self.save(state)
+
+    def _retry_entry_discovery(self, state: State) -> None:
+        entry = state.get("selected_entry")
+        if (
+            self._retried_entry_discovery or not entry or not state.get("auto_discovery")
+            or state["settings"]["checks"] or state.get("pause_reason")
+        ):
+            return
+        self._retried_entry_discovery = True
+        root, base = Path(state["repo"]), state["base"]
+        discovered, reason = _initial_settings(root, base, None, entry)
+        if reason:
+            state["inspection_only"] = reason
+            return
+        self.ensure_baseline(state)
+        from .pytest_checks import freeze_pytest
+
+        settings: Settings = {**state["settings"], "allow": [escape(entry)], "checks": discovered["checks"]}
+        settings["goal"] = _trial_goal(state.get("requested_goal"), discovered["goal"])
+        reports = freeze_pytest(root, base, state["tracked"], settings, automatic=False)
+        if state.get("focus") == "structure":
+            settings, state["structure_note"] = _structure_settings(
+                root, base, settings, True, settings["goal"]
+            )
+        state["settings"] = settings
+        state["pytest_baseline"] = reports
+        state["contract_sha256"] = contract_digest(settings)
+        state["processed"] = []
+        state["inspection_only"] = ""
+        self.activity(state, "Entry checks discovered. The original signals are queued.")
+
+    def _wait_for_entry_checks(self, state: State) -> bool:
+        self._retry_entry_discovery(state)
+        if not state.get("inspection_only"):
+            return False
+        reason = (
+            f"Inspection only: {state['inspection_only']} "
+            "Signals stay queued until checks are available."
+        )
+        if state["activity"] != reason:
+            self.activity(state, reason)
+        return True
 
     def step(self, propose: Proposer) -> bool:
         state = self.load()
         self.recover(state)
         if state.get("successor"):
             return False
-        if state.get("inspection_only"):
-            reason = (
-                f"Inspection only: {state['inspection_only']} "
-                "Signals stay queued until checks are available."
-            )
-            if state["activity"] != reason:
-                self.activity(state, reason)
+        if state.get("inspection_only") and self._wait_for_entry_checks(state):
             return False
         if state.get("pause_reason"):
             return False
-        if state.get("verifying"):
-            self.ensure_baseline(state)
-            names = set(state["tracked"]) | set(effective_changes(state["rounds"]))
-            with snapshot(self.worktree, self.snapshot_paths(state, names)) as baseline:
-                self.verify_proposal(state, baseline)
+        self._prepare_pytest_runtime(state)
+        if state.get("verifying") and self._resume_verification(state):
             return True
         queue = self.events(state)
         if not queue:
-            self.activity(state, "Waiting for a new signal.")
+            self._wait_for_signals(state)
             return False
         settings = state["settings"]
-        if sum(row["status"] == "pending" for row in state["rounds"]) >= settings["max_pending"]:
+        if self._review_queue_full(state):
             self.activity(state, "Waiting for review; the local review queue is full.")
             return False
         event = self._ready_event(state, queue, propose)
@@ -775,78 +942,154 @@ class Engine:
             )
             and ("area" not in item or item["area"] not in waiting_areas)
         ]
-        names = set(state["tracked"]) | set(effective_changes(state["rounds"]))
-        with snapshot(self.worktree, self.snapshot_paths(state, names)) as baseline:
-            focus = state.get("focus", "repairs")
-            for check in sorted(candidates, key=lambda item: _check_focus(item) != focus):
-                if self.investigate(state, event, baseline, names, check, propose):
-                    return (
-                        event["id"] not in self._proposal_wait
-                        or self._unblocked_event(queue) is not None
-                    )
+        waiting = self._pytest_pending.intersection(item["id"] for item in candidates)
+        runnable = [item for item in candidates if item["id"] not in waiting]
+        if self._investigate_signal(state, event, runnable, propose):
+            return self._unblocked_event(state, queue) is not None
+        self._defer_area_checks(state, event)
+        return self._finish_checked_signal(state, event["id"], waiting)
+
+    def _wait_for_signals(self, state: State) -> None:
+        if not state.get("verifying"):
+            self.activity(state, "Waiting for a new signal.")
+
+    @staticmethod
+    def _review_queue_full(state: State) -> bool:
+        if state.get("verifying"):
+            return False
+        pending = sum(row["status"] == "pending" for row in state["rounds"])
+        return pending >= state["settings"]["max_pending"]
+
+    @staticmethod
+    def _defer_area_checks(state: State, event: Event) -> None:
         pending_areas = {row.get("area") for row in state["rounds"] if row["status"] == "pending"}
-        for item in settings["checks"]:
+        for item in state["settings"]["checks"]:
             if "area" in item and item["area"] in pending_areas and applies_to(item, event["kind"]):
                 deferred = state.setdefault("deferred", {}).setdefault(item["area"], [])
                 if event["id"] not in deferred:
                     deferred.append(event["id"])
-        return self._finish_checked_signal(state, event["id"])
 
-    def _finish_checked_signal(self, state: State, event_id: str) -> bool:
+    def _investigate_signal(
+        self, state: State, event: Event, checks: list[Check], propose: Proposer
+    ) -> bool:
+        if not checks:
+            return False
+        names = set(state["tracked"]) | set(effective_changes(state["rounds"]))
+        focus = state.get("focus", "repairs")
+        with snapshot(self.worktree, self.snapshot_paths(state, names)) as baseline:
+            return any(
+                self.investigate(state, event, baseline, names, check, propose)
+                for check in sorted(checks, key=lambda item: _check_focus(item) != focus)
+            )
+
+    def _finish_checked_signal(self, state: State, event_id: str, waiting: set[str]) -> bool:
+        if waiting:
+            self._remember_pytest_wait(state, event_id)
+            if not state.get("verifying"):
+                self.activity(state, "Waiting for pytest revalidation. The signal is still queued.")
+            return self._unblocked_event(state, self.events(state)) is not None
         state["processed"].append(event_id)
+        state.get("pytest_wait", {}).pop(event_id, None)
+        if state.get("verifying"):
+            self.save(state)
+            return self._unblocked_event(state, self.events(state)) is not None
         self.activity(
             state,
-            self._proposal_wait_message()
+            self._proposal_wait_message(state["proposal_wait"]["events"])
             or (
                 "Waiting for runnable verification; see inconclusive_checks."
                 if unconfirmed_checks(check_evidence(state))
                 else "Signal checked; waiting for new evidence."
             ),
         )
-        return self._unblocked_event(self.events(state)) is not None
+        return self._unblocked_event(state, self.events(state)) is not None
 
-    def _unblocked_event(self, queue: list[Event]) -> Event | None:
-        return next((event for event in queue if event["id"] not in self._proposal_wait), None)
+    def _unblocked_event(self, state: State, queue: list[Event]) -> Event | None:
+        waiting = set(state["proposal_wait"]["events"]) | self._pytest_wait
+        return next((event for event in queue if event["id"] not in waiting), None)
 
-    def _refresh_proposal_wait(self, state: State) -> None:
+    def _remember_pytest_wait(self, state: State, event_id: str) -> None:
+        self._pytest_wait.add(event_id)
+        key = pytest_wait_key(state)
+        if key is not None:
+            state["pytest_wait"] = {
+                **{name: recorded for name, recorded in state.get("pytest_wait", {}).items() if recorded == key},
+                event_id: key,
+            }
+
+    def ready_signals(self, propose: Proposer) -> bool:
+        """Read whether a hook can advance work without retrying a known wait."""
+        state = self.load()
+        paused = (state.get("successor"), state.get("inspection_only"), state.get("pause_reason"))
+        if any(paused) or self._review_queue_full(state):
+            return False
+        waiting = waiting_pytest_signals(state)
+        if (pending := state.get("verifying")) and pending["row"]["event"] not in waiting:
+            return True
+        if state["pending_write"]:
+            return True
+        queue = [event for event in self.events(state) if event["id"] not in waiting]
+        return self._ready_event(state, queue, propose) is not None
+
+    def _refresh_proposal_wait(self, state: State) -> ProposalWait:
         day = now()[:10]
         if state["budget_day"] != day:
             state["budget_day"], state["calls_today"] = day, 0
         # Recording an independent check does not invalidate a failure already observed.
-        basis = {
+        inputs = {
             key: value for key, value in state.items()
             if key not in {
                 "processed", "activity", "inconclusive", "observations", "observation_count",
+                "inherited_guards", "proposal_wait", "pytest_wait", "pytest_recheck_attempts",
             }
         }
-        if basis != self._wait_state:
-            self._wait_state = basis
-            self._proposal_wait.clear()
+        basis = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+        saved = state.get("proposal_wait")
+        if saved is None or saved["basis"] != basis:
+            saved = state["proposal_wait"] = {"basis": basis, "events": {}}
+        elif saved["events"] and self._checked_wait_basis != basis:
+            self.ensure_baseline(state)
+        self._checked_wait_basis = basis
+        return saved
 
     def _ready_event(self, state: State, queue: list[Event], propose: Proposer) -> Event | None:
-        self._refresh_proposal_wait(state)
+        if not queue:
+            return None
+        waiting = self._refresh_proposal_wait(state)
         pending = {event["id"] for event in queue}
         unavailable = missing_proposal_host(propose)
-        self._proposal_wait = {
-            event_id: entry for event_id, entry in self._proposal_wait.items()
-            if event_id in pending and (entry[1] is None or entry[1] == unavailable)
+        waiting["events"] = {
+            event_id: entry for event_id, entry in waiting["events"].items()
+            if event_id in pending and (entry["host"] is None or entry["host"] == unavailable)
         }
-        return self._unblocked_event(queue)
+        return self._unblocked_event(state, queue)
 
     def _defer_proposal(self, state: State, event_id: str, check: str, propose: Proposer) -> bool:
+        waiting = (self._pytest_pending & self.guards(state)) | self._pending_pytest_checks(state)
+        if waiting:
+            self._remember_pytest_wait(state, event_id)
+            if not state.get("verifying"):
+                self.activity(
+                    state,
+                    f"Waiting for pytest revalidation of {', '.join(sorted(waiting))}. The signal is still queued.",
+                )
+            return True
         host = None
         if state["calls_today"] < state["settings"]["max_calls_per_day"]:
             host = missing_proposal_host(propose)
             if host is None:
                 return False
-        self._proposal_wait[event_id] = (check, host)
-        self.activity(state, self._proposal_wait_message())
+        events = state["proposal_wait"]["events"]
+        events[event_id] = {"check": check, "host": host}
+        self.activity(state, self._proposal_wait_message(events))
         return True
 
-    def _proposal_wait_message(self) -> str:
-        if not self._proposal_wait:
+    @staticmethod
+    def _proposal_wait_message(waiting: dict[str, WaitingProposal]) -> str:
+        if not waiting:
             return ""
-        event_id, (check, host) = next(iter(self._proposal_wait.items()))
+        event_id, entry = next(iter(waiting.items()))
+        check, host = entry["check"], entry["host"]
         if host is not None:
             return f"Waiting for proposal host '{host}' on PATH. The signal is still queued."
         return (
@@ -894,11 +1137,12 @@ class Engine:
         check: Check,
         propose: Proposer,
     ) -> bool:
+        if covered_handoff_check(state, event, check):
+            return False
         before = self.read_baseline(state, event, root, check)
         if before is None:
             return False
         if passed(before, check):
-            self.remember_revision_pass(state, event, check["id"])
             return False
         return self._investigate_failure(state, event, root, names, check, before, propose)
 
@@ -916,7 +1160,7 @@ class Engine:
             return False
         sources = self.sources(root, names, state["settings"], check)
         source_version = hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()
-        evidence = hashlib.sha256(observed(before).encode()).hexdigest()
+        evidence = probe_fingerprint(before)
         failure_key = f"{check['id']}:{source_version}:{evidence}"
         if state["failures"].get(failure_key, 0) >= 2:
             return False
@@ -936,7 +1180,10 @@ class Engine:
     def check(root: Path, check: Check, settings: Settings) -> ProbeResult:
         if "platform" in check:
             return check_platform(root, check["platform"], settings["check_timeout"])
-        return run_probe(root, tuple(check["argv"]), check["stdin"], settings["check_timeout"])
+        return run_probe(
+            root, tuple(check["argv"]), check["stdin"], settings["check_timeout"],
+            requires_loopback=check.get("requires_loopback", False),
+        )
 
     @staticmethod
     def rejected_targets(state: State) -> tuple[set[str], set[str]]:
@@ -956,22 +1203,19 @@ class Engine:
         return checks, areas
 
     @staticmethod
-    def guards(state: State) -> set[str]:
+    def committed_guards(state: State) -> set[str]:
         return set(state.get("inherited_guards", [])) | {
+            name for name, item in state.get("observations", {}).items() if committed_pass(item)
+        }
+
+    @staticmethod
+    def guards(state: State) -> set[str]:
+        return Engine.committed_guards(state) | {
             check_id
             for row in state["rounds"]
             if row["status"] in {"pending", "reviewed"}
             for check_id in row["verified_checks"]
         }
-
-    @staticmethod
-    def remember_revision_pass(state: State, event: Event, check_id: str) -> None:
-        if "checks" not in event or event["id"].removeprefix("_") != f"recheck-{state['base']}":
-            return
-        # Only a pass on the committed baseline survives the rejection of any later edit.
-        if effective_changes(state["rounds"]):
-            return
-        state["inherited_guards"] = sorted({*state.get("inherited_guards", []), check_id})
 
     @staticmethod
     def revision_notice(state: State) -> dict[str, str]:
@@ -1011,11 +1255,12 @@ class Engine:
         for name in sorted(names):
             if not editable(name, settings, check, root=root) or (root / name).is_symlink():
                 continue
-            value = content_at(root, name)
+            limit = _proposal_source_limit(check, name)
+            value = content_at(root, name, max_bytes=limit)
             if value is None:
                 continue
             total += len(value.encode())
-            if total > 125_000:
+            if total > (MAX_TRIAL_SOURCE_BYTES if limit == MAX_TRIAL_SOURCE_BYTES else 125_000):
                 raise LoopError("Proposal context is too large. Narrow the allowed source paths.")
             sources[name] = value
         return sources
@@ -1063,11 +1308,12 @@ class Engine:
                         purpose=check.get("platform", {}).get("kind", check["id"]),
                         visual_review="preview" in check,
                     ),
-                    "observed": observed(before),
+                    "observed": probe_text(before),
                     "protected_checks": sorted(protected),
                     "prior_checks_needing_fresh_evidence": self.revision_notice(state).get(
                         "changed_or_unconfirmed_checks"
                     ),
+                    "changed_verifiers": state.get("revision_notice", {}).get("changed_verifiers"),
                     "allowed_paths": check.get("platform", {}).get(
                         "implementation", check.get("edit_paths", settings["allow"])
                     ),
@@ -1095,7 +1341,6 @@ class Engine:
                 },
                 settings["agent_timeout"],
             )
-            changes = proposal_changes(baseline, proposal, settings, check)
         except (LoopError, OSError, ValueError) as error:
             self.fail(state, failure_key, str(error))
             return
@@ -1105,9 +1350,11 @@ class Engine:
             "event": event["id"],
             "signal": event,
             "summary": proposal["summary"][:1000],
-            "before": observed(before),
+            "before": probe_text(before),
+            "before_fingerprint": probe_fingerprint(before),
+            "proposer": proposal_source(propose),
             "verified_checks": sorted(protected | {check["id"]}),
-            "changes": changes,
+            "changes": [],
             "status": "pending",
             "verification": {},
             "contract_sha256": contract_digest(settings),
@@ -1116,8 +1363,75 @@ class Engine:
             "row": row,
             "failure_key": failure_key,
             "protected": sorted(protected),
+            "proposal": proposal,
         }
-        self.activity(state, f"Verifying the proposal for {check['id']}.")
+        self._verify_saved_proposal(state, baseline)
+
+    def _verify_saved_proposal(self, state: State, baseline: Path) -> None:
+        pending = state["verifying"]
+        check_id = pending["row"]["check"]
+        try:
+            self.activity(state, f"Verifying the proposal for {check_id}.")
+        except UnicodeEncodeError:
+            self.fail(state, pending["failure_key"], "Proposal text is not valid UTF-8.")
+            return
+        if self._verification_ready(state):
+            self._continue_verification(state, baseline)
+
+    def _pending_pytest_checks(self, state: State) -> set[str]:
+        pending = state.get("verifying")
+        if pending is None:
+            return set()
+        required = set(pending["row"]["verified_checks"]) | self.guards(state)
+        return self._pytest_pending & required
+
+    def _verification_ready(self, state: State) -> bool:
+        pending = state["verifying"]
+        row = pending["row"]
+        if waiting := self._pending_pytest_checks(state):
+            recorded = state.get("pytest_wait", {}).get(row["event"])
+            self._remember_pytest_wait(state, row["event"])
+            reason = (
+                f"Waiting for pytest revalidation of {', '.join(sorted(waiting))} "
+                "before verifying the saved proposal."
+            )
+            if state["activity"] != reason:
+                self.activity(state, reason)
+            elif state.get("pytest_wait", {}).get(row["event"]) != recorded:
+                self.save(state)
+            return False
+        # A baseline recheck can promote a guard while this proposal waits.
+        protected = set(pending["protected"]) | self.guards(state)
+        pending["protected"] = sorted(protected)
+        row["verified_checks"] = sorted(set(row["verified_checks"]) | protected)
+        digest = contract_digest(state["settings"])
+        if row.get("contract_sha256") != digest:
+            row["verification"] = {}
+            row["contract_sha256"] = digest
+        return True
+
+    def _resume_verification(self, state: State) -> bool:
+        if not self._verification_ready(state):
+            return False
+        self.ensure_baseline(state)
+        names = set(state["tracked"]) | set(effective_changes(state["rounds"]))
+        with snapshot(self.worktree, self.snapshot_paths(state, names)) as baseline:
+            self._continue_verification(state, baseline)
+        return True
+
+    def _continue_verification(self, state: State, baseline: Path) -> None:
+        pending = state["verifying"]
+        if "proposal" in pending:
+            row = pending["row"]
+            settings = state["settings"]
+            check = next(item for item in settings["checks"] if item["id"] == row["check"])
+            try:
+                row["changes"] = proposal_changes(baseline, pending["proposal"], settings, check)
+            except (LoopError, OSError, ValueError) as error:
+                self.fail(state, pending["failure_key"], str(error))
+                return
+            del pending["proposal"]
+            self.save(state)
         self.verify_proposal(state, baseline)
 
     def verify_proposal(self, state: State, baseline: Path) -> None:
@@ -1142,11 +1456,11 @@ class Engine:
                     self.fail(
                         state,
                         failure_key,
-                        f"Independent check failed: {key}.\n{observed(result)}",
+                        f"Independent check failed: {key}.\n{probe_text(result)}",
                         {item["path"] for item in changes} if key in pending["protected"] else None,
                     )
                     return
-                verification[key] = observed(result)
+                verification[key] = probe_text(result)
                 self.save(state)
         self.ensure_baseline(state)
         if "preview" in check:
@@ -1169,11 +1483,15 @@ class Engine:
     def fail(
         self, state: State, key: str, reason: str, guard_paths: set[str] | None = None
     ) -> None:
-        state.pop("verifying", None)
+        pending = state.pop("verifying", None)
         count = state["failures"].get(key, 0) + 1
         state["failures"][key] = count
         suffix = " This candidate is cooling down." if count >= 2 else ""
-        message = f"{key.split(':', 1)[0]} failed: {reason[:1200]}{suffix}"
+        detail = excerpt(reason.encode("utf-8", "replace").decode("utf-8"), 3300)
+        message = f"{key.split(':', 1)[0]} failed: {detail}{suffix}"
+        if pending is not None:
+            summary = pending["row"]["summary"].encode("utf-8", "replace").decode("utf-8")
+            message += f"\nRejected proposal summary: {excerpt(summary, 300)}"
         state["failure_notes"][key] = message
         recent = state.get("guard_collisions", [])
         current = [{"key": key, "path": path} for path in sorted(guard_paths or ())]
@@ -1193,16 +1511,19 @@ class Engine:
         return {
             "base": state["base"],
             "signal": row.get("signal") or self.round_event(row),
+            "proposer": row.get("proposer"),
             "missing_check_outputs": sorted(set(row["verified_checks"]) - row.get("verification", {}).keys()),
-            **{key: value for key, value in row.items() if key not in {"summary", "preview_html"}},
+            **{key: value for key, value in row.items() if key not in {"summary", "preview_html", "proposer"}},
         }
 
-    def preview(self, number: int) -> Path:
+    def preview(self, number: int, *, language: str = "en") -> Path:
         rows = self.load()["rounds"]
         if not 1 <= number <= len(rows) or "preview_html" not in rows[number - 1]:
             raise LoopError("Choose a round with a visual preview.")
         target = self.directory / f"round-{number}-preview.html"
-        target.write_text(reopen_comparison(rows[number - 1]["preview_html"]), encoding="utf-8")
+        target.write_text(
+            reopen_comparison(rows[number - 1]["preview_html"], language=language), encoding="utf-8",
+        )
         return target
 
     def configure(
@@ -1213,62 +1534,55 @@ class Engine:
         *,
         model: str | None = None,
         host: str | None = None,
+        focus: str | None = None,
     ) -> None:
-        if all(value is None for value in (goal, daily, pending, model, host)):
-            raise LoopError("Specify a trial goal, host, model or limit.")
-        if host is not None and host not in SUPPORTED_HOSTS:
-            raise LoopError(f"Choose a supported proposal host ({', '.join(SUPPORTED_HOSTS)}).")
-        if model is not None and not model.strip():
-            raise LoopError("Give a nonempty model name.")
-        _validate_trial_limits(daily, pending)
+        adjust_settings = any(value is not None for value in (goal, daily, pending, model, host))
+        if not adjust_settings and focus is None:
+            raise LoopError("Specify a trial goal, direction, host, model or limit.")
+        _validate_trial_configuration(goal, daily, pending, host, model, focus)
         with self.controller():
             state = self.load()
+            if focus is not None:
+                _change_trial_focus(state, focus)
             if goal is not None:
-                state["settings"]["goal"] = _trial_goal(goal, "")
+                state["settings"]["goal"] = goal
                 state["requested_goal"] = goal
             if daily is not None:
                 state["settings"]["max_calls_per_day"] = daily
             if pending is not None:
                 state["settings"]["max_pending"] = pending
             _configure_proposer(state["settings"], host, model)
-            self.activity(state, "Trial settings updated.")
-
-    def set_focus(self, focus: str) -> None:
-        if focus not in ACTIVE_FOCI:
-            raise LoopError("Choose a supported investigation direction.")
-        with self.controller():
-            state = self.load()
-            if state.get("successor"):
-                raise LoopError("Change focus in the active trial.")
-            if state.get("focus") == "structure":
-                raise LoopError("Structural trials use a fixed verifier. Start a separate trial to change direction.")
-            state["focus"] = focus
-            self.activity(state, f"Next proposal will prioritize {focus}.")
+            message = "Trial settings updated." if focus is None else f"Next proposal will prioritize {focus}."
+            self.activity(state, message)
 
     def add_check(self, path: Path) -> None:
         """Extend the frozen contract without replacing any prior expectation."""
         raw = read_json(path)
         with self.controller():
             state = self.load()
-            if state.get("successor") or state.get("inspection_only"):
+            if state.get("successor"):
                 raise LoopError("Add a check to an active trial with an approved edit scope.")
             if state.get("verifying") or state["pending_write"]:
                 raise LoopError("Finish the current verification with run before adding a check.")
+            settings = _settings_for_added_check(state)
             self.ensure_baseline(state)
-            settings = state["settings"]
-            appended, reports = _prepare_appended_check(state, raw)
+            appended, reports = _prepare_appended_check(state, settings, raw)
             check_id = appended["id"]
             modified = {name.casefold() for name in effective_changes(state["rounds"])}
             if modified.intersection(verifier_paths(appended, self.worktree)):
                 raise LoopError("A check cannot use a verifier file modified by an active round.")
             settings["checks"] = [*settings["checks"], appended]
+            state["settings"] = settings
             for test, report in reports.items():
                 state.setdefault("pytest_baseline", {}).setdefault(test, report)
             state["contract_sha256"] = contract_digest(settings)
             state.setdefault("appended_checks", []).append(check_id)
-            self.activity(
-                state, f"Added frozen check {check_id}. Queue a matching signal to run it."
-            )
+            if state.get("inspection_only"):
+                state["processed"] = []
+                state["inspection_only"] = ""
+                self.activity(state, f"Added frozen check {check_id}. The original signals are queued.")
+            else:
+                self.activity(state, f"Added frozen check {check_id}. Queue a matching signal to run it.")
 
     def resume(self) -> None:
         with self.controller():
@@ -1282,25 +1596,50 @@ class Engine:
             self.activity(state, "Reviewed regression pause released.")
 
     def _replay_verification(
-        self, replay: Path, settings: Settings, required: set[str]
+        self, replay: Path, settings: Settings, required: set[str], recorded: set[str]
     ) -> tuple[dict[str, str], ReplayFailure | None]:
+        checks = _require_replay_checks(settings, required | recorded)
+
+        def probe(item: Check) -> ProbeResult:
+            return self.check(replay, item, settings)
+
         verification: dict[str, str] = {}
-        for item in settings["checks"]:
-            name = item["id"]
+        for name, item in checks.items():
             if name not in required:
                 continue
-            result = self.check(replay, item, settings)
+            result = _probe_for_replay(item, probe)
             if not passed(result, item):
                 return verification, {
-                    "reason": "check-failed", "check": name, "observed": observed(result)
+                    "reason": "check-failed", "check": name, "observed": probe_text(result)
                 }
-            verification[name] = observed(result)
-        missing = sorted(required - verification.keys())
-        if missing:
-            return verification, {"reason": "check-missing", "checks": missing}
+            verification[name] = probe_text(result)
         return verification, None
 
-    def review(self, number: int, reject_reason: str | None) -> None:
+    def _apply_replayed_round(
+        self, replay: Path, settings: Settings, row: Round, changes: list[Change],
+        required: set[str], *, refresh_preview: bool,
+    ) -> ReplayFailure | None:
+        primary = _require_replay_checks(settings, {row["check"]})[row["check"]]
+        if changes != row["changes"] and (failure := _rebased_scope_failure(replay, settings, primary, changes)):
+            return failure
+        preview = primary.get("preview") if refresh_preview else None
+        before = render(replay, preview, settings["check_timeout"]) if preview else ""
+        materialize(replay, changes)
+        verification, failure = self._replay_verification(
+            replay, settings, required, set(row["verified_checks"]),
+        )
+        if failure is None and preview:
+            failure = _refresh_replayed_preview(replay, settings, row, preview, before)
+        if failure:
+            materialize(replay, invert_changes(changes))
+            return failure
+        row["changes"] = changes
+        row["verification"] = verification
+        return None
+
+    def review(
+        self, number: int, reject_reason: str | None, *, accept_reason: str | None = None
+    ) -> None:
         with self.controller():
             state = self.load()
             self.recover(state)
@@ -1310,42 +1649,37 @@ class Engine:
             rows = state["rounds"]
             if not 1 <= number <= len(rows) or rows[number - 1]["status"] != "pending":
                 raise LoopError("Choose a pending round.")
-            area = rows[number - 1].get("area")
+            chosen = rows[number - 1]
+            area = chosen.get("area")
             if area:
                 for event_id in state.get("deferred", {}).pop(area, []):
                     if event_id in state["processed"]:
                         state["processed"].remove(event_id)
             if reject_reason is None:
-                rows[number - 1]["status"] = "reviewed"
+                _record_review_feedback(state, chosen, accept_reason, "accepted")
+                chosen["status"] = "reviewed"
                 self.activity(state, f"Round {number} marked reviewed in the local worktree.")
                 return
             previous = effective_changes(rows)
-            rows[number - 1]["status"] = "rejected"
-            state["feedback"].append(reject_reason[:1000])
+            chosen["status"] = "rejected"
+            _record_review_feedback(state, chosen, reject_reason, "rejected")
             settings = state["settings"]
             names = set(state["tracked"]) | set(previous)
             with snapshot(self.worktree, self.snapshot_paths(state, names)) as replay:
-                materialize(
-                    replay,
-                    [
-                        {"path": path, "before": item["after"], "after": item["before"]}
-                        for path, item in previous.items()
-                    ],
-                )
-                active: set[str] = set(state.get("inherited_guards", []))
+                materialize(replay, invert_changes(previous.values()))
+                active = self.committed_guards(state)
                 applied: list[int] = []
                 review_event = f"reject-{number}"
+
+                def observe(item: Check) -> ProbeResult:
+                    return self.observe_at(state, review_event, replay, item, applied)
+
                 for row in rows:
                     if row["status"] not in {"pending", "reviewed"}:
                         continue
-                    changes = row["changes"]
-                    changed_paths = sorted(
-                        item["path"]
-                        for item in changes
-                        if content_at(replay, item["path"]) != item["before"]
-                    )
-                    if changed_paths:
-                        row["replay_failure"] = {"reason": "source-changed", "paths": changed_paths}
+                    changes, conflicts = replay_changes(replay, row["changes"])
+                    if conflicts:
+                        row["replay_failure"] = {"reason": "source-changed", "paths": conflicts}
                         row["status"] = "blocked"
                         continue
                     required = active | {row["check"]}
@@ -1353,7 +1687,8 @@ class Engine:
                     event_kind = original_event["kind"] if original_event else None
                     # Older rounds recorded only repair checks. The original signal recovers
                     # the applicable checks without changing the saved trial format.
-                    candidates = set(row["verified_checks"]) | {
+                    recorded = set(row["verified_checks"])
+                    candidates = recorded | {
                         item["id"] for item in settings["checks"] if applies_to(item, event_kind)
                     }
                     candidates.update(state.get("appended_checks", []))
@@ -1362,29 +1697,18 @@ class Engine:
                             replay,
                             settings,
                             candidates - required,
-                            read=lambda item: self.observe_at(
-                                state, review_event, replay, item, applied
-                            ),
+                            read=partial(_probe_for_replay, probe=observe, previously_verified=recorded),
                         )
                     )
-                    materialize(replay, changes)
-                    verification, failure = self._replay_verification(replay, settings, required)
+                    previous_preview = row.get("preview_html")
+                    failure = self._apply_replayed_round(
+                        replay, settings, row, changes, required, refresh_preview=row["number"] > number,
+                    )
                     if failure:
                         row["replay_failure"] = failure
-                        materialize(
-                            replay,
-                            [
-                                {
-                                    "path": item["path"],
-                                    "before": item["after"],
-                                    "after": item["before"],
-                                }
-                                for item in changes
-                            ],
-                        )
                         row["status"] = "blocked"
                         continue
-                    row["verification"] = verification
+                    _require_review_for_changed_preview(state, row, previous_preview)
                     row["verification_order"] = observation_order(state)
                     row["verification_event"] = review_event
                     row["verified_checks"] = sorted(required)
@@ -1394,8 +1718,8 @@ class Engine:
                 state["pending_write"] = [
                     {
                         "path": path,
-                        "before": content_at(self.worktree, path),
-                        "after": content_at(replay, path),
+                        "before": trial_content_at(self.worktree, path),
+                        "after": trial_content_at(replay, path),
                     }
                     for path in sorted(previous.keys() | updated.keys())
                 ]
@@ -1405,12 +1729,88 @@ class Engine:
             self.recover(state)
 
 
+def _require_replay_checks(settings: Settings, required: set[str]) -> dict[str, Check]:
+    checks = {item["id"]: item for item in settings["checks"]}
+    missing = sorted(required - checks.keys())
+    if missing:
+        raise LoopError(
+            "Cannot complete rejection while required checks are missing. "
+            f"Before retrying, restore {', '.join(missing)} to the verification configuration."
+        )
+    return checks
+
+
+def _rebased_scope_failure(
+    replay: Path, settings: Settings, check: Check, changes: list[Change]
+) -> ReplayFailure | None:
+    forbidden = sorted(
+        item["path"] for item in changes if not editable(item["path"], settings, check, root=replay)
+    )
+    if forbidden:
+        return {"reason": "source-changed", "paths": forbidden}
+    try:
+        validate_platform_edit(check.get("platform", {}), changes)
+    except LoopError as error:
+        return {"reason": "check-failed", "check": check["id"], "observed": str(error)}
+    return None
+
+
+def _refresh_replayed_preview(
+    replay: Path, settings: Settings, row: Round, command: list[str], before: str
+) -> ReplayFailure | None:
+    after = render(replay, command, settings["check_timeout"])
+    if before == after:
+        return {
+            "reason": "check-failed",
+            "check": row["check"],
+            "observed": "The rendered preview did not change during replay.",
+        }
+    row["preview_html"] = comparison(before, after)
+    return None
+
+
+def _probe_for_replay(
+    check: Check, probe: Callable[[Check], ProbeResult], *, previously_verified: set[str] | None = None
+) -> ProbeResult:
+    if previously_verified is not None and check["id"] not in previously_verified:
+        return probe(check)
+    try:
+        result = probe(check)
+        if result_kind(result, check["stdout"], "inconclusive_exit" in check) != "inconclusive":
+            return result
+        detail = probe_text(result)
+    except SandboxError as error:
+        detail = str(error)
+    raise LoopError(
+        f"Cannot complete rejection because {check['id']} could not be verified.\n"
+        f"{detail}\nRetry from an environment that can run the original checks."
+    )
+
+
+def selected_entry_scope(state: State) -> list[str]:
+    entry = state.get("selected_entry")
+    if not entry or not state.get("auto_discovery"):
+        raise LoopError("Add a check to an active trial with an approved edit scope.")
+    require_committed_entry(Path(state["repo"]), state["base"], entry)
+    return [escape(entry)]
+
+
+def _settings_for_added_check(state: State) -> Settings:
+    settings = state["settings"]
+    if not state.get("inspection_only"):
+        return settings
+    allow = selected_entry_scope(state)
+    goal = _trial_goal(
+        state.get("requested_goal"), f"Verify and improve observable behavior at {state['selected_entry']}."
+    )
+    return {**settings, "allow": allow, "goal": goal}
+
+
 def _prepare_appended_check(
-    state: State, raw: object
+    state: State, settings: Settings, raw: object
 ) -> tuple[Check, dict[str, dict[str, Any]]]:
     from .pytest_checks import freeze_pytest
 
-    settings = state["settings"]
     validated = validate_settings({**settings, "checks": [*settings["checks"], raw]})
     appended = validated["checks"][-1]
     if appended["id"].startswith(("auto-", "structure-")):
@@ -1443,11 +1843,34 @@ def _trial_goal(goal: str | None, default: str) -> str:
     return goal
 
 
+def _validate_trial_configuration(
+    goal: str | None, daily: int | None, pending: int | None,
+    host: str | None, model: str | None, focus: str | None,
+) -> None:
+    """Validate request values before acquiring the trial state lock."""
+    if host is not None and host not in SUPPORTED_HOSTS:
+        raise LoopError(f"Choose a supported proposal host ({', '.join(SUPPORTED_HOSTS)}).")
+    if model is not None and not model.strip():
+        raise LoopError("Give a nonempty model name.")
+    if focus is not None and focus not in ACTIVE_FOCI:
+        raise LoopError("Choose a supported investigation direction.")
+    _trial_goal(goal, "")
+    _validate_trial_limits(daily, pending)
+
+
 def _validate_trial_limits(daily: int | None, pending: int | None) -> None:
     if daily is not None and not 1 <= daily <= 100:
         raise LoopError("The daily call limit must be between 1 and 100.")
     if pending is not None and not 1 <= pending <= 20:
         raise LoopError("The pending round limit must be between 1 and 20.")
+
+
+def _change_trial_focus(state: State, focus: str) -> None:
+    if state.get("successor"):
+        raise LoopError("Change focus in the active trial.")
+    if state.get("focus") == "structure":
+        raise LoopError("Structural trials use a fixed verifier. Start a separate trial to change direction.")
+    state["focus"] = focus
 
 
 def _template_inputs(state: State) -> set[str]:
@@ -1494,12 +1917,6 @@ def verifier_paths(check: Check, root: Path | None = None) -> set[str]:
     return paths - {""}
 
 
-def observed(result: ProbeResult) -> str:
-    return (
-        f"exit {result.returncode}\nstdout: {result.stdout[:3500]}\nstderr: {result.stderr[:3500]}"
-    )
-
-
 def passed(result: ProbeResult, check: Check) -> bool:
     return result_kind(result, check["stdout"], False) == "passed"
 
@@ -1518,6 +1935,21 @@ def editable(name: str, settings: Settings, check: Check, *, root: Path | None =
     )
 
 
+
+def _proposal_source_limit(check: Check, path: str) -> int:
+    if not check.get("platform") and check.get("edit_paths") == [path] and not has_magic(path):
+        return MAX_TRIAL_SOURCE_BYTES
+    return MAX_SOURCE_BYTES
+
+
+def _checked_proposal_original(root: Path, check: Check, path: str, value: str) -> str | None:
+    limit = _proposal_source_limit(check, path)
+    original = content_at(root, path, max_bytes=limit)
+    limit = min(limit, source_limit_for_existing(len((original or "").encode())))
+    if not isinstance(value, str) or len(value.encode()) > limit:
+        raise LoopError(f"Proposal exceeded the UTF-8 source file size limit: {path}")
+    return original
+
 def proposal_changes(
     root: Path,
     proposal: Proposal,
@@ -1528,9 +1960,7 @@ def proposal_changes(
     for name, value in proposal["files"].items():
         if not editable(name, settings, check, root=root):
             raise LoopError(f"Proposal touched a protected or unapproved path: {name}")
-        if not isinstance(value, str) or len(value.encode()) > 128_000:
-            raise LoopError(f"Proposal must contain small UTF-8 source files: {name}")
-        original = content_at(root, name)
+        original = _checked_proposal_original(root, check, name, value)
         if original != value:
             changes.append({"path": name, "before": original, "after": value})
     if not changes or len(changes) > 10:
