@@ -46,3 +46,33 @@ done
 | `overlap` | 通过 | 通过 | 归档和恢复均通过 |
 
 每个阶段的 `bookmarks` 为 2，`restored_backup_replayed` 为 `true`。两条重叠请求路径分别核对最终状态、标题、编辑时间以及增量查询是否重复取得书签。补丁仅用于独立复跑。[Linkding 许可证](LICENSE-linkding.txt)
+
+## 用同一个模型做四组换版对照
+
+从已通过顺序和批量重试的版本开始。启动时，接口与网页重叠会覆盖修改时间和标题。第二个有信号的时隙给四组同一个本地后继提交。该版本采用已知的重叠请求修复，同时重新引入批量重试刷新时间的问题。两个检查分别通过真实请求和临时 SQLite 核对写入结果，不依赖实现函数的命名。报告保留各时隙的提案次数、验收回执和新提交起点。
+
+以下命令从 BeaverLoop 根目录运行。在 macOS 使用核验沙箱能找到的 `python3`，需要 Python 3.13 或更新版本。依赖按本机核验解释器安装。准备阶段需要联网获取公开依赖。试跑不会访问生产库或打开上游合并请求。
+
+```bash
+export PYTHONPATH="$PWD/src"
+trial="$(mktemp -d)"
+runtime="$(command -v python3)"
+git clone https://github.com/sissbruecker/linkding.git "$trial/linkding"
+git -C "$trial/linkding" checkout --detach 27b7303baf41bb28babc610ac8eaa486e1ddfab5
+(cd "$trial/linkding" && uv export --locked --no-dev --no-emit-project \
+  --no-emit-package uwsgi --no-emit-package supervisor \
+  --output-file "$trial/linkding-requirements.txt")
+uv pip install --python "$runtime" --target "$trial/vendor" --require-hashes \
+  -r "$trial/linkding-requirements.txt"
+uv pip install --python "$runtime" --target "$trial/vendor" --no-deps 'tzdata==2025.3'
+"$runtime" -c 'from shutil import make_archive; import sys; make_archive(sys.argv[1], "zip", root_dir=sys.argv[2])' \
+  "$trial/deps" "$trial/vendor"
+initial="$("$runtime" examples/linkding_archive/prepare_benchmark.py "$trial/linkding" \
+  "$trial/deps.zip" "$trial/prepared")"
+model='自己账户可用的明确模型名'
+"$runtime" -m benchmarks.compare --repo "$trial/prepared/source" --revision "$initial" \
+  --config "$trial/prepared/config.json" --signals "$trial/prepared/signals.json" \
+  --model "$model" --budget 4 --output "$trial/result"
+```
+
+程序将依赖、检查和两份源码固定在外部试跑目录。各组共享相同的首次提交和换版提交。查看 `result.json` 的每组 `status` 和 `revision_epochs`，以及 `timeline` 中无新信号时的请求次数。设置与评分规则见[四组对照说明](../../benchmarks/README.zh-CN.md)。

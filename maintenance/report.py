@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 AUDIT = ROOT / "maintenance/audit.py"
 sys.path.insert(0, str(ROOT / "maintenance"))
-from history import api, record
+from history import api, attached_runs, belongs, checks_at_decision, record, unconfirmed
 
 sys.path.insert(0, str(ROOT / "src"))
 from self_improve.lessons import lessons_for
@@ -31,21 +31,54 @@ def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args], text=True, timeout=90).strip()
 
 
+def checks_run(repo, run):
+    if run["event"] != "pull_request" or run["path"] != ".github/workflows/checks.yml":
+        raise ValueError("Expected a pull request run from Checks.")
+    if run["repository"]["full_name"] != repo or run["status"] != "completed":
+        raise ValueError("Expected a completed Checks run for this repository.")
+
+
+def linked_pull(repo, run):
+    head = sha(run["head_sha"])
+    links = run["pull_requests"]
+    candidates = links or api(f"repos/{repo}/commits/{head}/pulls?per_page=100")
+    if len(candidates) != 1:
+        raise ValueError("The workflow run must identify exactly one pull request.")
+    number = int(candidates[0]["number"])
+    if number < 1:
+        raise ValueError("Expected a positive pull request number.")
+    pr = api(f"repos/{repo}/pulls/{number}")
+    if pr["number"] != number or pr["base"]["repo"]["full_name"] != repo:
+        raise ValueError("The linked pull request belongs to a different repository.")
+    return pr
+
+
+def workflow_pull(repo, payload):
+    run = payload["workflow_run"]
+    checks_run(repo, run)
+    pr = linked_pull(repo, run)
+    if not belongs(run, pr, lambda: attached_runs(repo, pr)):
+        raise ValueError("The Checks run no longer matches the pull request head.")
+    return pr
+
+
 def select_revisions(repo, event, payload):
-    head = sha(git("rev-parse", "HEAD"))
+    trusted = sha(git("rev-parse", "HEAD"))
     base = None
-    prs = []
-    if event == "pull_request_target":
-        pr = payload["pull_request"]
+    head = trusted
+    if event == "workflow_run":
+        if os.environ.get("GITHUB_REF") != "refs/heads/main":
+            raise ValueError("Run the contribution review from trusted main.")
+        pr = workflow_pull(repo, payload)
         number = int(pr["number"])
-        if pr["base"]["ref"] != "main" or head != sha(pr["base"]["sha"]):
-            raise ValueError("Review must run from the exact trusted base on main.")
+        if pr["base"]["ref"] != "main":
+            raise ValueError("The pull request must target main.")
         head = sha(pr["head"]["sha"])
         # Only fetch Git objects. Never checkout or execute the contribution.
         git("fetch", "--no-tags", "origin", f"refs/pull/{number}/head")
         if git("rev-parse", "FETCH_HEAD") != head:
             raise ValueError("PR head changed. Await its new review.")
-        base = sha(git("merge-base", pr["base"]["sha"], head))
+        base = sha(git("merge-base", trusted, head))
         prs = [pr]
     else:
         if (
@@ -57,6 +90,21 @@ def select_revisions(repo, event, payload):
             f"repos/{repo}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=20"
         )
     return head, base, prs
+
+
+def checks_for_trigger(repo, pr, run, base):
+    attempt = f"https://github.com/{repo}/actions/runs/{int(run['id'])}/attempts/{int(run['run_attempt'])}"
+    links = run["pull_requests"]
+    if not links or links[0]["base"]["sha"] != base or pr["base"]["sha"] != base:
+        return unconfirmed(["The triggering Checks attempt could not be bound to the scanned base."], attempt)
+    if git("rev-parse", "HEAD") != base:
+        return unconfirmed(["The scanned base is older than the trusted main snapshot."], attempt)
+    if git("show", "-s", "--format=%P", pr["head"]["sha"]) != base:
+        return unconfirmed(["The candidate was not a single commit on the scanned base."], attempt)
+    checks = checks_at_decision(repo, pr)
+    if checks.get("run") != attempt:
+        return unconfirmed(["The triggering attempt does not match the latest applicable evidence."], attempt)
+    return checks
 
 
 def scan_source(out, head, base):
@@ -134,7 +182,12 @@ def main():
     scan_exit, scan = scan_source(out, head, base)
     paths = sorted({finding["path"] for finding in scan["findings"]})
     counts = Counter(finding["severity"] for finding in scan["findings"])
-    history = [record(repo, pr, clean_merge) for pr in prs]
+    if event == "workflow_run":
+        pr = prs[0]
+        checks = checks_for_trigger(repo, pr, payload["workflow_run"], base)
+        history = [record(repo, pr, checks=checks)]
+    else:
+        history = [record(repo, pr, clean_merge) for pr in prs]
     result = {
         "version": 1,
         "event": event,

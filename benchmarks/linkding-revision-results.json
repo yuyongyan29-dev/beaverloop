@@ -1,0 +1,498 @@
+{
+  "format": 1,
+  "upstream_revision": "27b7303baf41bb28babc610ac8eaa486e1ddfab5",
+  "beaverloop_engine_revision": "22fd04be6ce7846fe2e03e3059e4b0d3137b4c2d",
+  "live_run": {
+    "status": "complete",
+    "revision": "4ed5814ebd537ca54fba4ae5a2f86144091adf85",
+    "initial_tree": "9c149f0ebd7137b143f05435b2f65d12450cf484",
+    "codex": "codex-cli 0.172.0",
+    "settings": {
+      "host": "codex",
+      "goal": "Change a bookmark's state and advance its modification time on a real archive or restore. A repeat after the stored state already changed must preserve the first modification time and any later edits, including when the other request used the bulk route.",
+      "allow": [
+        "bookmarks/services/bookmarks.py"
+      ],
+      "checks": [
+        {
+          "id": "bulk-no-op",
+          "argv": [
+            "python3",
+            "-I",
+            ".beaverloop-proof/probe.py",
+            "bulk"
+          ],
+          "stdin": "",
+          "stdout": "OK\n",
+          "on": [
+            "startup",
+            "revision"
+          ],
+          "edit_paths": [
+            "bookmarks/services/bookmarks.py"
+          ],
+          "inconclusive_exit": 77,
+          "focus": "architecture"
+        },
+        {
+          "id": "overlapping-archive",
+          "argv": [
+            "python3",
+            "-I",
+            ".beaverloop-proof/probe.py",
+            "overlap"
+          ],
+          "stdin": "",
+          "stdout": "OK\n",
+          "on": [
+            "startup"
+          ],
+          "edit_paths": [
+            "bookmarks/services/bookmarks.py"
+          ],
+          "inconclusive_exit": 77,
+          "focus": "database"
+        }
+      ],
+      "model": "gpt-6.2-sol",
+      "max_pending": 3,
+      "max_calls_per_day": 4,
+      "agent_timeout": 160,
+      "check_timeout": 45,
+      "frontend_references": []
+    },
+    "implementation_sha256": {
+      "benchmarks/compare.py": "72d8d8be41739c096d61899829704dba6d6d16d23df057344b0d58b923e82f66",
+      "benchmarks/revisions.py": "bd0eb443f79ad6cf3c113915df59f7d633a9fbf078536f1546324d47bb148a59",
+      "src/self_improve/agent.py": "3133bd3cff8b18c72ac14c76865a878a2b9df616ac73d298d21b818b31a23089",
+      "src/self_improve/engine.py": "1f73dfc6cd14113947ea7a5cca74a6f6e97b0e153c562ad782226a6aba366e54",
+      "src/self_improve/sandbox.py": "22450cdfad315fa37d7b7382391be53f5e9ce6c0f146f76616cc7eb5259bfed5"
+    },
+    "schedule": [
+      {
+        "id": "startup",
+        "kind": "startup",
+        "message": "Check the project from its initial version."
+      },
+      null,
+      {
+        "id": "new-committed-source",
+        "kind": "revision",
+        "revision": "c0552fe05dd6b4f6b4b0b5d15b5bc296d3e909e1",
+        "message": "Check the new committed version."
+      },
+      null
+    ],
+    "first_round_fork": {
+      "tree": "b74cf8a120a304fa1dfceb42cd6b09b355406aca",
+      "slot": 0,
+      "shared_calls": 1
+    },
+    "date_utc": "2026-12-01",
+    "actual_model_requests": 8,
+    "fixture_sha256": {
+      "check.py": "a363a889f986b52481b097c1af61493bdee94a9a439b394bd5aaf8de856f79b5",
+      "probe.py": "a1d9aafd38f334c9866cb9171b5c5324ded341ec7a8cb3b20e36750e3d32de63",
+      "deps.zip": "9fe9c657dfcc470d735b210aa89b5cceef6678334f93fc0f782cc951a4f0a6cf"
+    },
+    "initial_observations": {
+      "bulk-no-op": {
+        "pass": true,
+        "evidence": "exit 0\nstdout: OK\n\nstderr: "
+      },
+      "overlapping-archive": {
+        "pass": false,
+        "evidence": "exit 1\nstdout: FAIL {'archive': {'right_state': True, 'timestamp_preserved': False, 'concurrent_edit_preserved': False, 'absent_from_incremental': False}, 'unarchive': {'right_state': True, 'timestamp_preserved': False, 'concurrent_edit_preserved': False, 'absent_from_incremental': False}}\n\nstderr: "
+      }
+    },
+    "shared_revision": {
+      "slot": 2,
+      "revision": "c0552fe05dd6b4f6b4b0b5d15b5bc296d3e909e1",
+      "tree": "e7bfc23c015bc25b30c3bebe62e44a5be221c94e",
+      "after": {
+        "bulk-no-op": {
+          "pass": false,
+          "evidence": "exit 1\nstdout: FAIL Bulk archive: existing target date <timestamp> became <timestamp>\n\nstderr: "
+        },
+        "overlapping-archive": {
+          "pass": true,
+          "evidence": "exit 0\nstdout: OK\n\nstderr: "
+        }
+      }
+    },
+    "upstream_native_tests": {
+      "modules": [
+        "bookmarks.tests.test_bookmarks_service",
+        "bookmarks.tests.test_bookmark_action_view",
+        "bookmarks.tests.test_bookmark_archived_view",
+        "bookmarks.tests.test_bookmarks_api",
+        "bookmarks.tests.test_bookmarks_api_permissions"
+      ],
+      "replacement_revision_passed": 237,
+      "full_final_candidate_passed": 237
+    },
+    "arms": {
+      "full": {
+        "status": "complete",
+        "calls_by_slot": [
+          1,
+          0,
+          1,
+          0
+        ],
+        "attempts": [
+          {
+            "slot": 0,
+            "targets": [
+              "overlapping-archive"
+            ],
+            "source_digest": "859d6514e7f748653fbbd621f2988c48ea1491122736157d6358e699480a8b59",
+            "passed_checks": [
+              "bulk-no-op",
+              "overlapping-archive"
+            ],
+            "accepted": true
+          },
+          {
+            "slot": 2,
+            "targets": [
+              "bulk-no-op"
+            ],
+            "source_digest": "220e83ae2a69668b576efa340d62d75233484d9812d9207794439c5b52f27b73",
+            "passed_checks": [
+              "bulk-no-op",
+              "overlapping-archive"
+            ],
+            "accepted": true
+          }
+        ],
+        "final_checks": {
+          "bulk-no-op": true,
+          "overlapping-archive": true
+        },
+        "metrics": {
+          "effective_improvements": 1,
+          "improved_checks": [
+            "bulk-no-op"
+          ],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 2,
+          "human_corrections": null,
+          "external_regression_transitions": 1,
+          "revision_epochs": [
+            {
+              "start_slot": 0,
+              "improved_checks": [
+                "overlapping-archive"
+              ]
+            },
+            {
+              "start_slot": 2,
+              "improved_checks": [
+                "bulk-no-op"
+              ]
+            }
+          ]
+        }
+      },
+      "no_memory": {
+        "status": "complete",
+        "calls_by_slot": [
+          1,
+          0,
+          1,
+          0
+        ],
+        "attempts": [
+          {
+            "slot": 0,
+            "targets": [
+              "overlapping-archive"
+            ],
+            "source_digest": "859d6514e7f748653fbbd621f2988c48ea1491122736157d6358e699480a8b59",
+            "passed_checks": [
+              "bulk-no-op",
+              "overlapping-archive"
+            ],
+            "accepted": true
+          },
+          {
+            "slot": 2,
+            "targets": [
+              "bulk-no-op"
+            ],
+            "source_digest": "220e83ae2a69668b576efa340d62d75233484d9812d9207794439c5b52f27b73",
+            "passed_checks": [
+              "bulk-no-op",
+              "overlapping-archive"
+            ],
+            "accepted": true
+          }
+        ],
+        "final_checks": {
+          "bulk-no-op": true,
+          "overlapping-archive": true
+        },
+        "metrics": {
+          "effective_improvements": 1,
+          "improved_checks": [
+            "bulk-no-op"
+          ],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 2,
+          "human_corrections": null,
+          "external_regression_transitions": 1,
+          "revision_epochs": [
+            {
+              "start_slot": 0,
+              "improved_checks": [
+                "overlapping-archive"
+              ]
+            },
+            {
+              "start_slot": 2,
+              "improved_checks": [
+                "bulk-no-op"
+              ]
+            }
+          ]
+        }
+      },
+      "once": {
+        "status": "complete",
+        "calls_by_slot": [
+          1,
+          0,
+          0,
+          0
+        ],
+        "attempts": [
+          {
+            "slot": 0,
+            "targets": [
+              "overlapping-archive"
+            ],
+            "source_digest": "859d6514e7f748653fbbd621f2988c48ea1491122736157d6358e699480a8b59",
+            "passed_checks": [
+              "bulk-no-op",
+              "overlapping-archive"
+            ],
+            "accepted": true
+          }
+        ],
+        "final_checks": {
+          "bulk-no-op": false,
+          "overlapping-archive": true
+        },
+        "metrics": {
+          "effective_improvements": 0,
+          "improved_checks": [],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 1,
+          "human_corrections": null,
+          "external_regression_transitions": 1,
+          "revision_epochs": [
+            {
+              "start_slot": 0,
+              "improved_checks": [
+                "overlapping-archive"
+              ]
+            },
+            {
+              "start_slot": 2,
+              "improved_checks": []
+            }
+          ]
+        }
+      },
+      "scheduled": {
+        "status": "complete",
+        "calls_by_slot": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "attempts": [
+          {
+            "slot": 0,
+            "targets": [
+              "overlapping-archive"
+            ],
+            "source_digest": "859d6514e7f748653fbbd621f2988c48ea1491122736157d6358e699480a8b59",
+            "passed_checks": [
+              "bulk-no-op",
+              "overlapping-archive"
+            ],
+            "accepted": true
+          },
+          {
+            "slot": 1,
+            "targets": [],
+            "source_digest": "24685f708e8bc17db5429014e25a1126ca4f16d63479936e19720923e0192781",
+            "passed_checks": [
+              "bulk-no-op",
+              "overlapping-archive"
+            ],
+            "accepted": false
+          },
+          {
+            "slot": 2,
+            "targets": [
+              "bulk-no-op"
+            ],
+            "source_digest": "220e83ae2a69668b576efa340d62d75233484d9812d9207794439c5b52f27b73",
+            "passed_checks": [
+              "bulk-no-op",
+              "overlapping-archive"
+            ],
+            "accepted": true
+          },
+          {
+            "slot": 3,
+            "targets": [],
+            "source_digest": "3cc17f77ce9f5bfa33784d034c9db40b60ff467f410aa0e9c604106a900d4bb0",
+            "passed_checks": [
+              "bulk-no-op",
+              "overlapping-archive"
+            ],
+            "accepted": false
+          }
+        ],
+        "final_checks": {
+          "bulk-no-op": true,
+          "overlapping-archive": true
+        },
+        "metrics": {
+          "effective_improvements": 1,
+          "improved_checks": [
+            "bulk-no-op"
+          ],
+          "regression_transitions": 0,
+          "repeated_failed_attempts": 0,
+          "calls": 4,
+          "human_corrections": null,
+          "external_regression_transitions": 1,
+          "revision_epochs": [
+            {
+              "start_slot": 0,
+              "improved_checks": [
+                "overlapping-archive"
+              ]
+            },
+            {
+              "start_slot": 2,
+              "improved_checks": [
+                "bulk-no-op"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  "exploratory_run": {
+    "status": "incomplete_no_verified_first_round",
+    "initial_commit": "0dd4c03a56d3cdaf5892081a78b5af6c0b8a0ed0",
+    "initial_tree": "13fe419aa4102f87d634cf17e58907e3da271769",
+    "settings": {
+      "host": "codex",
+      "goal": "Preserve bookmark state, modification time and later edits when archiving or restoring.",
+      "allow": [
+        "bookmarks/services/bookmarks.py"
+      ],
+      "checks": [
+        {
+          "id": "architecture",
+          "argv": [
+            "python3",
+            "-I",
+            ".beaverloop-proof/probe.py",
+            "architecture"
+          ],
+          "stdin": "",
+          "stdout": "OK\n",
+          "on": [
+            "startup",
+            "revision"
+          ],
+          "inconclusive_exit": 77,
+          "focus": "architecture"
+        },
+        {
+          "id": "overlapping-archive",
+          "argv": [
+            "python3",
+            "-I",
+            ".beaverloop-proof/probe.py",
+            "overlap"
+          ],
+          "stdin": "",
+          "stdout": "OK\n",
+          "on": [
+            "startup"
+          ],
+          "edit_paths": [
+            "bookmarks/services/bookmarks.py"
+          ],
+          "inconclusive_exit": 77,
+          "focus": "database"
+        }
+      ],
+      "model": "gpt-6.2-sol",
+      "max_pending": 3,
+      "max_calls_per_day": 4,
+      "agent_timeout": 160,
+      "check_timeout": 45,
+      "frontend_references": []
+    },
+    "schedule": [
+      {
+        "id": "startup",
+        "kind": "startup",
+        "message": "Check the project from its initial version."
+      },
+      null,
+      {
+        "id": "new-committed-source",
+        "kind": "revision",
+        "message": "Check the new committed version.",
+        "revision": "5475cf431f33e81415697abf3741ad696c58bb9e"
+      },
+      null
+    ],
+    "calls_by_arm": {
+      "full": {
+        "status": "complete",
+        "calls": 2
+      },
+      "no_memory": {
+        "status": "ineligible_no_verified_first_round",
+        "calls": 0
+      },
+      "once": {
+        "status": "complete",
+        "calls": 1
+      },
+      "scheduled": {
+        "status": "complete",
+        "calls": 4
+      }
+    },
+    "comparison_eligible": false,
+    "fixture_limitations": [
+      "One check required particular internal helper names.",
+      "The goal did not make the timestamp change on a real state transition explicit."
+    ]
+  },
+  "locked_dependency_replay": {
+    "status": "complete",
+    "actual_model_requests": 0,
+    "reused_proposals": 8,
+    "deps_sha256": "118a8399facb4dcef4b3bfe6d28861ace41bc3f362f99bf6a447b0926184abe5",
+    "same_checks_and_metrics": true
+  }
+}

@@ -1,8 +1,8 @@
 name: Contribution review
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, closed]
+  workflow_run:
+    workflows: [Checks]
+    types: [completed]
 
 permissions:
   contents: read
@@ -13,13 +13,14 @@ permissions:
 
 jobs:
   review:
+    if: github.ref == 'refs/heads/main' && github.event.workflow_run.event == 'pull_request'
     name: Maintenance review
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Review committed source and merge evidence

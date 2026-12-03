@@ -19,7 +19,7 @@ beaverloop --state "$LAB/trial" run
 beaverloop --state "$LAB/trial" status --summary
 ```
 
-出现待审轮次后，`beaverloop --state "$LAB/trial" preview 1` 会给出改前、改后的离线 HTML。要验证动态播放，复制两份源码，用项目原有构建程序生成真正的页面。下面只在临时目录安装构建和浏览器依赖。
+出现待审轮次后，`beaverloop --state "$LAB/trial" preview 1 --language zh-CN` 会给出改前、改后的离线 HTML。要验证动态播放，复制两份源码，用项目原有构建程序生成真正的页面。下面只在临时目录安装构建和浏览器依赖。
 
 ```sh
 npm install --ignore-scripts --no-audit --no-fund --prefix "$LAB/build" markdown-it@12.3.2

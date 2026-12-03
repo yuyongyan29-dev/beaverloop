@@ -19,7 +19,7 @@ python -m self_improve.devices wechat-template --state ~/trial-my-app --file sum
 python -m self_improve.devices status
 ```
 
-`ios-preview` uses the installed Xcode runtime to create a private simulator device set, boot a temporary iPhone, install the fixture app, render local HTML in WebKit, and read the selected element through the app's data directory. It removes the temporary device afterward. Input is limited to static HTML fragments. Use runtime and device identifiers from `devices status` and `xcrun simctl list devicetypes`.
+`ios-preview` uses the installed Xcode runtime to create a private simulator device set, boot a temporary iPhone, install the fixture app, render local HTML in WebKit, and read the selected element through the app's data directory. It removes the temporary device afterward. Input is limited to static HTML fragments. Use runtime and device identifiers from `devices status` and `xcrun simctl list devicetypes`. If the install command times out, the check still requires a fresh WebKit result for this launch that matches the expected value. A successful result records `install_command_timed_out: true`.
 
 ```sh
 python -m self_improve.devices ios-preview --state ~/trial-my-app --file summary.html --id result --expect '已选 2 件' --runtime "$IOS_RUNTIME" --device-type "$IPHONE_TYPE"

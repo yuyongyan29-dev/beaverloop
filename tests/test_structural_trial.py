@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -85,6 +86,28 @@ class StructuralTrialTests(unittest.TestCase):
             with snapshot(engine.worktree, set(state["tracked"])) as frozen:
                 self.assertNotEqual(verify_structure(frozen, spec, 10).returncode, 0)
 
+    def test_reviewed_structure_round_replays_when_committed_files_are_identical(self):
+        parent = Engine(self.root / "unchanged-source")
+        parent.initialize(self.repo, None, "HEAD", focus="structure")
+        improved = "def tariff(category):\n    return 100 + category if category in range(9) else 0\n"
+        self.assertTrue(parent.step(lambda *_: {
+            "summary": "Simplify tariff.", "files": {self.name: improved},
+        }))
+        parent.review(1, None)
+        old_round, = parent.load()["rounds"]
+        git(self.repo, "-c", "user.name=Trial", "-c", "user.email=trial@example.invalid",
+            "commit", "--allow-empty", "-qm", "Unchanged architecture source")
+        child = observe_revision(parent)
+        report = child.status()
+        row, = report["rounds"]
+        self.assertEqual(row["status"], "reviewed")
+        self.assertEqual(row["check"], old_round["check"])
+        self.assertTrue(report["check_evidence"][row["check"]]["current_code"])
+        self.assertEqual((child.worktree / self.name).read_text(), improved)
+        self.assertEqual((self.repo / self.name).read_text(), self.source)
+        while child.step(lambda *_: self.fail("replayed structure round requested a model")):
+            pass
+
     def test_adopted_structure_guards_allow_a_different_cleanup_in_the_same_file(self):
         shipping = (
             "\ndef shipping(zone):\n"
@@ -150,12 +173,20 @@ class StructuralTrialTests(unittest.TestCase):
         self.assertEqual(round_["check"], structure["shipping"]["id"])
 
     def test_first_start_with_only_omp_installed_keeps_its_host_on_later_visits(self):
+        system_which = shutil.which
+        hosts = {"omp": "/bin/omp"}
+
+        def available_command(name, **options):
+            if name in {"codex", "pi", "omp"}:
+                return hosts.get(name)
+            return system_which(name, **options)
+
         with (
             contextlib.chdir(self.repo),
             patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "state")}),
             patch(
                 "self_improve.engine.shutil.which",
-                side_effect=lambda name: "/bin/omp" if name == "omp" else None,
+                side_effect=available_command,
             ),
             patch("self_improve.cli.start"),
             contextlib.redirect_stdout(io.StringIO()),
@@ -163,8 +194,9 @@ class StructuralTrialTests(unittest.TestCase):
             self.assertEqual(main(["start"]), 0)
             engine = Engine(default_state(self.repo))
             self.assertEqual(engine.load()["settings"]["host"], "omp")
-            with patch("self_improve.engine.shutil.which", return_value="/bin/codex"):
-                self.assertEqual(main(["start"]), 0)
+            hosts.clear()
+            hosts["codex"] = "/bin/codex"
+            self.assertEqual(main(["start"]), 0)
             self.assertEqual(engine.load()["settings"]["host"], "omp")
 
     def test_repeated_start_uses_the_same_project_trial_and_explicit_status_stays_json(self):

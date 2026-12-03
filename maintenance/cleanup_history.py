@@ -9,6 +9,7 @@ from functools import cache, partial
 from itertools import count
 from operator import itemgetter
 from pathlib import Path, PurePosixPath
+from time import monotonic
 
 BRANCH = re.compile(r"maintenance/cleanup-([0-9a-f]{12})-([0-9a-f]{12})")
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*/(?!\.{1,2}$)[A-Za-z0-9_.-]+")
@@ -22,9 +23,9 @@ def cleanup_title(path):
     return f"清理 {path} 中已验证的冗余写法"
 
 
-def _get(endpoint, media="application/vnd.github+json"):
+def _get(endpoint, media="application/vnd.github+json", *, timeout=90):
     command = ["gh", "api", "--hostname", "github.com", "--method", "GET"]
-    return subprocess.check_output([*command, "-H", f"Accept: {media}", endpoint], timeout=90)
+    return subprocess.check_output([*command, "-H", f"Accept: {media}", endpoint], timeout=timeout)
 
 
 def _list(value):
@@ -33,13 +34,21 @@ def _list(value):
     return value
 
 
-def _pulls(repository):
+def _get_until(endpoint, *, deadline):
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Open cleanup listing exceeded its deadline.")
+    return _get(endpoint, timeout=min(remaining, 90))
+
+
+def _pulls(repository, state, fetch):
     if not REPOSITORY.fullmatch(repository):
         raise ValueError("Expected a GitHub owner/repository name.")
-    order = "state=all&base=main&sort=created&direction=asc&per_page=100"
+    order = f"state={state}&base=main&sort=created&direction=asc&per_page=100"
     seen = set()
     for page in count(1):
-        rows = _list(json.loads(_get(f"repos/{repository}/pulls?{order}&page={page}")))
+        endpoint = f"repos/{repository}/pulls?{order}&page={page}"
+        rows = _list(json.loads(fetch(endpoint)))
         for pr in rows:
             number = pr["number"]
             if type(number) is not int or number < 1 or number in seen:
@@ -71,7 +80,7 @@ def cleanup_branch(repository, pr):
 
 
 def _candidates(repository):
-    for pr in _pulls(repository):
+    for pr in _pulls(repository, "all", _get):
         hints = cleanup_branch(repository, pr)
         if hints:
             yield pr["number"], cleanup_status(pr), pr["head"]["sha"], *hints.groups()
@@ -181,6 +190,20 @@ def _matching(candidates, evidence, only_digest):
         if item and only_digest in (None, item["sha256"]):
             records.append({"pr": number, "status": status, **item})
     return sorted(records, key=itemgetter("pr"))
+
+
+def open_cleanup_requests(repository, *, deadline):
+    """Identify currently open requests created by this repository's cleanup workflow."""
+    return [
+        {
+            "pr": pr["number"],
+            "branch": pr["head"]["ref"],
+            "head": _sha(pr["head"]["sha"]),
+            "base": _sha(pr["base"]["sha"]),
+        }
+        for pr in _pulls(repository, "open", partial(_get_until, deadline=deadline))
+        if cleanup_branch(repository, pr) and cleanup_status(pr) == "open"
+    ]
 
 
 def cleanup_lookup(repository: str) -> Callable[[str], list[dict]]:

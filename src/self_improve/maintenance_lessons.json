@@ -13,11 +13,11 @@
     {
       "id": "hold-unobserved-check",
       "decision": "hold",
-      "kinds": ["return-to-trial", "check-evidence"],
+      "kinds": ["return-to-trial", "check-evidence", "replay"],
       "paths": ["src/self_improve/check_evidence.py"],
-      "when": "摘要把候选清单、无改动或旧版通过当成本次验收。",
-      "evidence": ["停止后只读复核通过、条件缺失、两次结果不同和未触发。", "换版读新提交的实跑输出，退回读最新重放。写入中断标待恢复。连续两轮改同一文件时，逐轮核对保存的改前改后内容、触发信号和实际检查输出，旧记录缺失的输出逐项列出。"],
-      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/blob/fbce824dfb27b1a88b6849a4dc03566bd67d53d8/src/self_improve/engine.py#L610-L639"]
+      "when": "摘要把候选清单、无改动或旧版通过当成本次验收，或退回重放把未确认当成检查失败。",
+      "evidence": ["停止后只读复核通过、条件缺失、两次结果不同和未触发。", "换版读新提交的实跑输出，退回读最新重放。写入中断标待恢复。停在提案返回和编辑范围检查之间时，重启要复用已保存提案，并继续执行冻结检查。提案文本不能写成 UTF-8 时，记录尝试失败，保留队列和原文件，允许下次重试。已提交版本上实际通过的启动检查也会保护后续不同信号的提案，即使没有生成改动。旧试跑只在观察记录保存通过结果时，验证器升级后的待确认结果也不能覆盖那项保护。连续两轮改同一文件时，逐轮核对保存的改前改后内容、触发信号和实际检查输出，旧记录缺失的输出逐项列出。", "按 tests/test_engine.py 复验检查无法运行和明确失败。检查无法运行时保留原决定与文件，恢复后重放；明确失败时阻断相关轮次。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/blob/fbce824dfb27b1a88b6849a4dc03566bd67d53d8/src/self_improve/engine.py#L610-L639", "https://github.com/yuyongyan29-dev/beaverloop/blob/02a16832747a7f730a4310fe144f0f512e19b30e/src/self_improve/check_evidence.py#L39-L44"]
     },
     {
       "id": "hold-partial-session-completion",
@@ -52,7 +52,7 @@
       "kinds": ["visual-review"],
       "paths": ["src/self_improve/preview.py", "src/self_improve/preview.html", "tests/browser/test_preview_browser.py"],
       "when": "审阅响应式界面时，并排预览缩窄了每个版本，可能隐藏原本要验证的桌面控件。",
-      "evidence": ["用同一窗口宽度分别打开原页面与单版本预览，在布局切换点前后核对实际可见的控件或栏位。", "用键盘切换版本并操作同一控件，确认两个版本分别保留状态。"],
+      "evidence": ["用同一窗口宽度分别打开原页面与单版本预览，在布局切换点前后核对实际可见的控件或栏位。", "用键盘切换版本并操作同一控件，确认两个版本分别保留状态。", "用 test_preview_browser.py 复验同一页面在两个对照窗中的实际尺寸和布局，并确认高对比度下宽窄两种排列都有可见分隔线。"],
       "sources": ["https://www.w3.org/TR/mediaqueries-4/#width", "https://github.com/mdn/css-examples/blob/65b08d2236b304d50d28a807a48c35f6889d902d/learn/media-queries/step3.html"]
     },
     {
@@ -79,7 +79,7 @@
       "kinds": ["github.pr", "pull_request", "release", "publish"],
       "paths": ["maintenance/README.md", "src/self_improve/release.py"],
       "when": "长任务持续创建重叠 PR，已有请求没有明确的交付归属或收尾结果。",
-      "evidence": ["新开请求前查现有 PR，优先续做同一交付。按可独立验收的版本记录原请求、依赖及待处理原因。", "从主线回读实际合入的内容，再关闭被覆盖的请求并保留关联。确切重复可提前关闭，独有改动和验证证据必须保留。只为已核实合入的版本打标签。"],
+      "evidence": ["新开请求前查现有 PR，优先续做同一交付。按可独立验收的版本记录原请求、依赖及待处理原因。", "从主线回读实际合入的内容，再关闭被覆盖的请求并保留关联。确切重复可提前关闭，独有改动和验证证据必须保留。只为已核实合入的版本打标签。", "重新整合发版候选后，按交接记录逐项从最终分发包复跑拟交付修复的原始验收。旧提交的检查通过或测试总数接近，不能用于判定新包包含该成果。"],
       "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/43", "https://github.com/yuyongyan29-dev/beaverloop/pull/66"]
     },
     {
@@ -159,9 +159,9 @@
       "decision": "hold",
       "kinds": ["plugin", "handoff", "onboarding"],
       "paths": ["hooks/trial.py", "tests/test_hooks.py"],
-      "when": "助手会话的命令搜索顺序和启动试跑的环境不同，原安装可能缺失或排在别的安装之后。",
-      "evidence": ["用 test_missing_launcher_leaves_pending_work_for_the_original_checkout 验证队列保留及恢复，再用 test_resuming_uses_the_recorded_installation_from_available_commands 验证只选原安装。", "升级旧试跑时，用 test_legacy_watch_records_the_explicit_installation_after_a_busy_start 验证原项目补记、并发重试和原状态保留。"],
-      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/3"]
+      "when": "助手会话的命令搜索顺序和启动试跑的环境不同，原安装可能缺失、排在别的安装之后，或已找到安装但尚未读到就绪回执。",
+      "evidence": ["用 test_missing_launcher_leaves_pending_work_for_the_original_checkout 验证队列保留及恢复，再用 test_resuming_uses_the_recorded_installation_from_available_commands 验证只选原安装。助手缺失或用量耗尽时，停止并重开控制器，应接续原等待。复验独立信号仍可完成，条件恢复后继续同一项，并拦住手动修改的工作树。", "升级旧试跑时，用 test_legacy_watch_records_the_explicit_installation_after_a_busy_start 验证原项目补记、并发重试和原状态保留。", "同一候选两次云端检查均找到固定安装，首个就绪回执却未在旧时限内返回。用受控延迟核对控制器有足够时间完成隔离探测，归档会话复用已核实的就绪回执，同时识别后续源码版本。见 test_hooks.py。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/3", "https://github.com/yuyongyan29-dev/beaverloop/actions/runs/47031460580/job/143997053241", "https://github.com/yuyongyan29-dev/beaverloop/actions/runs/47031460580/job/144002654486"]
     },
     {
       "id": "hold-unconfirmed-probe-cleanup",
@@ -176,10 +176,10 @@
       "id": "hold-stale-generation",
       "decision": "hold",
       "kinds": ["revision", "worktree", "handoff", "replay", "feedback"],
-      "paths": ["src/self_improve/updates.py", "src/self_improve/cli.py", "tests/test_updates.py", "tests/test_iterations.py"],
-      "when": "分支基准已更新，待审核轮次、工作树或沿用的验证结果可能属于旧版本。",
-      "evidence": ["核对当前提交、对应工作树与原始轮次，保留旧工作树中的人工编辑。", "在当前版本重放适用的行为检查。检查内容发生变化时重新取证，审核和导出使用当前轮次。", "退回一个体验区域后，连续切换两个源码版本并触发同区域的另一项检查。确认该区域没有再次调用模型，其他区域仍可产生提案。", "入口或检查暂不可用时，核对原始反馈仍在排队。恢复后检查第一次提案是否收到同一反馈编号、内容和时间。"],
-      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/3", "https://github.com/yuyongyan29-dev/beaverloop/pull/4", "https://github.com/yuyongyan29-dev/beaverloop/pull/15"]
+      "paths": ["src/self_improve/updates.py", "src/self_improve/cli.py", "src/self_improve/engine.py", "tests/test_engine.py", "tests/test_updates.py", "tests/test_iterations.py", "src/self_improve/pytest_runtime.py", "tests/test_pytest_trials.py"],
+      "when": "分支基准更新或退回改变了后续轮次的起点，待审改动与验收可能仍属于旧版本。",
+      "evidence": ["核对当前提交、对应工作树与原始轮次，保留旧工作树中的人工编辑。项目树相同的自动接续要验证已审改动在新工作树整组重验，失败时保持新基线干净，旧审核留在历史。见 test_updates.py。", "在当前版本重放适用的行为检查。检查内容发生变化时重新取证。自定义试跑用 status 的 state_directory 选择当前轮次，再执行预览、审核或导出。分别验证使用原目录仍能导出历史轮次。 只读版本收到的原信号要保留编号、内容和时间。在同一试跑提交可运行检查后，核对原信号被实际消费一次。", "退回一个体验区域后，连续切换两个源码版本并触发同区域的另一项检查。确认该区域没有再次调用模型，其他区域仍可产生提案。", "安装环境变更后，从已有审核轮次复验冻结的 pytest 用例和输入。核对原工作树、改动范围和已采纳轮次，检查用例集变更时原信号仍在排队。从实际安装的 Codex 插件复验空队列：兼容升级请求一次复验，未确认的结果在后续会话保持安静。见 test_hooks.py。 同一天重启或同批其他检查复验成功时，已确认的用例差异不会重复执行。下一天可复验用例差异，临时故障仍可在下一次重启复验。旧回归等待复验时，保留新问题的原信号，核对独立检查照常执行且不请求提案。中断的提案恢复后，验收条件发生变化时重跑保存过的检查。 如果等待期间有回归在新基线上重新通过，恢复时也要用该检查验证同一提案。对应回归见 test_pytest_trials.py。", "按 tests/test_engine.py 复验同文件独立改动、文本冲突和行为依赖。先采纳后续视觉轮再退回前轮，核对任一项目快照变化时须重新审核。用已发布版本的预览外层样式复验退回和相同源码树接续，两个项目快照相同时保留原审核。重新采纳后导出并读回实际文件。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/3", "https://github.com/yuyongyan29-dev/beaverloop/pull/4", "https://github.com/yuyongyan29-dev/beaverloop/pull/15", "https://git-scm.com/docs/git-merge-file"]
     },
     {
       "id": "merge-observed-refactor",

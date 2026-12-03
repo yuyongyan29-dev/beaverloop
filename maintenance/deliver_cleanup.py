@@ -13,6 +13,7 @@ import sys
 import tempfile
 from html import escape
 from pathlib import Path, PurePosixPath
+from time import monotonic
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cleanup import previous_proposals
@@ -22,6 +23,7 @@ from cleanup_history import (
     cleanup_branch,
     cleanup_status,
     cleanup_title,
+    open_cleanup_requests,
     read_history,
 )
 
@@ -29,6 +31,7 @@ REPOSITORY = "yuyongyan29-dev/beaverloop"
 API_ROOT = f"repos/{REPOSITORY}"
 REPORT_FILES = ("review.json", "cleanup.json", "cleanup.patch")
 EVENTS = {"schedule", "workflow_dispatch"}
+OPEN_CLEANUP_CHECK_SECONDS = 12
 
 
 def require(condition, message):
@@ -36,9 +39,9 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def output(*command, cwd=None, data=None, env=None):
+def output(*command, cwd=None, data=None, env=None, timeout=180):
     process = subprocess.run(
-        command, cwd=cwd, input=data, env=env, stdout=subprocess.PIPE, check=True, timeout=180
+        command, cwd=cwd, input=data, env=env, stdout=subprocess.PIPE, check=True, timeout=timeout
     )
     return process.stdout
 
@@ -47,11 +50,12 @@ def git(repo, *args, **kwargs):
     return output("git", "-c", "core.hooksPath=/dev/null", *args, cwd=repo, **kwargs)
 
 
-def api(endpoint, *, body=None):
+def api(endpoint, *, body=None, timeout=180):
     args = ["gh", "api", "--hostname", "github.com", f"{API_ROOT}/{endpoint}"]
     if body is not None:
         args.extend(["--method", "POST", "--input", "-"])
-    return json.loads(output(*args, data=json.dumps(body).encode() if body is not None else None))
+    data = json.dumps(body).encode() if body is not None else None
+    return json.loads(output(*args, data=data, timeout=timeout))
 
 
 def main_sha():
@@ -247,10 +251,10 @@ def matches_cleanup_checks(run, branch, commit, number):
     )
 
 
-def platform_checks(branch, commit, number):
+def platform_checks(branch, commit, number, *, timeout=180):
     endpoint = f"actions/workflows/checks.yml/runs?event=pull_request&head_sha={commit}&per_page=30"
     try:
-        payload = api(endpoint)
+        payload = api(endpoint, timeout=timeout)
         runs = payload["workflow_runs"]
         if payload["total_count"] != len(runs):
             return {"state": "unconfirmed"}
@@ -262,6 +266,22 @@ def platform_checks(branch, commit, number):
         return {"state": state, "run": int(latest["id"])}
     except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
         return {"state": "unconfirmed"}
+
+
+def open_cleanup_checks():
+    deadline = monotonic() + OPEN_CLEANUP_CHECK_SECONDS
+    try:
+        requests = open_cleanup_requests(REPOSITORY, deadline=deadline)
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        return {"state": "unconfirmed", "pull_requests": []}
+    observations = []
+    for row in requests:
+        remaining = deadline - monotonic()
+        checks = {"state": "unconfirmed"}
+        if remaining > 0:
+            checks = platform_checks(row["branch"], row["head"], row["pr"], timeout=remaining)
+        observations.append({**row, "checks": checks})
+    return {"state": "observed", "pull_requests": observations}
 
 
 def existing_pr(branch, commit):
@@ -337,13 +357,14 @@ def publish(repo, meta, review):
     ensure_branch(repo, branch, commit)
     require(main_sha() == base, "Main changed before pull request creation.")
     body = {
-        "title": cleanup_title(meta["path"]),
+        "title": f"Remove verified redundancy in {meta['path']}",
         "head": branch,
         "base": "main",
         "body": (
-            f"清理候选已在独立副本重建并通过类型、代码规范及本机适用测试。\n\n"
-            f"基础提交 `{base}`。\n\n"
-            f"[维护运行](https://github.com/{REPOSITORY}/actions/runs/{int(review['run_id'])})。"
+            "This candidate was rebuilt in an isolated checkout and passed type checking, "
+            "linting, and the applicable tests.\n\n"
+            f"Base commit `{base}`.\n\n"
+            f"[Maintenance run](https://github.com/{REPOSITORY}/actions/runs/{int(review['run_id'])})"
         ),
     }
     try:
@@ -374,7 +395,11 @@ def deliver(report_dir, repo, publish_changes=False):
         if patch:
             apply_candidate(clone, meta, patch)
             validate(clone, temp)
+        queue = open_cleanup_checks() if publish_changes else None
+        if patch:
             result = publish(clone, meta, review) if publish_changes else {"status": "verified"}
+        if queue is not None:
+            result["open_cleanup_checks"] = queue
         return {
             **result,
             "base": meta["base"],
@@ -383,8 +408,7 @@ def deliver(report_dir, repo, publish_changes=False):
         }
 
 
-def platform_check_summary(receipt):
-    checks = receipt.get("platform_checks")
+def platform_check_summary(checks):
     if not checks:
         return []
     messages = {
@@ -396,6 +420,26 @@ def platform_check_summary(receipt):
     lines = [messages[checks["state"]]]
     if run := checks.get("run"):
         lines.append(f"[查看平台检查](https://github.com/{REPOSITORY}/actions/runs/{run})")
+    return lines
+
+
+def open_cleanup_summary(queue, base, current_pr):
+    if queue is None:
+        return []
+    if queue["state"] == "unconfirmed":
+        return ["本次无法回读其他开放清理请求的检查。"]
+    lines = []
+    for row in queue["pull_requests"][:30]:
+        number = row["pr"]
+        url = f"https://github.com/{REPOSITORY}/pull/{number}"
+        if url == current_pr:
+            continue
+        branch = f"[#{number}]({url})"
+        stale = " · 记录的基准不同" if row["base"] != base else ""
+        checks = " ".join(platform_check_summary(row["checks"]))
+        lines.append(f"- 开放清理请求 {branch} · 提交 `{row['head'][:12]}`{stale}。{checks}")
+    if len(queue["pull_requests"]) > 30:
+        lines.append("其他开放清理的完整检查状态见本次运行的 delivery.json。")
     return lines
 
 
@@ -414,7 +458,8 @@ def delivery_summary(receipt):
         lines.append(f"文件 <code>{escape(receipt['path'])}</code>。")
     if receipt.get("pr"):
         lines.append(f"[查看清理请求]({receipt['pr']})")
-    lines.extend(platform_check_summary(receipt))
+    lines.extend(platform_check_summary(receipt.get("platform_checks")))
+    lines.extend(open_cleanup_summary(receipt.get("open_cleanup_checks"), receipt["base"], receipt.get("pr")))
     states = {"open": "仍待处理", "closed-unmerged": "已关闭且未合并", "merged": "曾经合并"}
     for row in receipt["skipped"][:30]:
         number = row["pr"]

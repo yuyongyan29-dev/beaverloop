@@ -76,3 +76,18 @@ fi
 ```
 
 [Zod source license](LICENSE-zod)
+
+## Compare access to a previous rejection
+
+Use the same pinned Zod checkout, Node.js and authenticated Codex CLI. Set an exact model available to your account. Each group first replays the tuple repair and the independently rejected pattern-only patch. These two preparations use recorded edits. The next proposal uses the real model once per group. Both groups keep the previous review, failure count, edit scope and tuple check. The comparison verifies identical proposal input after replacing `previous_failure` with `null` in both copies. Only the comparison group receives the original rejection text.
+
+```sh
+python3 -m examples.zod_json_schema.failure_feedback "$trial/source" \
+  --model "$BENCH_MODEL" --output "$trial/feedback-first"
+python3 -m examples.zod_json_schema.failure_feedback "$trial/source" \
+  --model "$BENCH_MODEL" --output "$trial/feedback-second" --reverse
+```
+
+Run from the BeaverLoop root with this source installed. The second command switches which group goes first. Keep both result directories outside the source checkout. Compare `accepted` and `pattern_fixed` in a `complete` result. The live tuple and pattern checks run again on each retained source. The raw response and model result stay with the individual experiment. This test measures whether showing a single rejection improves the next proposal.
+
+In two recorded pairs with GPT-6.2 Sol, the groups went first once each. All four proposals passed the tuple and pattern checks on their first call. Each resulting tree also passed all 170 tests from the same upstream file. These pairs did not show an incremental benefit from the prior rejection receipt. Human corrections were not independently scored. [Recorded comparison](../../benchmarks/zod-failure-feedback-results.json)

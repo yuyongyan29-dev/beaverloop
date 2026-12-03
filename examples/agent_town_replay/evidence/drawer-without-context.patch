@@ -1,0 +1,29 @@
+diff --git a/public/js/hud.js b/public/js/hud.js
+index 1af9109..306dba8 100644
+--- a/public/js/hud.js
++++ b/public/js/hud.js
+@@ -244,0 +245,5 @@ export class Hud {
++    const drawer = $('drawer');
++    if (drawer.hidden) {
++      const focused = document.activeElement;
++      this.drawerTrigger = focused && focused !== document.body && !drawer.contains(focused) ? focused : null;
++    }
+@@ -246 +251 @@ export class Hud {
+-    $('drawer').hidden = false;
++    drawer.hidden = false;
+@@ -251,0 +257 @@ export class Hud {
++    $('tabs').querySelector('[data-tab].on')?.focus();
+diff --git a/public/js/main.js b/public/js/main.js
+index f9d6a90..e3a5920 100644
+--- a/public/js/main.js
++++ b/public/js/main.js
+@@ -345 +345,8 @@ addEventListener('keydown', (e) => {
+-  if (e.key === 'Escape') { if (document.body.classList.contains('tank')) setTank(false); else hud.closeDrawer(); }
++  if (e.key === 'Escape') {
++    if (document.body.classList.contains('tank')) setTank(false);
++    else {
++      const trigger = hud.drawerTrigger;
++      hud.closeDrawer();
++      if (trigger?.isConnected) trigger.focus();
++    }
++  }

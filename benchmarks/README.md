@@ -38,7 +38,9 @@ python3 -m benchmarks.compare --model "$BENCH_MODEL" --budget 4 --output "$BENCH
 
 **Two upstream fixes to one function.** The humanize negative mixed-number issue and integer rounding are triggered at startup and by a separate later event. See the [humanize replay](../examples/humanize/README.md) for three fixed-budget repetitions, patches, and upstream verification.
 
-For another project, supply a local Git repository, full commit SHA, engine-compatible check configuration, and a JSON event array. The runner adds the first `startup` event. Use `null` for one idle slot and a unique `id`, `kind`, and `message` for each event. Messages arrive only in their own slots. The engine shows names of checks in the same edit scope. To test an undisclosed problem, use neutral IDs and verify that the first prompt does not reveal the later input, answer, or fix. This replay holds the project revision fixed for the experiment.
+For another project, supply a local Git repository, full commit SHA, engine-compatible check configuration, and a JSON event array. The runner adds the first `startup` event. Use `null` for one idle slot and a unique `id`, `kind`, and `message` for each event. Messages arrive only in their own slots. The engine shows names of checks in the same edit scope. To test an undisclosed problem, use neutral IDs and verify that the first prompt does not reveal the later input, answer, or fix.
+
+A custom `--repo` schedule may specify a full Git SHA in an event’s `revision` field. The commit must advance the same history and can change only implementation files within the approved scope. All four groups use the same committed tree at that slot, retain their archived workspaces, and keep counting against their original budgets. The full group follows the revision through the controller and rechecks prior behavior. The no-memory group rebuilds the controller. Match the event’s `kind` in the check’s `on` field so that prompt-only groups can see the same issue. [Linkding revision fixture](../examples/linkding_archive/README.md#compare-four-groups-across-a-source-revision)
 
 ## What each group receives
 
@@ -53,14 +55,19 @@ Prompt-only groups may leave the project unchanged. Any returned edits still pas
 
 The no-memory group uses the same verified tree after round one. Shared calls count against both groups' budgets and execute once. If the first round fails verification, the comparison is marked ineligible and exits nonzero. Model or sandbox failure also leaves the experiment incomplete.
 
+## Compare prior rejection feedback
+
+The four-way comparison rebuilds the engine for its no-memory group and measures the combined effect of that change. The Zod matched experiment keeps the same controller state and independent checks. It varies only whether the next model call receives the recorded rejection. [Zod paired experiment](../examples/zod_json_schema/README.md#compare-access-to-a-previous-rejection)
+
 ## Read results
 
 `result.json` records the starting commit and tree, model and Codex versions, implementation digests, configuration, events, common first-round tree, independent check output after each call, calls per slot, and totals. The saved worktrees are available for further review. A check claiming uncertainty must return an explicit result. If a probe is unavailable or returns unexpected output, the evaluation stops and records the check and output or environment error. That run is excluded from quality comparisons. Inspect the overall and group `status` values before comparing `metrics`. Use `after_first_round_metrics` to compare performance after the shared passing round. A passing check must exit normally and match the exact expected output.
 
 | Metric | How it is counted |
 | --- | --- |
-| `effective_improvements` | Distinct checks that fail at the start and pass at the end. `improved_checks` lists them. Use independent checks for distinct behaviors |
-| `regression_transitions` | Per-call transitions from pass to fail on the retained source. Rejected and reverted attempts remain in call records |
+| `effective_improvements` | Distinct checks that fail at the start of the current source version and pass at the end. `improved_checks` lists them. Use independent checks for distinct behaviors |
+| `regression_transitions` | Per-call pass-to-fail transitions on retained source. Rejected and reverted attempts remain in call records |
+| `external_regression_transitions` | Pass-to-fail transitions when the source changes at a scheduled revision slot. `revision_epochs` lists repairs obtained within each committed version |
 | `repeated_failed_attempts` | Calls that again fix none of the same nonempty set of failed checks on the same visible source |
 | `calls` | The group's actual or shared first-round calls. The budget is a call count with a per-call timeout. It does not measure tokens or price |
 | `human_corrections` | An independent reviewer confirms these per group. The automated report keeps `null` until reviewed |
@@ -78,3 +85,16 @@ Models can return different edits. Repeat the full experiment with the same sett
 The [reference results](reference-results.json) contain pinned revisions, check digests, events, group call counts, and scores. On the report, BeaverLoop, and Mistune tasks, the full loop repaired two checks in two calls per task. The scheduled prompt repaired two in four calls. The no-memory group also repaired two, while one prompt repaired one. The full loop used fewer calls during idle slots on all three tasks. Long-term quality, human effort, and the net benefit of memory need more evidence. Use the event sequence and implementation digests in the JSON when reproducing a run.
 
 The three public reference results retain the implementation digests from their runs. Metrics after round one were recomputed from saved call and check records. On all three tasks, the full and no-memory groups each made one call and found one additional verified fix after the branch point.
+
+### Linkding across a source revision
+
+In one GPT-6.2 Sol run, all four groups repaired overlapping archive requests at startup. The next commit adopted that fix and reintroduced a bulk retry that rewrote timestamps. All groups received the same commit and two frozen application checks.
+
+| Group | Proposals counted | Calls while idle | Fixed the bulk retry after the commit | Final checks |
+| --- | ---: | ---: | --- | ---: |
+| `full` | 2 | 0 | Yes | 2/2 |
+| `no_memory` | 2 | 0 | Yes | 2/2 |
+| `once` | 1 | 0 | No | 1/2 |
+| `scheduled` | 4 | 2 | Yes | 2/2 |
+
+The full and no-memory groups shared the initial call, so the run sent eight requests. The new source and the full group’s final candidate each passed 237 upstream tests. The frozen bulk retry check caught the regression. The no-memory group obtained the same results as the full group in this run. Human corrections await independent review. The [recorded evidence](linkding-revision-results.json) also retains an incomplete exploratory run and its differing validation conditions. The eight saved proposals can be replayed with the documented locked dependencies without calling a model.

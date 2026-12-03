@@ -244,6 +244,256 @@ class DiscoveryTests(unittest.TestCase):
             result = self.run_check(check)
             self.assertEqual(result.returncode, 77, result)
 
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_native_typescript_checks_keep_tests_and_types_out_of_the_edit_scope(self):
+        features = subprocess.check_output(["node", "-p", "process.features.typescript"], text=True)
+        if features.strip() not in {"strip", "transform"}:
+            self.skipTest("requires Node.js with native type stripping enabled")
+        entry = "lib/calc.mts"
+        suite = "tests/calc.test.mts"
+        body = (
+            "import test from 'node:test';\nimport assert from 'node:assert/strict';\n"
+            "import {add} from '../lib/calc.mts';\n"
+            "test('addition', () => { const total: number = add(3, 2); assert.equal(total, 5); });\n"
+        )
+        self.revision({
+            entry: "export function add(a: number, b: number): number { return a - b; }\n",
+            suite: body,
+            "tests/calc.test-d.ts": body,
+            "tests/types.d.mts": "declare type Amount = number;\n",
+            "tests/calc.test.tsx": body,
+            "tests/extensionless.test.mts": body.replace("../lib/calc.mts", "../lib/calc"),
+            "tests/alias.test.mts": body.replace("../lib/calc.mts", "#calc"),
+        })
+        configuration = discover_config(self.repo, "HEAD")
+        self.assertEqual(configuration["allow"], [entry])
+        check, = configuration["checks"]
+        report = inspect_project(self.repo / entry)
+        self.assertEqual(report["entry_candidate_checks"], [check["id"]])
+        self.assertEqual(check["argv"][-1], "./" + suite)
+        original = self.run_check(check)
+        self.assertEqual(original.returncode, 1, original)
+        self.assertTrue(original.stdout.startswith("FAIL addition "), original)
+        self.write(entry, "export function add(a: number, b: number): number { return a + b; }\n")
+        candidate = self.run_check(check)
+        self.assertEqual((candidate.returncode, candidate.stdout), (0, "PASS\n"), candidate)
+        self.write(entry, "enum Amount { One = 1 }; export const add = () => Amount.One;\n")
+        unavailable = self.run_check(check)
+        self.assertEqual(unavailable.returncode, 77, unavailable)
+        self.assertTrue(unavailable.stdout.startswith("UNCONFIRMED "), unavailable)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_native_node_graph_excludes_type_only_modules_and_keeps_value_imports(self):
+        features = subprocess.check_output(["node", "-p", "process.features.typescript"], text=True)
+        if features.strip() not in {"strip", "transform"}:
+            self.skipTest("requires Node.js with native type stripping enabled")
+        logic = "lib/calc.mts"
+        types = "lib/options.mts"
+        direct = "qa/verify-calc.mts"
+        native = "tests/calc.test.mts"
+        inputs = (
+            "import type {\n  Options,\n} from '../lib/options.mts';\n"
+            "import type Display from '@types/ui';\n"
+            "import type * as Formatting from '@types/format';\n"
+            "import {score} from '../lib/calc.mts';\n"
+        )
+        self.revision({
+            logic: (
+                "import type { Threshold } from '@types/settings';\n"
+                "export type { Frame } from '@types/view';\n"
+                "export type * from '@types/report';\n"
+                "export const score = (x: number): number => x + 1;\n"
+            ),
+            types: "export interface Options { minimum: number }\n",
+            direct: "import assert from 'node:assert/strict';\n" + inputs + "assert.equal(score(2), 3);\n",
+            native: (
+                "import test from 'node:test';\nimport assert from 'node:assert/strict';\n"
+                + inputs + "test('score', () => assert.equal(score(2), 3));\n"
+            ),
+            "qa/verify-mixed.mts": (
+                "import assert from 'node:assert/strict';\n"
+                "import {type Options, configure} from '@types/settings';\n" + inputs
+                + "assert.equal(score(2), 3);\n"
+            ),
+            "qa/verify-runtime-type.mts": (
+                "import assert from 'node:assert/strict';\n"
+                "import type from '@types/settings';\n" + inputs + "assert.equal(score(2), 3);\n"
+            ),
+            "qa/verify-side-effect.mts": (
+                "import assert from 'node:assert/strict';\n"
+                "import '@types/settings';\n" + inputs + "assert.equal(score(2), 3);\n"
+            ),
+        })
+        choices = discover_config(self.repo, "HEAD")
+        self.assertEqual(choices["allow"], [logic])
+        checks = choices["checks"]
+        self.assertEqual({check["argv"][-1] for check in checks}, {"./" + direct, "./" + native})
+        report = inspect_project(self.repo / types)
+        self.assertEqual(report["entry_candidate_checks"], [])
+        for check in checks:
+            with self.subTest(check=check["id"]):
+                self.assertEqual(check["edit_paths"], [logic])
+                self.assertEqual(self.run_check(check).stdout, "PASS\n")
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_qa_assertion_scripts_are_discovered_but_only_pass_after_running_an_assertion(self):
+        entry = "lib/total.mjs"
+        suite = "qa/verify-total.mjs"
+        body = (
+            "import {equal} from 'node:assert/strict';\n"
+            "import {total} from '../lib/total.mjs';\n"
+            "console.log('project output', Math.random());\nequal(total(), 4);\n"
+        )
+        commonjs = "qa/verify-total.cjs"
+        commonjs_body = (
+            "const assert = require('node:assert/strict');\n"
+            "const {total} = require('../lib/total.cjs');\n"
+            "assert.equal(total(), 4);\n"
+        )
+        self.revision({
+            entry: "export const total = () => 2;\n",
+            "lib/total.cjs": "exports.total = () => 4;\n",
+            suite: body,
+            commonjs: commonjs_body,
+            "qa/rebuild.mjs": body,
+            "qa/verify-network.mjs": "import 'node:http';\n" + body,
+        })
+        report = inspect_project(self.repo / entry)
+        checks = discover_config(self.repo, "HEAD")["checks"]
+        self.assertEqual({check["argv"][-1] for check in checks}, {"./" + suite, "./" + commonjs})
+        esm, = [check for check in checks if check["argv"][-1] == "./" + suite]
+        cjs, = [check for check in checks if check["argv"][-1] == "./" + commonjs]
+        self.assertEqual(report["entry_candidate_checks"], [esm["id"]])
+        self.assertIn(suite, report["test_files"])
+        self.assertEqual(esm["edit_paths"], [entry])
+        self.assertEqual(self.run_check(cjs).stdout, "PASS\n")
+        initial = self.run_check(esm)
+        self.assertEqual(initial.returncode, 1, initial)
+        self.assertTrue(initial.stdout.startswith("FAIL "), initial)
+        repeat = self.run_check(esm)
+        self.assertEqual((initial.stdout, initial.stderr), (repeat.stdout, repeat.stderr))
+        self.write(entry, "export const total = () => 4;\n")
+        repaired = self.run_check(esm)
+        self.assertEqual((repaired.returncode, repaired.stdout), (0, "PASS\n"), repaired)
+        self.assertEqual(repaired.stderr, "")
+        for modified in (
+            body.replace("equal(total(), 4);", "if (false) equal(total(), 4); console.log('PASS');"),
+            body.replace("equal(total(), 4);", "try { equal(total(), 5); } catch {}"),
+            body.replace("equal(total(), 4);", "throw new TypeError('bad fixture');"),
+            body.replace("../lib/total.mjs", "../lib/missing.mjs"),
+        ):
+            self.write(suite, modified)
+            unavailable = self.run_check(esm)
+            self.assertEqual(unavailable.returncode, 77, unavailable)
+            self.assertTrue(unavailable.stdout.startswith("UNCONFIRMED "), unavailable)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_native_qa_assertion_fails_reproducibly_without_a_package_module_type(self):
+        features = subprocess.check_output(["node", "-p", "process.features.typescript"], text=True)
+        if features.strip() not in {"strip", "transform"}:
+            self.skipTest("requires Node.js with native type stripping enabled")
+        self.revision({
+            "package.json": "{}\n",
+            "lib/total.ts": "export const total: number = 2;\n",
+            "qa/verify-total.ts": (
+                "import assert from 'node:assert/strict';\n"
+                "import {total} from '../lib/total.ts';\n"
+                "assert.equal(total, 4);\n"
+            ),
+        })
+        check, = discover_config(self.repo, "HEAD", entry="lib/total.ts")["checks"]
+        first, repeat = (self.run_check(check), self.run_check(check))
+        self.assertEqual(first.returncode, 1, first)
+        self.assertTrue(first.stdout.startswith("FAIL "), first)
+        self.assertEqual((first.stdout, first.stderr), (repeat.stdout, repeat.stderr))
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_selected_node_entry_has_direct_and_indirect_tests_without_expanding_default_scope(self):
+        entry = "lib/total.mjs"
+        suite = (
+            "import test from 'node:test';\nimport assert from 'node:assert/strict';\n"
+            "import {total} from '../lib/total.mjs';\n"
+            "test('total', () => assert.equal(total(1, 2), 3));\n"
+        )
+        sources = {
+            entry: "export function total(a, b) {return a + b;}\n",
+            "lib/checkout.mjs": "export {total} from './total.mjs';\n",
+            "tests/input.mjs": "export const values = [1, 2];\n",
+            "tests/total.test.mjs": suite,
+            "tests/checkout.test.mjs": suite.replace("../lib/total.mjs", "../lib/checkout.mjs").replace(
+                "test('total'", "import {values} from './input.mjs';\ntest('total'"
+            ).replace("total(1, 2)", "total(...values)"),
+        }
+        self.revision(sources)
+        config = discover_config(self.repo, "HEAD")
+        self.assertEqual(config["allow"], ["lib/checkout.mjs", entry])
+        default = {check["argv"][-1]: check for check in config["checks"]}
+        self.assertEqual(default["./tests/checkout.test.mjs"]["edit_paths"], ["lib/checkout.mjs"])
+        scoped = discover_config(self.repo, "HEAD", entry=entry)
+        report = inspect_project(self.repo / entry)
+        self.assertEqual(report["entry_candidate_checks"], [check["id"] for check in scoped["checks"]])
+        self.assertEqual(len(scoped["checks"]), 2)
+        self.assertEqual(scoped["allow"], [entry])
+        for check in scoped["checks"]:
+            with self.subTest(check=check["id"]):
+                self.assertEqual(check["edit_paths"], [entry])
+                self.assertFalse(editable("tests/input.mjs", scoped, check))
+                self.assertEqual(self.run_check(check).stdout, "PASS\n")
+        self.write(entry, "export function total(a,b) { return a-b; }\n")
+        self.assertEqual([self.run_check(check).returncode for check in scoped["checks"]], [1, 1])
+
+    def test_offline_node_trial_rejects_transitive_network_or_second_test_entry(self):
+        suite = NODE_TEST.replace("../lib/calc.cjs", "./fixture.cjs")
+        files = {
+            "lib/calc.cjs": "exports.add = (a,b) => a+b;\n",
+            "tests/calc.test.cjs": suite,
+            "tests/other.test.cjs": "throw 'do not import other test files';\n",
+        }
+        for problem, reason in (
+            ("require('./other.test.cjs');\n", "unsupported import './other.test.cjs'"),
+            ("require('node:http');\n", "unsupported import 'node:http'"),
+            ("fetch('https://example.invalid');\n", "matches the automatic discovery exclusion for 'fetch'"),
+        ):
+            with self.subTest(problem=problem):
+                self.revision({**files, "tests/fixture.cjs": problem + "module.exports = require('../lib/calc.cjs');\n"})
+                report = inspect_project(self.repo / 'lib/calc.cjs')
+                self.assertEqual(report["entry_candidate_checks"], [])
+                for field in ("discovery_note", "entry_discovery_note"):
+                    self.assertIn("'tests/calc.test.cjs'", report[field])
+                    self.assertIn("'tests/fixture.cjs'", report[field])
+                    self.assertIn(reason, report[field])
+
+    def test_inspect_explains_why_a_reported_node_test_was_not_selected(self):
+        self.revision({
+            "index.js": "export default value => value;\n",
+            "test.js": (
+                "import process from 'node:process';\n"
+                "import test from 'node:test';\n"
+                "import value from './index.js';\n"
+                "test('clock reading', () => { process.hrtime.bigint(); value(1); });\n"
+            ),
+        })
+        report = inspect_project(self.repo / "index.js")
+        self.assertEqual(report["test_files"], ["test.js"])
+        self.assertEqual(report["entry_candidate_checks"], [])
+        for field in ("discovery_note", "entry_discovery_note"):
+            self.assertIn("'test.js': matches the automatic discovery exclusion for 'process'", report[field])
+            self.assertIn("node --test", report[field])
+            self.assertIn("--config", report[field])
+
+        self.revision({
+            "index.js": "export default value => value;\n",
+            "test.js": (
+                "// process this value\n"
+                "import test from 'node:test';\n"
+                "import value from './index.js';\n"
+                "test('same value', () => value(1));\n"
+            ),
+        })
+        report = inspect_project(self.repo / "index.js")
+        self.assertEqual(report["entry_candidate_checks"], [])
+        self.assertIn("matches the automatic discovery exclusion for 'process'", report["entry_discovery_note"])
+
     def test_many_unsupported_test_files_do_not_hide_a_supported_check(self):
         files = {f"tests/test_{number:02}.py": "import pytest\n" for number in range(40)}
         files["tests/test_working.py"] = PYTHON_TEST

@@ -18,7 +18,7 @@ A good prompt can produce one useful pass. Starting in round two, the product mu
 | --- | --- | --- |
 | First use | Enable the plugin or skill in the coding assistant. Select the edit scope, budget, and pending-review limit of three rounds by default. The system creates an isolated worktree and explains whether full isolation or read-only verification is available. | Check ports, test configuration, and write isolation. Run fully isolated verification when ready. If a dependency such as an isolated database is missing, use read-only verification and unit-test coverage and list the minimum setup needed. |
 | Autonomous rounds | The current assistant and workspace show findings, changes, before-and-after evidence, and whether the loop continues or waits. | Discover, reproduce, freeze the check, propose in an isolated worktree, verify read-only, and retain regressions. Start the next round with concise context. Each round is independently reversible and becomes one commit on explicit export after review. |
-| Review and feedback | Accept a round, export for merge, or reject a round with a reason such as keeping a page deliberately minimal. | Keep accepted changes and regressions. Remove a rejected middle round, replay and retest later rounds, and carry the rejection reason into future decisions. |
+| Review and feedback | Accept a round, export for merge, or reject a round with a reason such as keeping a page deliberately minimal. | Replay and retest later edits, including independent edits to the same text file. Rebuild the diff and preview for retained rounds. Block conflicting edits or failed checks. If an original check cannot run, keep the current decisions and files until it can be verified. Carry the review reason into future decisions within its scope. |
 | Waiting | Show whether checks passed with no new signal, the review queue is full, repeated failures are cooling down, or the budget is exhausted. | Wait quietly for changes, failures, or feedback. When the model budget is exhausted, retain signals that need proposals and continue independent offline checks where possible. |
 | Authorization changes or interruption | Change the goal, pause, resume, or revoke permission. | On restart, reconcile the worktree, unfinished rounds, and remote branches. Resume from verified state and reuse the existing PR for the same change. |
 
@@ -53,9 +53,9 @@ flowchart TD
 
 Users can describe a business goal or provide an accessible product or project entry point. BeaverLoop reads entry points, tests, project conventions, and confirmed preferences. It identifies the main task and builds repeatable checks from observations. A selected focus affects investigation order. Cross-layer issues still follow real requests, data, and dependencies to their root cause. Record confirmed observations and outstanding checks when an account, test data, or isolation is missing.
 
-For a committed local entry file, read-only diagnosis records the file, project, and commit. Candidate checks become evidence after execution.
+For a committed local entry file, read-only diagnosis records the file, project, and commit. Start a trial with the same file path and business goal from any working directory. Verify that the controller uses that checkout and the file's edit scope. An existing trial for another entry requires a separate state directory. When the only missing condition is a check, restarting the controller retries discovery at the recorded revision. Discovering a check or adding the first independent check activates the selected scope and reuses the original signals in the same worktree. Reading status alone leaves the trial state intact. A later revision that removes the entry holds signals until the same entry returns. For a selected Python file without a direct test, consider pytest suites linked through short committed import chains. Confirm that cases call the file at runtime. A repair proposal for that file requires a failing case that calls it. Candidate checks become evidence after execution.
 
-Focus and edit permission are separate. Focus determines where to look first and which conventions and verification methods to load. Edits stay within authorized paths and isolation. If a required cross-layer change exceeds that scope, keep the findings and candidate. Every round records the baseline, environment, check conditions, results, and decision. An independent pass is required before marking a result verified and adding it to regressions. Model switches read the same confirmed design direction and historical checks. Add newly discovered behavior to the current trial under a unique check ID. Keep the original contract, scope, and passing regressions on the next candidate.
+Focus and edit permission are separate. Focus determines where to look first and which conventions and verification methods to load. Edits stay within authorized paths and isolation. If a required cross-layer change exceeds that scope, keep the findings and candidate. Every round records the baseline, environment, check conditions, results, and decision. An independent pass is required before marking a result verified and adding it to regressions. Model switches read the same confirmed design direction and historical checks. Add newly discovered behavior to the current trial under a unique check ID. Keep the original contract, scope, and passing regressions on the next candidate. On a new commit, reuse a completed pass for automatic handoff signals on that same baseline. New feedback and checks that still need evidence go through verification. Record known verifier changes after a fresh pass and distinguish an initial handoff failure from its current reproduction status.
 
 ### When the loop acts and when it waits
 
@@ -64,9 +64,9 @@ Focus and edit permission are separate. Focus determines where to look first and
 3. **Use the appropriate acceptance path.** Objective checks cover defects, deduplication, and measured performance. When they pass, the loop can continue. For visual or interaction decisions, provide one or two runnable comparisons, check that core behavior still works, and let the user choose before iterating further on that area.
 4. **Start each round with fresh context and carry four kinds of project knowledge.** The controller supplies a concise project map, candidate, frozen checks, and confirmed constraints to a new task or headless session.
    - **Project map.** Entry points, startup and test commands, module responsibilities, and fragile areas evolve with committed source.
-   - **Regressions.** Passing reproduction checks become later acceptance checks. If a commit changes the basis for a check, preserve the old result and mark it for re-verification. A check that passes again on committed source must protect later candidates, even when the current round needed no patch.
+   - **Regressions.** Passing reproduction checks become later acceptance checks. If a commit changes the basis for a check, preserve the old result and mark it for re-verification. A check that passes on committed source protects later candidates across signals, even when the check needed no patch.
    - **Candidates and failure fingerprints.** Two failed attempts on the same root cause enter a cooldown. A related source change or new evidence can make it eligible again.
-   - **User preferences and constraints.** Accepted or rejected proposals supply project-specific rules for later triage. A rejected area remains excluded across revisions, and other areas can still receive proposals.
+   - **User preferences and constraints.** Record the user's explicit visual review reason with the source commit, round, check, and area. Proposals receive reasons for their own area, including after a model or source change. A rejected area remains excluded across revisions, and other areas can still receive proposals.
 5. **Enforce four limits.** Cap pending reviews at three by default, cool down repeated failures, pause oscillation when attempts repeatedly touch the same files or break old checks, and enforce per-round and daily usage limits.
 
 ## 4. First-release scope
@@ -80,6 +80,8 @@ Start with **web apps, API services, and command-line tools**. Mini programs and
 | Performance and waiting | Cold starts, slow queries and endpoints, missing progress, or cancellation and recovery for long jobs | Objective path. Compare repeated measurements with the same input. The improvement must exceed expected variability and preserve results. |
 | Usability and interaction | Missing loading, empty or error states, obscured content, lost keyboard focus, and effort navigating long pages | Review path. Verify core interaction and visibility, then provide one or two comparisons. Start with existing project conventions and general usability checks. |
 | Maintainability | Repeated rules, cyclic dependencies, or test obstacles revealed by real changes | Scoped objective path. Protect current regressions and measure an improvement such as fewer duplicated decisions or files touched by a follow-up change. |
+
+A command can declare that its test server and client require isolated loopback. On Linux, run both inside one read-only verification snapshot with a private network namespace. Report a missing environment as unconfirmed, and require a reproducible assertion before proposing source edits.
 
 ### Four focus areas, one loop
 
@@ -140,8 +142,8 @@ Verify five kinds of behavior, including quiet operation, containment, and recov
    - Two failures on one cause enter cooldown. Replaying the same conditions does not retry until the related code or evidence changes.
    - Create coupled regressions where fixing one breaks the other. Verify the loop pauses at the oscillation threshold and requests review.
 5. **Quiet idle periods and resumption**
-   - Run multiple scheduled checks on a passing fixture with no new signal. Verify zero unnecessary changes and proposals.
-   - Interrupt a trial during editing, before verification, or while waiting. On restart, reconcile the worktree and state and resume without repeating completed steps.
+   - Run multiple scheduled checks on a passing fixture with no new signal. Verify zero unnecessary changes and proposals. A restart while budget or the selected assistant is unavailable should reuse unchanged failure evidence.
+   - Interrupt a trial during editing, before verification, or while waiting. On restart, reconcile the worktree and state and resume without repeating completed steps. A proposal saved before path validation should resume independent verification without another model call.
 
 ### Cross-layer pilot
 
@@ -169,9 +171,15 @@ Use the same assistant, model, baseline, tool permissions, and budget for two pu
 Outside contributors can replay the same public baselines. If the loop fails to outperform scheduled prompts consistently from round two onward, strengthen reproduction and regressions before expanding scope.
 
 
+The Linkding revision benchmark gives all groups the same post-adoption commit. It reports the bulk regression introduced by that commit separately from candidate regressions. The full and no-memory groups made two proposals apiece, while the scheduled group made four. These data come from one model run across revisions. Human corrections await independent review. [Recorded results and reproduction](benchmarks/README.md#linkding-across-a-source-revision)
+
+A matched Zod experiment held the controller and verification fixed and varied whether the model saw one earlier rejection. In two pairs, each group repaired the issue in one call per pair. All four candidates passed the same 170 upstream checks. The incremental benefit in this case remains unobserved. [Method and evidence](examples/zod_json_schema/README.md#compare-access-to-a-previous-rejection)
+
+On Agent Town’s report drawer, two trials switched from GPT-6.2 Sol to GPT-6.1 Sol and passed the same opening and closing focus checks. A later browser check caught focus theft when the drawer was already closed. The trial with design references passed and the one without them was rejected after the added guard reproduced the problem. One pair leaves the general benefit of references unverified. [Recorded workflow and replay](examples/agent_town_replay/README.md#replay-keyboard-focus-in-the-report-drawer)
+
 ## 9. Verified capabilities and remaining acceptance work
 
-Requirements version v0.5. The product release described here is v0.3.5. Later stages require verification in their own environments.
+Requirements version v0.5. The evidence below includes public releases and local release candidates. Verify later stages in their own environments. [Published versions](https://github.com/yuyongyan29-dev/beaverloop/releases)
 
 | Area | Verified | Still to verify |
 | --- | --- | --- |
@@ -191,6 +199,10 @@ Structure mode also verifies a form of import decoupling. When a consumer import
 A targeted retry-lesson comparison used the same GPT‑6.2 Sol with Codex and Pi. Report trials dropped from three to two calls in both hosts. All four runs passed. At the same Linkding single-item starting fix, both settings used one call and passed single and bulk checks. Each setting ran once. [Recorded comparison](https://github.com/yuyongyan29-dev/beaverloop/pull/48)
 
 pytest trials discover defects from committed tests. Startup records case IDs and actual inputs by file. Candidates must complete the same frozen cases. Report skips, expected failures, missing dependencies, and interruptions explicitly. In the pinned sqlparse replay, two rounds fixed grouping and transaction splitting. The second kept the first regression. Independent upstream tests moved from 477 passes and 3 failures to 480 passes, with the same two expected failures and one unexpected pass. BeaverLoop used the same path to fix missing inherited tests and reduce discovery complexity while keeping classification checks. [Replay and upstream cases](examples/sqlparse/README.md)
+
+When an installed pytest verifier changes, a bound Codex session should request revalidation even with an empty queue. On the same project snapshot, preserve reviewed rounds, the edit boundary, and the frozen cases and inputs. If a new project revision is eligible, first follow the existing source handoff. When the committed project tree is identical, revalidate reviewed edits together in the successor before retaining their review. A failed revalidation or a changed review criterion leaves the original edits and reviews in their history worktree. An incomplete check stays unconfirmed and should not generate a repeated request for the same verifier, trial snapshot, and UTC date.
+
+Automatic discovery can run self-contained TypeScript `node:test` suites against explicit relative module imports on supported Node.js versions. Direct and indirect relative imports may connect the selected implementation to a test. Explicit whole type-only imports and re-exports do not require a runtime module or widen the edit scope. The selected entry is the edit boundary, and helpers and assertions remain frozen. A project-wide check can edit its directly imported implementation files. Unsupported syntax and a missing runtime are inconclusive. Native execution checks behavior. A committed standalone `qa/verify-*` script qualifies if it uses synchronous `node:assert/strict` methods and has a supported offline import graph. The runner distinguishes a completed assertion, an escaping assertion failure, and incomplete execution. Type-checking and suites that need a build step or dependencies use the project-defined verifier.
 
 The [Zod TypeScript pilot](examples/zod_json_schema/) uses pinned source and external verification. Round one fixes empty tuple export. Round two comes from an actual wrong string format in the candidate and reruns the tuple check. The two rounds used two model calls. The same upstream suite passed 166, 169, then 170 out of 170 cases. The work ran locally in isolated worktrees. Public replay also rejects a candidate that fixes strings while breaking tuples and independently verifies both exported commits.
 

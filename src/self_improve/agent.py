@@ -33,13 +33,25 @@ TEXT_HOST_FLAGS = {
 }
 
 
+class ProposalSource(TypedDict):
+    host: str
+    model: str | None
+
+
 @dataclass(frozen=True)
 class CommandProposer:
     executable: str
     propose: Proposer
+    model: str | None = None
 
     def __call__(self, context: dict[str, object], timeout: float) -> Proposal:
         return self.propose(context, timeout)
+
+
+def proposal_source(propose: Proposer) -> ProposalSource | None:
+    if isinstance(propose, CommandProposer):
+        return {"host": propose.executable, "model": propose.model or None}
+    return None
 
 
 def missing_proposal_host(propose: Proposer) -> str | None:
@@ -80,6 +92,7 @@ PROPOSAL_PROMPT = (
     "the original indentation and its new text. Use empty old text only for a new file. "
     "Keep behavior guarded by existing checks. Return no edits if a fix is not justified. Never remove "
     "functionality just to satisfy a check. Summarize the code change only. "
+    "Use review_feedback, when present, to preserve the user's design decisions for the current visual area. "
     "The controller independently runs the verification. Do not call tools.\n"
 )
 
@@ -179,7 +192,7 @@ def validated_proposal(context: dict[str, object], data: object) -> Proposal:
 
 def host_proposer(host: str, model: str | None) -> Proposer:
     if host == "codex":
-        return CommandProposer(host, codex_proposer(model))
+        return CommandProposer(host, codex_proposer(model), model)
     if host not in TEXT_HOST_FLAGS:
         raise LoopError(f"Unsupported proposal host: {host}")
 
@@ -233,7 +246,7 @@ def host_proposer(host: str, model: str | None) -> Proposer:
             output.seek(0)
             return validated_proposal(context, json.load(output))
 
-    return CommandProposer(host, propose)
+    return CommandProposer(host, propose, model)
 
 
 def apply_edits(sources: Mapping[str, str], edits: list[Edit]) -> dict[str, str]:

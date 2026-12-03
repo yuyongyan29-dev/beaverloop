@@ -1,20 +1,31 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
 
-from self_improve.cli import _queue_daily_check, main
+from self_improve.check_evidence import (
+    covered_handoff_check,
+    excerpt,
+    probe_fingerprint,
+    probe_text,
+)
+from self_improve.cli import _queue_daily_check, _remember_started_installation, main, start, watch
 from self_improve.engine import Engine, now
 from self_improve.maintenance_delivery import FILE as CLEANUP_RECEIPT
 from self_improve.maintenance_feed import FILE as MAINTENANCE_RECEIPT
 from self_improve.project import LoopError, git, write_json
+from self_improve.revision_replay import _matches_reviewed_failure
 from self_improve.sandbox import ProbeResult
 from self_improve.updates import (
     _inherit_signals,
+    _refresh,
+    active_trial,
     daily_check_recorded,
     observe_revision,
     refresh_trial,
@@ -59,6 +70,164 @@ class RevisionTests(unittest.TestCase):
             return ProbeResult(0, result, "")
 
         self.enterContext(patch.object(Engine, "check", side_effect=verify))
+
+    def test_changed_tail_reopens_cooled_failure_without_losing_the_previous_diagnostic(self):
+        shared_log = "The independent verification step completed.\n" * 110
+        proposals = []
+
+        def verify(snapshot, check, settings):
+            if (snapshot / "value").read_text() == "fixed":
+                return ProbeResult(0, "fixed", "")
+            detail = (snapshot / "guard.py").read_text()
+            return ProbeResult(1, shared_log + "Observed an incorrect value", shared_log + detail)
+
+        def propose(context, _timeout):
+            proposals.append(context)
+            value = "fixed" if len(proposals) == 3 else "another invalid value"
+            return {"summary": "Correct the value", "files": {"value": value}}
+
+        with patch.object(Engine, "check", side_effect=verify):
+            for event in ("first", "second", "unchanged"):
+                self.engine.signal(event, "example", "Reproduce the failure.")
+                while self.engine.step(propose):
+                    pass
+            self.assertEqual(len(proposals), 2)
+            self.assertEqual(self.engine.load()["rounds"], [])
+
+            (self.repo / "guard.py").write_text("A new verifier diagnosis after the same log prefix")
+            revision = self.commit("Update the diagnosis without changing the editable source")
+            child = observe_revision(self.engine)
+            self.assertIsNotNone(child)
+            child.signal("new-diagnosis", "example", "Reproduce the updated diagnosis.")
+            while child.step(propose):
+                pass
+        with self.subTest("the next attempt receives both diagnostic tails"):
+            self.assertIn("Observed an incorrect value", proposals[1]["previous_failure"])
+            self.assertIn("# frozen verifier", proposals[1]["previous_failure"])
+        with self.subTest("the new committed diagnosis can reopen the cooled candidate"):
+            self.assertEqual(len(proposals), 3)
+            self.assertIn("A new verifier diagnosis", proposals[2]["observed"])
+            self.assertIsNone(proposals[2]["previous_failure"])
+            self.assertEqual(child.status()["base"], revision)
+            self.assertEqual(child.status()["check_evidence"]["value"]["outcome"], "passed")
+            self.assertEqual((self.repo / "value").read_text(), "base")
+
+    def test_short_failure_keeps_cooldown_from_older_saved_trials(self):
+        source = hashlib.sha256(json.dumps({"value": "base"}, sort_keys=True).encode()).hexdigest()
+        evidence = hashlib.sha256(b"exit 0\nstdout: base\nstderr: ").hexdigest()
+        state = self.engine.load()
+        state["failures"][f"value:{source}:{evidence}"] = 2
+        self.engine.save(state)
+        self.engine.signal("repeated", "example", "The same output still fails.")
+        while self.engine.step(lambda *_: self.fail("The stored cooldown was reset.")):
+            pass
+        self.assertEqual(self.engine.status()["agent_calls_today"], 0)
+
+    def test_watcher_only_locks_the_active_trial_after_multiple_revisions(self):
+        visits = []
+
+        def step(trial, _propose):
+            visits.append((trial, [earlier.running() for earlier, _ in visits] + [trial.running()]))
+            if len(visits) == 4:
+                (trial.directory / "stop.requested").touch()
+            else:
+                (self.repo / "value").write_text(f"revision-{len(visits)}")
+                self.commit(f"advance {len(visits)}")
+            return True
+
+        with (
+            patch.object(Engine, "step", step),
+            patch("self_improve.cli.time.monotonic", side_effect=range(100, 400, 20)),
+        ):
+            watch(self.engine, self.engine.directory / "stop.requested")
+
+        self.assertEqual(len({trial.directory for trial, _ in visits}), 4)
+        self.assertEqual([locks for _, locks in visits], [[False] * i + [True] for i in range(4)])
+        self.assertTrue(all(not trial.running() for trial, _ in visits))
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+
+    def test_only_starting_from_source_can_replace_the_recorded_installation(self):
+        state = self.engine.load()
+        state["controller_installation"] = "a" * 64
+        self.engine.save(state)
+        with contextlib.chdir(self.engine.worktree):
+            _remember_started_installation(self.engine, "b" * 64, replace=True)
+        self.assertEqual(self.engine.load(), state)
+        with contextlib.chdir(self.repo):
+            _remember_started_installation(self.engine, "b" * 64, replace=True)
+        self.assertEqual(self.engine.load(), {**state, "controller_installation": "b" * 64})
+        self.assertTrue((self.engine.inbox / "startup.json").is_file())
+
+    def test_start_detects_a_watcher_that_immediately_moves_to_the_successor(self):
+        (self.repo / "value").write_text("new")
+        self.commit("advance")
+        stop = self.engine.directory / "stop.requested"
+
+        def spawn(*_args, **_kwargs):
+            successor = observe_revision(self.engine)
+            self.enterContext(successor.controller("watcher"))
+            return process
+
+        output = io.StringIO()
+        with (
+            patch("self_improve.cli.subprocess") as subprocess,
+            contextlib.redirect_stdout(output),
+        ):
+            process = subprocess.Popen.return_value
+            process.pid = 123
+            process.poll.return_value = 1
+            subprocess.Popen.side_effect = spawn
+            start(self.engine, stop)
+        self.assertIn("Controller started (PID 123).", output.getvalue())
+
+    def test_stop_during_an_intermediate_handoff_reaches_the_next_worktree(self):
+        (self.repo / "value").write_text("second")
+        self.commit("second")
+        second = observe_revision(self.engine)
+        (self.repo / "value").write_text("third")
+        third_sha = self.commit("third")
+        visited = []
+
+        def request_during_handoff(*args, **kwargs):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["--state", str(self.engine.directory), "stop"]), 0)
+            return _refresh(*args, **kwargs)
+
+        def step(trial, _propose):
+            visited.append(trial.directory)
+            (trial.directory / "stop.requested").touch()
+            return True
+
+        with (
+            patch("self_improve.updates._refresh", side_effect=request_during_handoff),
+            patch.object(Engine, "step", step),
+            patch("self_improve.cli.time.monotonic", side_effect=range(100, 400, 20)),
+        ):
+            watch(self.engine, self.engine.directory / "stop.requested")
+        successor = active_trial(second)
+        self.assertEqual(successor.load()["base"], third_sha)
+        self.assertEqual(visited, [])
+        self.assertTrue((successor.directory / "stop.requested").is_file())
+        self.assertFalse(successor.running())
+
+    def test_stop_follows_a_handoff_completed_after_the_cli_selects_a_trial(self):
+        (self.repo / "value").write_text("second")
+        second_sha = self.commit("second")
+
+        def advance_after_selecting(engine):
+            selected = active_trial(engine)
+            observe_revision(selected)
+            return selected
+
+        with (
+            patch("self_improve.cli.active_trial", side_effect=advance_after_selecting),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(main(["--state", str(self.engine.directory), "stop"]), 0)
+        successor = active_trial(self.engine)
+        self.assertEqual(successor.load()["base"], second_sha)
+        self.assertTrue((successor.directory / "stop.requested").is_file())
+        self.assertFalse((self.engine.directory / "stop.requested").exists())
 
     def test_first_proposal_after_handoff_receives_prior_verified_decisions_offline(self):
         decision = {
@@ -188,6 +357,80 @@ class RevisionTests(unittest.TestCase):
             self.assertIn(f"Goal: {goal}", output.getvalue())
         start.assert_called_once()
 
+    def test_start_from_committed_entry_uses_its_checkout_and_scope(self):
+        entry = self.repo / "task.py"
+        entry.write_text("def reply():\n    return 'one'\n")
+        (self.repo / "test_task.py").write_text(
+            "import unittest\nfrom task import reply\n\n"
+            "class ReplyTest(unittest.TestCase):\n"
+            "    def test_reply(self):\n"
+            "        self.assertEqual(reply(), 'one')\n"
+        )
+        base = self.commit("Add a committed entry and its offline test")
+        goal = "Return one response for a repeated request."
+        with (
+            contextlib.chdir(self.root),
+            patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "default-state")}),
+            patch("self_improve.cli.start") as launch,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(main(["start", str(entry), "--goal", goal, "--focus", "backend"]), 0)
+            trial = launch.call_args.args[0]
+            self.assertIn(str(self.repo), output.getvalue())
+            self.assertEqual(main(["--state", str(trial.directory), "status"]), 0)
+            with contextlib.chdir(self.repo):
+                self.assertEqual(main(["status", "--summary"]), 0)
+        launch.assert_called_once()
+        state = trial.load()
+        self.assertEqual(state["base"], base)
+        self.assertEqual(state["repo"], str(self.repo))
+        self.assertEqual(state["selected_entry"], "task.py")
+        self.assertEqual(state["settings"]["allow"], ["task.py"])
+        self.assertEqual(state["settings"]["goal"], goal)
+        self.assertEqual(state["focus"], "backend")
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+
+    def test_start_with_named_state_refuses_a_different_entry_or_checkout(self):
+        named = self.root / "named"
+        other = self.root / "other"
+        git(self.root, "clone", "--quiet", str(self.repo), str(other))
+        launch_args = ["--state", str(named), "start"]
+        with (
+            contextlib.chdir(self.root),
+            patch("self_improve.cli.start") as launch,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(io.StringIO()) as error,
+        ):
+            self.assertEqual(main(launch_args), 1)
+            self.assertIn("has not been initialized", error.getvalue())
+            self.assertFalse(named.exists())
+            self.assertEqual(main([*launch_args, str(self.repo / "value")]), 0)
+            self.assertIn("Inspection-only trial:", output.getvalue())
+            self.assertIn("configure --add-check <file>", output.getvalue())
+            before = (named / "state.json").read_bytes()
+            self.assertEqual(main([*launch_args, str(self.repo / "guard.py")]), 1)
+            self.assertIn("different entry", error.getvalue())
+            guard = self.repo / "guard.py"
+            guard.unlink()
+            guard.mkdir()
+            error.truncate(0)
+            error.seek(0)
+            self.assertEqual(main([*launch_args, str(guard)]), 1)
+            self.assertIn("different entry", error.getvalue())
+            new_entry = self.repo / "new.py"
+            new_entry.write_text("enabled = True\n", encoding="utf-8")
+            self.commit("Add a different committed entry")
+            new_entry.unlink()
+            new_entry.mkdir()
+            error.truncate(0)
+            error.seek(0)
+            self.assertEqual(main([*launch_args, str(new_entry)]), 1)
+            self.assertIn("different entry", error.getvalue())
+            self.assertEqual(main([*launch_args, str(other / "value")]), 1)
+            self.assertIn("different checkout", error.getvalue())
+        launch.assert_called_once()
+        self.assertEqual((named / "state.json").read_bytes(), before)
+
     def test_goal_survives_handoff_when_checks_become_available(self):
         engine = Engine(self.root / "initial-inspection")
         goal = "Return one response for a repeated request."
@@ -275,6 +518,100 @@ class RevisionTests(unittest.TestCase):
         self.assertFalse(ready.signal("retry-report", "feedback", "Duplicate delivery"))
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
 
+    def test_first_check_resumes_the_same_selected_entry_and_survives_revisions(self):
+        entry = "entry[old].py"
+        source = self.repo / entry
+        source.write_text("def reply():\n    return 'twice'\n")
+        self.commit("Add the entry without an automatic check")
+        trial = Engine(self.root / "entry-with-signal")
+        trial.initialize(source, None, "HEAD", goal="Reply exactly once.", focus="backend")
+        trial.signal("retry-report", "feedback", "A retry returns two replies.")
+        original = next(event for event in trial.events(trial.load()) if event["id"] == "retry-report")
+        reason = trial.status()["inspection_only"]
+        self.assertTrue(reason)
+        summary_args = ["--state", str(trial.directory), "status", "--summary"]
+        self.assertEqual(self.project_command(*summary_args).count(reason), 1)
+        self.assertFalse(trial.step(lambda *_: self.fail("inspection started a proposal")))
+        waiting_summary = self.project_command(*summary_args)
+        self.assertEqual(waiting_summary.count(reason), 1)
+        self.assertIn("Signals stay queued until checks are available.", waiting_summary)
+        self.assertIn("Pending signals: 2.", waiting_summary)
+        legacy = trial.load()
+        legacy["processed"] = ["startup", "retry-report"]
+        trial.save(legacy)
+        directory = trial.directory
+        check = self.root / "entry-check.json"
+        check.write_text(json.dumps({
+            "id": "reply-once",
+            "argv": ["python3", "-I", "-B", "-c",
+                     f"import runpy; assert runpy.run_path({entry!r})['reply']() == 'once'; print('PASS')"],
+            "stdout": "PASS\n",
+            "on": ["startup", "feedback"],
+        }))
+
+        diagnostic = Engine(self.root / "whole-project-diagnosis")
+        diagnostic.initialize(self.repo, None, "HEAD")
+        with self.assertRaisesRegex(LoopError, "approved edit scope"):
+            diagnostic.add_check(check)
+        self.assertTrue(diagnostic.status()["inspection_only"])
+        self.assertEqual(diagnostic.load()["settings"]["allow"], [])
+
+        args = ["--state", str(directory), "configure", "--add-check", str(check)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(args), 0)
+        self.assertFalse(trial.status()["inspection_only"])
+        self.assertNotIn(reason, self.project_command(*summary_args))
+        self.assertEqual(trial.status()["goal"], "Reply exactly once.")
+        self.assertEqual(trial.status()["focus"], "backend")
+        self.assertEqual(trial.status()["pending_signals"], 2)
+        self.assertEqual(trial.load()["settings"]["allow"], ["entry[[]old].py"])
+        seen = []
+        fixed = "def reply():\n    return 'once'\n"
+
+        def verify(snapshot, contract, settings):
+            self.assertEqual(contract["id"], "reply-once")
+            return (ProbeResult(0, "PASS\n", "") if (snapshot / entry).read_text() == fixed
+                    else ProbeResult(1, "FAIL two replies\n", ""))
+
+        def propose(context, timeout):
+            seen.append(context["signal"])
+            self.assertEqual(list(context["sources"]), [entry])
+            return {"summary": "Reply once", "files": {entry: fixed}}
+
+        with patch.object(Engine, "check", side_effect=verify):
+            while trial.step(propose):
+                pass
+        self.assertEqual(seen, [original], trial.status()["latest_attempts"])
+        self.assertEqual(trial.status()["rounds"][0]["verified_checks"], ["reply-once"])
+        self.assertEqual(trial.status()["pending_signals"], 0)
+        self.assertEqual(trial.status()["state_directory"], str(directory))
+        self.assertNotEqual(source.read_text(), fixed)
+        trial.review(1, None)
+
+        source.unlink()
+        self.commit("Retire the selected entry")
+        with patch.object(Engine, "check", side_effect=AssertionError("no check without the entry")):
+            retired = observe_revision(trial)
+        self.assertIsNotNone(retired)
+        self.assertIn("not a regular file", retired.status()["inspection_only"])
+        with self.assertRaisesRegex(LoopError, "not a regular file"):
+            retired.add_check(check)
+        retired.signal("check-after-restore", "feedback", "Verify the restored entry.")
+
+        source.write_text(fixed)
+        self.commit("Restore the selected entry")
+        with patch.object(Engine, "check", side_effect=verify):
+            restored = observe_revision(retired)
+            self.assertIsNotNone(restored)
+            self.assertFalse(restored.status()["inspection_only"])
+            self.assertEqual(restored.load()["settings"]["allow"], ["entry[[]old].py"])
+            self.assertEqual(restored.status()["goal"], "Reply exactly once.")
+            while restored.step(lambda *_: self.fail("no proposal on a healthy restored entry")):
+                pass
+        self.assertEqual(restored.status()["check_evidence"]["reply-once"]["outcome"], "passed")
+        self.assertEqual(restored.status()["pending_signals"], 0)
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+
     def test_inspection_handoff_preserves_feedback_using_either_revision_number(self):
         engine = Engine(self.root / "feedback-ready")
         engine.initialize(self.repo, None, "HEAD")
@@ -290,7 +627,6 @@ class RevisionTests(unittest.TestCase):
         )
         revision = self.commit("Add the retry check")
         later = f"revision-{revision}"
-
         def signal(event_id, kind, message):
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(main([
@@ -432,7 +768,7 @@ class RevisionTests(unittest.TestCase):
                 "check": "value",
                 "event": "startup",
                 "summary": "fixed output",
-                "before": "base",
+                "before": probe_text(ProbeResult(0, "base", "")),
                 "verified_checks": ["value"],
                 "status": status,
                 "changes": [{"path": "value", "before": "base", "after": "fixed"}],
@@ -505,6 +841,196 @@ class RevisionTests(unittest.TestCase):
             self.assertEqual(main(list(args)), 0)
         return output.getvalue().strip()
 
+    def test_run_follows_committed_source_once_and_rechecks_the_previous_result(self):
+        self.previous_round()
+        self.engine.signal("queued", "example", "Keep the previous result")
+        (self.repo / "value").write_text("fixed")
+        new_base = self.commit("adopt the earlier fix")
+        with patch("self_improve.cli.host_proposer", return_value=lambda *_: self.fail("unneeded proposal")):
+            self.project_command("run")
+            first = json.loads(self.project_command("status"))
+            self.assertEqual(first["base"], new_base)
+            self.assertEqual(first["check_evidence"]["value"]["outcome"], "passed")
+            self.assertEqual(first["pending_signals"], 0)
+            observed = list(self.probes)
+            self.project_command("run")
+        self.assertEqual(self.probes, observed)
+        self.assertEqual(json.loads(self.project_command("status"))["worktree"], first["worktree"])
+        self.assertEqual(self.engine.load()["base"], self.base)
+
+    def test_signal_identity_survives_handoff_from_older_trial_state(self):
+        def unexpected(*_):
+            self.fail("these feedback signals do not request a proposal")
+
+        self.assertTrue(self.engine.signal("delivered", "feedback", "Keep first delivery"))
+        while self.engine.step(unexpected):
+            pass
+        self.assertTrue(self.engine.signal("still-queued", "feedback", "Keep the pending delivery"))
+        (self.repo / "value").write_text("second")
+        self.commit("second revision")
+        child = observe_revision(self.engine)
+        self.assertFalse(child.signal("delivered", "feedback", "Duplicate sent to current state"))
+        self.assertFalse(self.engine.signal("delivered", "feedback", "Duplicate sent to the old state"))
+        self.assertTrue((child.inbox / "startup.json").is_file())
+        self.assertIn("still-queued", [event["id"] for event in child.events(child.load())])
+        self.assertFalse(child.signal("still-queued", "feedback", "Duplicate still pending"))
+        while child.step(unexpected):
+            pass
+
+        legacy = child.load()
+        legacy.pop("inherited_signal_ids", None)
+        child.save(legacy)
+        self.assertFalse(child.signal("delivered", "feedback", "Duplicate after upgrading an old trial"))
+        (self.repo / "value").write_text("third")
+        self.commit("third revision")
+        active = observe_revision(child)
+        self.assertFalse(active.signal("delivered", "feedback", "Duplicate two commits later"))
+        self.assertFalse(active.signal("still-queued", "feedback", "Previously queued, now complete"))
+        self.assertTrue(active.signal("new-delivery", "feedback", "A new signal"))
+        ids = {event["id"] for event in active.events(active.load())}
+        self.assertTrue({"startup", "new-delivery"}.issubset(ids))
+        self.assertTrue({"delivered", "still-queued"}.isdisjoint(ids))
+
+    def test_handoff_signal_history_keeps_input_validation(self):
+        self.engine.signal("delivered", "feedback", "Original feedback")
+        while self.engine.step(lambda *_: self.fail("unexpected proposal")):
+            pass
+        (self.repo / "value").write_text("second")
+        self.commit("second revision")
+        child = observe_revision(self.engine)
+        with self.assertRaisesRegex(LoopError, "Invalid identifier"):
+            child.signal("delivered", "bad kind", "Malformed feedback")
+
+    def test_handoff_keeps_internal_checks_distinct_from_feedback(self):
+        (self.repo / "value").write_text("second")
+        self.commit("second revision")
+        second = git(self.repo, "rev-parse", "HEAD").strip()
+        old_check_id = f"revision-{second}"
+        child = observe_revision(self.engine)
+        while child.step(lambda *_: self.fail("unexpected proposal")):
+            pass
+
+        (self.repo / "value").write_text("third")
+        self.commit("third revision")
+        third = git(self.repo, "rev-parse", "HEAD").strip()
+        next_check_id = f"revision-{third}"
+        self.assertTrue(child.signal(next_check_id, "revision", "Keep this feedback"))
+        active = observe_revision(child)
+        state = active.load()
+        events = {event["id"]: event for event in active.events(state)}
+        self.assertTrue(active.signal(old_check_id, "feedback", "First feedback using this ID"))
+        explicit = events[next_check_id]
+        automatic = events["_" + next_check_id]
+        self.assertEqual(explicit["message"], "Keep this feedback")
+        self.assertEqual(automatic["kind"], "revision")
+        self.assertFalse(active.signal(next_check_id, "revision", "Replay"))
+
+        check = state["settings"]["checks"][0]
+        state["observations"] = {
+            check["id"]: {
+                "event": next_check_id, "source": "baseline", "outcome": "passed", "after_rounds": [],
+            }
+        }
+        self.assertTrue(covered_handoff_check(state, automatic, check))
+        self.assertFalse(covered_handoff_check(state, explicit, check))
+
+    def test_manual_signals_with_automatic_style_are_deduplicated(self):
+        manual_id = "scheduled-2027-01-01"
+        manual_message = "Check a business case first observed on this date."
+        legacy_id = "scheduled-business-case"
+        legacy_message = "Recheck the project's daily offline checks."
+        self.assertTrue(self.engine.signal(manual_id, "scheduled", manual_message))
+        self.assertTrue(self.engine.signal(legacy_id, "scheduled", legacy_message))
+        legacy_path = self.engine.inbox / (legacy_id + ".json")
+        legacy = json.loads(legacy_path.read_text())
+        legacy.pop("automatic")
+        legacy_path.write_text(json.dumps(legacy))
+
+        while self.engine.step(lambda *_: self.fail("unexpected proposal")):
+            pass
+        (self.repo / "value").write_text("next")
+        self.commit("New baseline")
+        child = observe_revision(self.engine)
+        self.assertFalse(child.signal(manual_id, "scheduled", manual_message))
+        self.assertFalse(child.signal(legacy_id, "scheduled", legacy_message))
+
+    def test_handoff_reuses_only_completed_checks_for_the_same_baseline(self):
+        settings = self.engine.load()["settings"]
+        template = {**settings["checks"][0], "stdout": "expected", "inconclusive_exit": 77}
+        settings["checks"] = [
+            {**template, "id": name, "on": kinds}
+            for name, kinds in {
+                "both": ["*"], "startup-only": ["startup"], "revision-only": ["revision"],
+                "recovers": ["*"], "unavailable": ["*"],
+            }.items()
+        ]
+        config = self.root / "handoff-config.json"
+        config.write_text(json.dumps(settings))
+        engine = Engine(self.root / "handoff")
+        engine.initialize(self.repo, config, "HEAD")
+        calls: Counter[str] = Counter()
+
+        def verify(snapshot, check, _settings):
+            name = check["id"]
+            calls[name] += 1
+            setup_unavailable = name == "unavailable" or (name == "recovers" and calls[name] == 1)
+            if setup_unavailable and (snapshot / "value").read_text() == "next":
+                return ProbeResult(77, "setup unavailable", "")
+            return ProbeResult(0, "expected", "")
+
+        def unexpected(*_):
+            self.fail("a healthy or unavailable check requested a proposal")
+
+        with patch.object(Engine, "check", side_effect=verify):
+            while engine.step(unexpected):
+                pass
+            self.assertNotIn("revision-only", calls)
+            calls.clear()
+            (self.repo / "value").write_text("next")
+            sha = self.commit("New business source snapshot")
+            child = observe_revision(engine)
+            while child.step(unexpected):
+                pass
+            self.assertEqual(calls, {
+                "both": 1, "startup-only": 1, "revision-only": 1, "recovers": 2, "unavailable": 4,
+            })
+            proof = child.status()["check_evidence"]
+            self.assertEqual(proof["both"]["event"], f"_revision-{sha}")
+            self.assertEqual(proof["recovers"]["event"], f"_recheck-{sha}")
+            self.assertEqual(proof["revision-only"]["outcome"], "passed")
+            self.assertEqual(proof["unavailable"]["outcome"], "inconclusive")
+            self.assertTrue(child.signal("confirmed-new-feedback", "feedback", "Run a new check."))
+            while child.step(unexpected):
+                pass
+            self.assertEqual(calls["both"], 2)
+            self.assertEqual(child.status()["check_evidence"]["both"]["event"], "confirmed-new-feedback")
+
+    def test_run_keeps_an_explicitly_pinned_baseline(self):
+        pinned = Engine(self.root / "pinned")
+        pinned.initialize(self.repo, self.root / "config.json", self.base)
+        (self.repo / "value").write_text("fixed")
+        self.commit("new source commit")
+        self.project_command("--state", str(pinned.directory), "run")
+        self.assertEqual(pinned.load()["base"], self.base)
+        self.assertNotIn("successor", pinned.load())
+        self.assertEqual(pinned.load()["processed"], ["startup"])
+
+    def test_run_preserves_unreviewed_work_before_following_a_new_commit(self):
+        self.previous_round("pending")
+        (self.repo / "value").write_text("fixed")
+        new_base = self.commit("source independently adopts the round")
+        self.project_command("run")
+        self.assertNotIn("successor", self.engine.load())
+        self.assertEqual(self.engine.load()["rounds"][0]["status"], "pending")
+        self.assertEqual((self.engine.worktree / "value").read_text(), "fixed")
+        self.assertIn("Review or reject", self.engine.load()["revision_notice"]["reason"])
+        summary = self.project_command("status", "--summary")
+        self.assertIn(f"Source revision {new_base[:12]} is waiting.", summary)
+        self.assertIn("Review or reject the pending rounds", summary)
+        self.project_command("accept", "1")
+        self.project_command("run")
+        self.assertEqual(json.loads(self.project_command("status"))["base"], new_base)
+
     def next_revision_with_pending_round(self):
         self.previous_round()
         parent = self.engine.load()
@@ -531,6 +1057,13 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(
             json.loads(self.project_command("status"))["worktree"], str(child.worktree)
         )
+        initial = ("--state", str(self.engine.directory))
+        active = json.loads(self.project_command(*initial, "status"))
+        self.assertEqual(active["state_directory"], str(child.directory))
+        self.assertIn(
+            f"Trial state: {child.directory}",
+            self.project_command(*initial, "status", "--summary"),
+        )
         self.assertIn("1. Fix the current revision", self.project_command("status", "--summary"))
         self.assertEqual(Path(self.project_command("preview", "1")).read_text(), "new preview")
         self.assertEqual(
@@ -542,8 +1075,11 @@ class RevisionTests(unittest.TestCase):
         self.project_command("accept", "1")
         self.assertEqual(child.load()["rounds"][0]["status"], "reviewed")
         destination = self.root / "result"
-        self.project_command("export", str(destination))
+        self.project_command("--state", active["state_directory"], "export", str(destination))
         self.assertEqual(git(destination, "rev-parse", "HEAD^").strip(), child.load()["base"])
+        historical = self.root / "historical"
+        self.project_command(*initial, "export", str(historical))
+        self.assertEqual(git(historical, "rev-parse", "HEAD^").strip(), self.base)
 
     def test_project_rejection_only_updates_the_current_round_and_worktree(self):
         child = self.next_revision_with_pending_round()
@@ -553,22 +1089,99 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(self.engine.load()["rounds"][0]["status"], "reviewed")
         self.assertEqual((self.engine.worktree / "value").read_text(), "fixed")
 
-    def test_verified_old_fix_missing_from_new_baseline_is_reproduced_in_new_trial(self):
+    def test_identical_source_handoff_rechecks_the_reviewed_round_without_model(self):
         self.previous_round()
-        (self.repo / "value").write_text("another implementation")
-        self.commit("different implementation")
-        child = refresh_trial(self.engine, self.root / "new")
+        original = self.engine.load()["rounds"]
+        git(self.repo, "-c", "user.name=Trial", "-c", "user.email=trial@example.invalid",
+            "commit", "--allow-empty", "-qm", "Record iteration without changing project files")
+        next_commit = git(self.repo, "rev-parse", "HEAD").strip()
+        child = observe_revision(self.engine)
         state = child.load()
-        self.assertEqual(state["rounds"], [])
-        self.assertEqual(state["inherited_guards"], [])
-        proof = child.status()["check_evidence"]["value"]
-        self.assertEqual(proof["outcome"], "failed_once")
-        self.assertIn("another implementation", proof["first"])
-        revisit = [event for event in child.events(state) if event["kind"] == "regression"]
-        self.assertEqual(revisit[0]["checks"], ["value"])
-        self.assertEqual(self.probes, ["another implementation"])
-        self.assertEqual(refresh_trial(self.engine, self.root / "new").directory, child.directory)
+        self.assertEqual(state["base"], next_commit)
+        self.assertEqual([row["status"] for row in state["rounds"]], ["reviewed"])
+        self.assertEqual((child.worktree / "value").read_text(), "fixed")
+        self.assertEqual((self.repo / "value").read_text(), "base")
+        self.assertEqual(self.engine.load()["rounds"], original)
+        self.assertEqual(state["pending_write"], [])
+        self.assertEqual(child.status()["revision_notice"]["replayed_reviewed_rounds"], "1")
+        self.assertEqual(child.status()["check_evidence"]["value"]["outcome"], "passed")
+        self.assertTrue(child.status()["check_evidence"]["value"]["current_code"])
+        self.assertTrue(all(event["kind"] != "regression" for event in child.events(state)))
+        while child.step(lambda *_: self.fail("reused repair requested a model")):
+            pass
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+
+    def test_identical_source_handoff_keeps_review_historical_if_recheck_fails(self):
+        self.previous_round()
+        original = self.engine.load()["rounds"]
+        git(self.repo, "-c", "user.name=Trial", "-c", "user.email=trial@example.invalid",
+            "commit", "--allow-empty", "-qm", "Record another iteration")
+        def fail_after_edit(snapshot, check, settings):
+            result = (snapshot / "value").read_text()
+            return ProbeResult(0, "base" if result == "base" else "cannot reproduce pass", "")
+
+        with patch.object(Engine, "check", side_effect=fail_after_edit):
+            child = observe_revision(self.engine)
+        self.assertEqual(child.load()["rounds"], [])
+        self.assertEqual((child.worktree / "value").read_text(), "base")
         self.assertEqual((self.engine.worktree / "value").read_text(), "fixed")
+        self.assertEqual(self.engine.load()["rounds"], original)
+        self.assertIn("value", child.status()["revision_notice"]["reviewed_replay_failure"])
+        self.assertEqual(child.status()["check_evidence"]["value"]["outcome"], "failed_once")
+
+    def test_identical_source_handoff_does_not_replay_an_unstable_failure(self):
+        self.previous_round()
+        git(self.repo, "-c", "user.name=Trial", "-c", "user.email=trial@example.invalid",
+            "commit", "--allow-empty", "-qm", "Record unstable experiment")
+        probes = [ProbeResult(1, "first failure", ""), ProbeResult(0, "fixed", ""),
+                  ProbeResult(1, "first failure", "")]
+        with patch.object(Engine, "check", side_effect=probes):
+            child = observe_revision(self.engine)
+        self.assertEqual(child.load()["rounds"], [])
+        self.assertEqual((child.worktree / "value").read_text(), "base")
+        self.assertIn("not reproduced twice", child.status()["revision_notice"]["reviewed_replay_failure"])
+
+    def test_legacy_display_or_capture_limit_is_insufficient_to_match_a_reviewed_failure(self):
+        full = ProbeResult(1, "q" * 3501, "")
+        clipped = ProbeResult(1, full.stdout[:3500], "")
+        rendered = ProbeResult(1, excerpt(full.stdout), "")
+        capped_report = probe_text(clipped, limit=3500)
+        current_display = probe_text(full)
+        for report, result in ((capped_report, clipped), (current_display, rendered), (current_display, full)):
+            self.assertFalse(_matches_reviewed_failure(result, {"before": report}))
+        row = {"before": current_display, "before_fingerprint": probe_fingerprint(full)}
+        self.assertFalse(_matches_reviewed_failure(clipped, row))
+        self.assertFalse(_matches_reviewed_failure(rendered, row))
+        self.assertTrue(_matches_reviewed_failure(full, row))
+
+    def test_identical_source_handoff_matches_the_full_failure_report_from_an_older_install(self):
+        self.previous_round()
+        state = self.engine.load()
+        before = ProbeResult(1, "Detailed baseline failure\n" * 73, "")
+        state["rounds"][0]["before"] = probe_text(before, limit=len(before.stdout))
+        self.engine.save(state)
+        git(self.repo, "-c", "user.name=Trial", "-c", "user.email=trial@example.invalid",
+            "commit", "--allow-empty", "-qm", "Same sources and long failure output")
+
+        def verify(snapshot, check, settings):
+            return before if (snapshot / "value").read_text() == "base" else ProbeResult(0, "fixed", "")
+
+        with patch.object(Engine, "check", side_effect=verify):
+            child = observe_revision(self.engine)
+        row, = child.load()["rounds"]
+        self.assertEqual(row["before"], state["rounds"][0]["before"])
+        self.assertEqual(row["status"], "reviewed")
+        self.assertEqual((child.worktree / "value").read_text(), "fixed")
+
+    def test_identical_source_handoff_cannot_reuse_review_for_a_different_stable_failure(self):
+        self.previous_round()
+        git(self.repo, "-c", "user.name=Trial", "-c", "user.email=trial@example.invalid",
+            "commit", "--allow-empty", "-qm", "Same sources, different failure")
+        with patch.object(Engine, "check", return_value=ProbeResult(1, "unrelated failure", "")):
+            child = observe_revision(self.engine)
+        self.assertEqual(child.load()["rounds"], [])
+        self.assertEqual((child.worktree / "value").read_text(), "base")
+        self.assertIn("differs from the reviewed failure", child.status()["revision_notice"]["reviewed_replay_failure"])
 
     def test_export_retains_evidence_from_an_automatic_revision_round(self):
         settings = self.engine.load()["settings"]
@@ -592,6 +1205,23 @@ class RevisionTests(unittest.TestCase):
                              0, error.getvalue())
         self.assertEqual((destination / "value").read_text(), "fixed")
 
+    def test_verified_old_fix_missing_from_new_baseline_is_reproduced_in_new_trial(self):
+        self.previous_round()
+        (self.repo / "value").write_text("another implementation")
+        self.commit("different implementation")
+        child = refresh_trial(self.engine, self.root / "new")
+        state = child.load()
+        self.assertEqual(state["rounds"], [])
+        self.assertEqual(state["inherited_guards"], [])
+        proof = child.status()["check_evidence"]["value"]
+        self.assertEqual(proof["outcome"], "failed_once")
+        self.assertIn("another implementation", proof["first"])
+        revisit = [event for event in child.events(state) if event["kind"] == "regression"]
+        self.assertEqual(revisit[0]["checks"], ["value"])
+        self.assertEqual(self.probes, ["another implementation"])
+        self.assertEqual(refresh_trial(self.engine, self.root / "new").directory, child.directory)
+        self.assertEqual((self.engine.worktree / "value").read_text(), "fixed")
+
     def test_changed_verifier_cannot_be_credited_as_the_same_pass(self):
         self.previous_round()
         (self.repo / "guard.py").write_text("# looser verifier")
@@ -606,6 +1236,62 @@ class RevisionTests(unittest.TestCase):
             "Recheck prior evidence for value on this revision.",
             self.project_command("status", "--summary"),
         )
+        self.assertEqual(result.status()["revision_notice"]["changed_verifiers"], "value")
+        while result.step(lambda *_: self.fail("the revised check passed")):
+            pass
+        after = result.status()
+        self.assertEqual(after["check_evidence"]["value"]["outcome"], "passed")
+        self.assertNotIn("changed_or_unconfirmed_checks", after["revision_notice"])
+        self.assertEqual(after["revision_notice"]["changed_verifiers"], "value")
+        self.assertIn("Verification changed on this revision: value.", self.project_command("status", "--summary"))
+
+        original_branch = git(self.repo, "symbolic-ref", "--short", "HEAD").strip()
+        (self.repo / "extra").write_text("later change")
+        next_sha = self.commit("Start another handoff")
+        (result.worktree / "value").write_text("manual edit to preserve")
+        self.assertIsNone(observe_revision(result))
+        waiting = result.status()["revision_notice"]
+        self.assertEqual(waiting["sha"], next_sha)
+        self.assertEqual(waiting["changed_verifiers"], "value")
+
+        git(self.repo, "switch", "--detach", child["base"])
+        self.assertIsNone(observe_revision(result))
+        restored = result.status()["revision_notice"]
+        self.assertEqual(restored["sha"], child["base"])
+        self.assertEqual(restored["changed_verifiers"], "value")
+
+        git(self.repo, "switch", original_branch)
+        (result.worktree / "value").write_text("fixed")
+        self.assertIsNotNone(observe_revision(result))
+        retired = result.status()["revision_notice"]
+        self.assertEqual(retired["sha"], next_sha)
+        self.assertEqual(retired["changed_verifiers"], "value")
+
+    def test_resolved_handoff_failure_is_retained_as_history_only(self):
+        self.previous_round()
+        state = self.engine.load()
+        state["calls_today"] = 0
+        self.engine.save(state)
+        (self.repo / "value").write_text("committed regression")
+        self.commit("Expose a failure in a previously verified behavior")
+        child = observe_revision(self.engine)
+        self.assertIsNotNone(child)
+        notice = child.status()["revision_notice"]
+        self.assertEqual(notice["checks_to_reproduce"], "value")
+        self.assertEqual(notice["initially_failed_checks"], "value")
+
+        def propose(_context, _timeout):
+            noticed = child.status()["revision_notice"]
+            self.assertNotIn("checks_to_reproduce", noticed)
+            self.assertEqual(noticed["initially_failed_checks"], "value")
+            return {"summary": "Restore the verified behavior", "files": {"value": "fixed"}}
+
+        while child.step(propose):
+            pass
+        after = child.status()
+        self.assertEqual(after["check_evidence"]["value"]["outcome"], "passed")
+        self.assertNotIn("checks_to_reproduce", after["revision_notice"])
+        self.assertEqual(after["revision_notice"]["initially_failed_checks"], "value")
 
     def test_revision_recheck_protects_current_passes_without_reusing_old_evidence(self):
         (self.repo / "secondary").write_text("retained")
@@ -629,9 +1315,12 @@ class RevisionTests(unittest.TestCase):
         self.commit("Change the acceptance contract")
         child = observe_revision(self.engine)
         self.assertEqual(child.load()["inherited_guards"], [])
+        self.assertEqual(Engine.revision_notice(child.load())["changed_or_unconfirmed_checks"],
+                         "secondary, value")
 
         def propose(context, _):
-            self.assertEqual(context["prior_checks_needing_fresh_evidence"], "secondary, value")
+            self.assertEqual(context["prior_checks_needing_fresh_evidence"], "value")
+            self.assertEqual(context["changed_verifiers"], "secondary, value")
             self.assertEqual(context["protected_checks"], ["secondary"])
             return {
                 "summary": "Fix one output but break the other",
@@ -860,7 +1549,16 @@ class RevisionTests(unittest.TestCase):
             observe_revision(self.engine)
         old = self.engine.load()
         self.assertTrue(old["successor"])
-        self.assertFalse((Path(old["successor"]) / "state.json").exists())
+        target = Path(old["successor"])
+        output = target / "state.json"
+        staged = target / "handoff-state.json"
+        pending = staged.read_text()
+        self.assertFalse(output.exists())
+        staged.write_text(json.dumps({**json.loads(pending), "repo": str(self.root / "different")}))
+        with self.assertRaisesRegex(LoopError, "does not match this trial"):
+            observe_revision(self.engine)
+        self.assertFalse(output.exists())
+        staged.write_text(pending)
         child = observe_revision(self.engine)
         self.assertEqual(child.directory, Path(old["successor"]))
         self.assertEqual(child.load()["calls_today"], 5)

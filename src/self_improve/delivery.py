@@ -17,7 +17,7 @@ from urllib.parse import quote, urlencode
 from .engine import Engine, Round, State, editable, passed, token
 from .maintenance_delivery import refresh_cleanup
 from .maintenance_feed import REPOSITORY, import_latest
-from .project import LoopError, content_at, git, materialize, snapshot, write_json
+from .project import LoopError, git, materialize, snapshot, trial_content_at, write_json
 
 _BRANCH = "beaverloop/trial"
 _SLUG = r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}"
@@ -95,7 +95,8 @@ def _export(engine: Engine, state: State, target: Path) -> Path:
         with snapshot(
             target, engine.snapshot_paths(state, set(state["tracked"]), root=target)
         ) as baseline:
-            required = engine.passing_checks(baseline, settings, set(checks))
+            required = engine.committed_guards(state)
+            required.update(engine.passing_checks(baseline, settings, set(checks) - required))
         withheld = {r["check"] for r in state["rounds"] if r["status"] != "reviewed"}
         for row in rows:
             primary = row["check"]
@@ -105,7 +106,7 @@ def _export(engine: Engine, state: State, target: Path) -> Path:
                 name = change["path"]
                 if not editable(name, settings, checks[primary], root=target):
                     raise LoopError(f"Round {row['number']} touches a protected file: {name}")
-                if content_at(target, name) != change["before"]:
+                if trial_content_at(target, name) != change["before"]:
                     raise LoopError(
                         f"Round {row['number']} depends on an omitted change to {name}."
                     )
@@ -277,6 +278,21 @@ def _pr_body(state: State, head: str) -> str:
     return "<!-- beaverloop:verified -->\n" + "\n".join(lines) + "\n<!-- /beaverloop:verified -->"
 
 
+def _read_publication_pr(path: str, repo: str, base: str, baseline: str, head: str) -> dict[str, Any]:
+    pr: dict[str, Any] = _api(path)
+    for side, branch, sha in (("base", base, baseline), ("head", _BRANCH, head)):
+        details = pr[side]
+        if (
+            details["repo"]["full_name"].casefold() != repo.casefold()
+            or details["ref"] != branch
+            or details["sha"] != sha
+        ):
+            raise LoopError("The published pull request no longer matches the verified branches.")
+    if pr["state"] != "open":
+        raise LoopError("The pull request is no longer open.")
+    return pr
+
+
 def publish_reviewed(engine: Engine, destination: Path, repo: str) -> str:
     """Explicitly export, push an ordinary fast-forward, and open one PR within the owner's fork."""
     repo = _slug(repo)
@@ -324,19 +340,7 @@ def publish_reviewed(engine: Engine, destination: Path, repo: str) -> str:
                     if current_pr is None:
                         raise
             path = f"repos/{repo}/pulls/{current_pr}"
-            pr = _api(path)
-            for side, branch, sha in (("base", base, state["base"]), ("head", _BRANCH, head)):
-                details = pr[side]
-                if (
-                    details["repo"]["full_name"].casefold() != repo.casefold()
-                    or details["ref"] != branch
-                    or details["sha"] != sha
-                ):
-                    raise LoopError(
-                        "The published pull request no longer matches the verified branches."
-                    )
-            if pr["state"] != "open":
-                raise LoopError("The pull request is no longer open.")
+            pr = _read_publication_pr(path, repo, base, state["base"], head)
             old_body = pr.get("body") or ""
             pattern = r"<!-- beaverloop:verified -->.*?<!-- /beaverloop:verified -->"
             if re.search(pattern, old_body, flags=re.DOTALL):
@@ -345,6 +349,9 @@ def publish_reviewed(engine: Engine, destination: Path, repo: str) -> str:
                 updated = (old_body.rstrip() + "\n\n" + evidence).lstrip()
             if updated != old_body:
                 _api(path, {"body": updated}, method="PATCH")
+                confirmed = _read_publication_pr(path, repo, base, state["base"], head)
+                if confirmed.get("body") != updated:
+                    raise LoopError("Could not confirm the updated pull request evidence on GitHub.")
             write_json(
                 engine.directory / "publication.json",
                 {
