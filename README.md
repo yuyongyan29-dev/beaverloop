@@ -265,21 +265,16 @@ Start with [the contribution guide](CONTRIBUTING.md) for public reproductions, v
 
 Open a pull request from a fork branch based on current `main`. Include the before-and-after behavior, the checks you ran, and any coverage gaps. Use public test data and keep credentials and private project files out of reproductions.
 
-Reuse one ordinary checkout and development environment. See the [local development rules](AGENTS.md#local-development) for branch limits. Install once, then run the affected tests directly after editing source. This example checks discovery.
+Reuse one ordinary checkout and development environment. See the [local development rules](AGENTS.md#local-development) for branch limits. Install once, then run the affected tests directly after editing source. This example checks architecture.
 
 ```sh
 uv venv --python 3.11
 uv pip install -e . mypy ruff hatchling
 uv run --no-sync ruff check
 uv run --no-sync mypy src
-uv run --no-sync python -m unittest discover -s tests -p test_discovery.py
+uv run --no-sync python -I maintenance/local_check.py test test_architecture.py
 ```
 
-Before submitting, run the applicable full checks. When changing packaging or installation, run the installation tests below. Run real browser and simulator checks when their behavior is affected. The merge gate reads the required checks from GitHub.
-
-```sh
-uv run --no-sync python -m unittest discover -s tests -v
-BEAVERLOOP_UV_SMOKE=1 uv run --no-sync python -m unittest discover -s tests -p test_tool_installation.py -v
-```
+Run the applicable focused checks before submitting. Hosted GitHub Checks run the full suite and simulator smoke on macOS, selected suites and installation on Linux and Windows, and isolated trials and browsers on Linux. See the [local verification guide](maintenance/README.md#本机开工与验收).
 
 BeaverLoop uses its own maintenance loop to check code debt and review evidence. A repeated cleanup links to the original request in the maintenance summary and the run moves on to the next candidate. For a local trial of this repository with its GitHub origin configured, use `beaverloop start --github yuyongyan29-dev/beaverloop`. Stop a running local trial before restarting it with GitHub polling enabled. [Maintenance guide (简体中文)](maintenance/README.md) · [Product requirements](PRD.md) · [MIT license](LICENSE)
