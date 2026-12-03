@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="$language">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>体验改动对照</title>
+  <title>$title</title>
   <style>
     :root { color-scheme: light dark; font: 100% system-ui, sans-serif; }
     * { box-sizing: border-box; }
@@ -24,8 +24,18 @@
     iframe { display: block; flex: 1; width: 100%; min-height: 0; border: 0; }
     h2 { display: none; padding: .25rem 1rem; font-size: .875rem; }
     body:has(#after:checked) #original, body:has(#before:checked) #proposal { display: none; }
-    body:has(#both:checked) main { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    body:has(#both:checked) #proposal { border-inline-start: 1px solid GrayText; }
+    body:has(#both:checked) main {
+      position: relative;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1px;
+    }
+    body:has(#both:checked) main::after {
+      content: "";
+      position: absolute;
+      inset: 0 auto 0 calc(50% - .5px);
+      border-left: 1px solid GrayText;
+      pointer-events: none;
+    }
     body:has(#both:checked) h2 { display: block; }
     .stacked { display: none; }
     @media (max-width: 48rem) {
@@ -34,7 +44,11 @@
         grid-template-columns: minmax(0, 1fr);
         grid-template-rows: repeat(2, minmax(0, 1fr));
       }
-      body:has(#both:checked) #proposal { border-inline-start: 0; border-top: 1px solid GrayText; }
+      body:has(#both:checked) main::after {
+        inset: calc(50% - .5px) 0 auto;
+        border-left: 0;
+        border-top: 1px solid GrayText;
+      }
       .side-by-side { display: none; }
       .stacked { display: inline; }
     }
@@ -45,17 +59,17 @@
 </head>
 <body>
   <header>
-    <h1>体验改动对照</h1>
+    <h1>$title</h1>
     <fieldset>
-      <legend>查看方式</legend>
-      <label><input type="radio" name="view" id="before" tabindex="0">改动前</label>
-      <label><input type="radio" name="view" id="after" tabindex="0" checked>本轮方案</label>
-      <label><input type="radio" name="view" id="both" tabindex="0"><span class="side-by-side">并排对照（各占半宽）</span><span class="stacked">上下对照</span></label>
+      <legend>$view</legend>
+      <label><input type="radio" name="view" id="before" tabindex="0">$original_label</label>
+      <label><input type="radio" name="view" id="after" tabindex="0" checked>$proposal_label</label>
+      <label><input type="radio" name="view" id="both" tabindex="0"><span class="side-by-side">$side_by_side</span><span class="stacked">$stacked</span></label>
     </fieldset>
   </header>
   <main>
-    <section id="original"><h2>改动前</h2><iframe sandbox title="改动前" srcdoc="$before"></iframe></section>
-    <section id="proposal"><h2>本轮方案</h2><iframe sandbox title="本轮方案" srcdoc="$after"></iframe></section>
+    <section id="original"><h2>$original_label</h2><iframe sandbox title="$original_label" srcdoc="$before"></iframe></section>
+    <section id="proposal"><h2>$proposal_label</h2><iframe sandbox title="$proposal_label" srcdoc="$after"></iframe></section>
   </main>
 </body>
 </html>

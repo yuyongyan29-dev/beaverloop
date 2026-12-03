@@ -52,6 +52,30 @@ git -C "$trial/notice-second" apply --unidiff-zero "$replay/evidence/sol-notice-
 
 两轮都会在实际页面用键盘触发失败通知，等待通知消失并重试读回空态。第二轮在 390 像素的减少动效模式中无入场动画、退出过渡为零，在 1280 像素的普通模式中保留原有 0.3 秒过渡。复跑无需模型账户。 [Agent 小镇许可证](evidence/LICENSE-agent-town.txt)
 
+## 复跑报表抽屉的键盘焦点
+
+原页面按 Enter 可以打开报表，但焦点留在工具栏。按 Esc 可以关闭抽屉，焦点却没有回到报表按钮。两组试跑都由 GPT-6.2 Sol 把打开后的焦点移入抽屉，再由 GPT-6.1 Sol 修复关闭后的焦点回归。两组都调用两次，从相同提交出发，使用相同验收和审阅理由，唯一差异是是否提供设计摘录。
+
+配对结束后，新增的实际浏览器检查发现了一处回归。抽屉已经关闭时，在“派单”上按 Esc，无摘录组仍将焦点抢回“报表”，有摘录组保留“派单”焦点。BeaverLoop 把新增检查纳入验收，在一组保留两轮，在另一组退回第二轮。两组原有验收均通过。这里只跑了一对，设计摘录能否普遍改善效果仍待验证。[逐组记录](evidence/drawer-focus-results.json)
+
+从 BeaverLoop 根目录先运行[动效案例的环境准备](../agent_town_motion/README.zh-CN.md#直接重放已验证的结果)中的第一个命令块，再执行以下命令。浏览器在 390 像素减少动效模式和 1280 像素普通模式检查同一组操作。复跑无需调用模型。
+
+```sh
+replay="$PWD/examples/agent_town_replay"
+export PLAYWRIGHT_BROWSERS_PATH="$trial/browsers"
+revision=b2f685a9bdbc32ba70f3405b249ef8e268497d34
+for stage in first reviewed rejected; do
+  git -C "$trial/source" worktree add --detach "$trial/drawer-$stage" "$revision"
+done
+git -C "$trial/drawer-first" apply --unidiff-zero --include=public/js/hud.js "$replay/evidence/drawer-with-context.patch"
+git -C "$trial/drawer-reviewed" apply --unidiff-zero "$replay/evidence/drawer-with-context.patch"
+git -C "$trial/drawer-rejected" apply --unidiff-zero "$replay/evidence/drawer-without-context.patch"
+"$trial/browser/bin/python" "$replay/drawer_keyboard.py" "$trial/town" "$trial/town" original
+for stage in first reviewed rejected; do
+  "$trial/browser/bin/python" "$replay/drawer_keyboard.py" "$trial/town" "$trial/drawer-$stage" "$stage"
+done
+```
+
 ## 重跑其中一组并换模型
 
 在 macOS 已登录 Codex 的环境中，选用自己能调用的两个模型。运行 `config.py` 时可加 `--design`。每组使用不同试跑目录。

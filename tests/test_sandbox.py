@@ -109,6 +109,59 @@ class ProbeSandboxTests(unittest.TestCase):
                 listener.accept()
         self.assertEqual((result.returncode, result.stdout), (0, "denied\n"))
 
+    def test_declared_loopback_uses_the_sandbox_network_and_never_the_host_listener(self) -> None:
+        command = ("python3", "-c", "raise AssertionError('unsupported verifier must not run')")
+        if sys.platform == "darwin":
+            with self.assertRaisesRegex(SandboxError, "needs isolated loopback.*Linux"):
+                run_probe(self.snapshot, command, "", 5, requires_loopback=True)
+            return
+
+        with socket.socket() as host_listener:
+            host_listener.bind(("127.0.0.1", 0))
+            host_listener.listen()
+            port = str(host_listener.getsockname()[1])
+            source = textwrap.dedent("""
+                import errno, http.client, socket, sys, threading
+                from http.server import BaseHTTPRequestHandler, HTTPServer
+
+                host_port = int(sys.argv[1])
+                assert {name for _, name in socket.if_nameindex()} == {"lo"}
+                try:
+                    with socket.create_connection(("127.0.0.1", host_port), timeout=1):
+                        raise AssertionError("host listener reached")
+                except OSError as error:
+                    assert error.errno == errno.ECONNREFUSED, error
+
+                class Handler(BaseHTTPRequestHandler):
+                    def do_GET(self):
+                        self.send_response(200)
+                        self.end_headers()
+                        self.wfile.write(b"isolated mock")
+                    def log_message(self, *_):
+                        pass
+
+                with HTTPServer(("127.0.0.1", host_port), Handler) as local:
+                    thread = threading.Thread(target=local.handle_request, daemon=True)
+                    thread.start()
+                    client = http.client.HTTPConnection("127.0.0.1", host_port, timeout=2)
+                    try:
+                        client.request("GET", "/probe")
+                        result = client.getresponse()
+                        assert result.status == 200 and result.read() == b"isolated mock"
+                    finally:
+                        client.close()
+                    thread.join(2)
+                    assert not thread.is_alive()
+                print("PASS")
+            """)
+            result = run_probe(
+                self.snapshot, ("python3", "-c", source, port), "", 5, requires_loopback=True
+            )
+            host_listener.settimeout(0.1)
+            with self.assertRaises(TimeoutError):
+                host_listener.accept()
+        self.assertEqual(result, ProbeResult(0, "PASS\n", ""))
+
     def test_timeout_and_output_overflow_are_reported_as_sandbox_errors(self) -> None:
         with self.assertRaisesRegex(SandboxError, "timed out"):
             self.probe("import time; time.sleep(60)", timeout=0.1)

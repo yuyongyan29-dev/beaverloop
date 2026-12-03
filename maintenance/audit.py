@@ -63,6 +63,7 @@ TRUSTED_FILES = {
             "_pytest_probe",
             "pytest_checks",
             "pytest_discovery",
+            "pytest_runtime",
             "release",
             "sandbox",
             "structure",

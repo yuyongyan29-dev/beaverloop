@@ -34,6 +34,14 @@ _PACKAGES = {
     "pygments": {"pygments"},
 }
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+_MISSING_INSTALLATION = "BeaverLoop's Python environment has no usable "
+
+
+def missing_pytest_installation(spec: dict[str, Any]) -> bool:
+    detail = spec.get("unavailable", "")
+    return "runtime" not in spec and detail.startswith(
+        (_MISSING_INSTALLATION, "Reinstall BeaverLoop with its pytest dependency; missing ")
+    )
 
 
 def _installed() -> dict[str, Distribution]:
@@ -59,7 +67,13 @@ def _module_file(file: PackagePath, modules: set[str]) -> bool:
 def _pack(bundle: zipfile.ZipFile, installed: dict[str, Distribution], name: str) -> None:
     dist = installed.get(name)
     if dist is None or not dist.files:
-        raise LoopError(f"Reinstall BeaverLoop with its pytest dependency; missing {name}.")
+        raise LoopError(
+            f"{_MISSING_INSTALLATION}{name} installation for pytest verification. "
+            "Use 'uv tool install <wheel>' or 'python -m pip install <wheel>' in a virtual environment. "
+            "Run the trial again from the original project using the new installation. "
+            "If a check still cannot collect cases, use a new --state directory for those checks "
+            "and keep the existing trial. Start a new structure trial if its structural check was never created."
+        )
     for file in sorted(dist.files):
         if _module_file(file, _PACKAGES[name]):
             entry = zipfile.ZipInfo(file.as_posix())  # fixed timestamps across fresh installs
@@ -444,7 +458,7 @@ def _verify_inputs(root: Path, spec: dict[str, Any]) -> None:
         raise LoopError(spec.get("unavailable") or "Initialize the pytest check in a fresh trial.")
     if _runtime()[2] != spec["runtime"]:
         raise LoopError(
-            "The installed Python or pytest verifier changed. Initialize a fresh trial."
+            "The installed Python or pytest verifier changed. Run the active trial to reverify it."
         )
     for path, expected in spec["inputs"].items():
         if _input_hash(root, path) != expected:
@@ -457,15 +471,21 @@ def _observation(data: dict[str, Any]) -> ProbeResult:
     return ProbeResult(0, json.dumps({"calls": data["calls"], "lines": data["lines"]}) + "\n", "")
 
 
-def verify_pytest(
-    root: Path, spec: dict[str, Any], timeout: int, witness: tuple[str, ...] = ()
+class PytestInventoryMismatch(ProbeResult):
+    """The verifier receipt differs from the frozen case inventory."""
+
+
+def _verified_result(
+    data: dict[str, Any],
+    spec: dict[str, Any],
+    witness: tuple[str, ...] = (),
+    *,
+    mismatch_result: type[ProbeResult] = ProbeResult,
 ) -> ProbeResult:
-    _verify_inputs(root, spec)
-    data = _receipt(root, spec["test"], timeout, witness)
     if data["status"] == "unknown":
         return ProbeResult(77, "UNCONFIRMED " + data["message"] + "\n", "")
     if (data["inventory"], data["count"]) != (spec["inventory"], spec["count"]):
-        return ProbeResult(77, "UNCONFIRMED collected pytest cases changed\n", "")
+        return mismatch_result(77, "UNCONFIRMED collected pytest cases changed\n", "")
     if data["status"] == "fail":
         if not spec["implementation"]:
             return ProbeResult(
@@ -475,3 +495,27 @@ def verify_pytest(
     if witness:
         return _observation(data)
     return ProbeResult(0, "PASS\n", "")
+
+
+def verify_pytest(
+    root: Path, spec: dict[str, Any], timeout: int, witness: tuple[str, ...] = ()
+) -> ProbeResult:
+    _verify_inputs(root, spec)
+    return _verified_result(_receipt(root, spec["test"], timeout, witness), spec, witness)
+
+
+def verify_runtime_change(
+    root: Path, spec: dict[str, Any], timeout: int, implementation: set[str]
+) -> ProbeResult:
+    _verify_inputs(root, spec)
+    data = _receipt(root, spec["test"], timeout)
+    result = _verified_result(data, spec, mismatch_result=PytestInventoryMismatch)
+    if result.returncode not in {0, 1}:
+        return result
+    seen = set(data["inputs"])
+    fixtures = _fixture_dependencies(root, seen, data["fixtures"]) | set(data["data_inputs"])
+    observed = implementation.intersection(data["sources"]) - fixtures
+    extra = seen - set(spec["inputs"]) - observed
+    if extra:
+        return ProbeResult(77, "UNCONFIRMED the installed verifier read new test inputs\n", "")
+    return result

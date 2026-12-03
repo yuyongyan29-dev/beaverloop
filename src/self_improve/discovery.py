@@ -8,7 +8,8 @@ import json
 import posixpath
 import re
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from functools import cache
 from glob import escape
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
@@ -19,8 +20,12 @@ from .web_entry import static_checks
 
 _DEFAULT_PYTEST = PytestLayout()
 _JS = {".js", ".mjs", ".cjs"}
-_TS = {".ts", ".tsx", ".mts", ".cts"}
-_JS_INVENTORY = _JS | _TS | {".jsx"}
+_NATIVE_TS = {".ts", ".mts", ".cts"}
+_NODE_SOURCE = _JS | _NATIVE_TS
+_TS = _NATIVE_TS | {".tsx"}
+_JS_INVENTORY = _NODE_SOURCE | {".jsx", ".tsx"}
+_TS_DECLARATIONS = (".d.ts", ".d.mts", ".d.cts")
+_NODE_TEST_DIRS = {"test", "tests", "__tests__"}
 _EXCLUDED = {"node_modules", "vendor", "dist", "build", "coverage", "__pycache__"}
 _PROTECTED = {
     "test",
@@ -63,6 +68,8 @@ _MAX_CHECKS = 32
 _MAX_CONTEXT = 120_000
 _MAP_LIMIT = 40
 _MAX_SCAN_BYTES = 2_000_000
+_ENTRY_IMPORT_HOPS = 3
+_NODE_GRAPH_LIMIT = 32
 
 # Kept in the frozen check argv. The project never supplies the runner or its success marker.
 _PYTHON_RUNNER = """\
@@ -160,7 +167,57 @@ export default async function* report(events) {
 }
 """
 
+# A committed standalone QA script can use strict assertions without a test framework.
+# Report only assertion evidence so console noise does not change reproduction.
+_NODE_ASSERTION_SCRIPT = """\
+import assert from 'node:assert/strict';
+import {Console} from 'node:console';
+import {syncBuiltinESMExports} from 'node:module';
+import {Writable} from 'node:stream';
+import {pathToFileURL} from 'node:url';
+
+let attempted = false;
+let passed = false;
+for (const name of [
+    'ok', 'equal', 'notEqual', 'strictEqual', 'notStrictEqual', 'deepEqual', 'notDeepEqual',
+    'deepStrictEqual', 'notDeepStrictEqual', 'match', 'doesNotMatch', 'throws', 'doesNotThrow', 'ifError',
+]) {
+    const original = assert[name];
+    assert[name] = (...args) => {
+        attempted = true;
+        const result = original(...args);
+        passed = true;
+        return result;
+    };
+}
+syncBuiltinESMExports();
+globalThis.console = new Console(new Writable({write(_data, _encoding, done) { done(); }}));
+try {
+    await import(pathToFileURL(process.argv[1]).href);
+    if (passed) {
+        process.stdout.write('PASS\\n');
+    } else {
+        process.exitCode = 77;
+        process.stdout.write('UNCONFIRMED no completed strict assertion methods\\n');
+    }
+} catch (error) {
+    if (attempted && error instanceof assert.AssertionError) {
+        process.exitCode = 1;
+        const message = error.message.slice(0, 320).replaceAll(process.cwd() + '/', '');
+        process.stdout.write('FAIL ' + message + '\\n');
+    } else {
+        process.exitCode = 77;
+        process.stdout.write('UNCONFIRMED ' + (error?.code || error?.name || 'test setup') + '\\n');
+    }
+}
+"""
+
 _JS_IMPORT = re.compile(r"""(?:\bfrom\s*|\bimport\s*|\brequire\s*\(\s*)["']([^"'\n]+)["']""")
+_TS_TYPE_DECLARATION = re.compile(
+    r"""(?m)^[ \t]*(?:import|export)[ \t]+type[ \t]+"""
+    r"""(?:\{[\w$\s,]*\}|\*(?:\s+as\s+[\w$]+)?|[\w$]+)\s+from\s+"""
+    r"""(?:"[^"\\\r\n]*"|'[^'\\\r\n]*')(?=[ \t]*(?:;|//|\r?$))"""
+)
 _JS_PURE = {
     "test",
     "assert",
@@ -176,6 +233,8 @@ _JS_PURE = {
     "events",
     "constants",
 }
+_JS_IMPLEMENTATION_BUILTINS = _JS_PURE - {"test", "assert", "assert/strict"}
+_JS_TEST_HELPER_BUILTINS = _JS_PURE - {"test"}
 _JS_ENVIRONMENT = re.compile(
     r"\b(?:fetch|WebSocket|EventSource|XMLHttpRequest|process|globalThis|Deno|Bun)\b"
     r"""|\b(?:import|eval|Function)\s*\(|\brequire\s*\(\s*(?![\s'"])"""
@@ -205,34 +264,48 @@ def _visible(name: str) -> bool:
     return not any(p.startswith(".") or p in _EXCLUDED for p in PurePosixPath(name).parts)
 
 
+def _node_suite_filename(path: PurePosixPath) -> bool:
+    return path.stem.endswith((".test", ".spec")) or path.stem in {"test", "spec"}
+
+
+def _node_qa_script(path: PurePosixPath) -> bool:
+    return path.parent.name == "qa" and path.stem.startswith("verify-")
+
+
 def _test_file(name: str, *, js_suffixes: set[str] = _JS) -> bool:
     path = PurePosixPath(name)
     if path.suffix == ".py":
         return path.stem.startswith("test_") or path.stem.endswith("_test") or path.stem == "test"
     return path.suffix in js_suffixes and (
-        path.stem.endswith((".test", ".spec"))
-        or path.stem in {"test", "spec"}
-        or any(part in {"test", "tests", "__tests__"} for part in path.parts[:-1])
+        _node_suite_filename(path)
+        or _node_qa_script(path)
+        or bool(_NODE_TEST_DIRS.intersection(path.parts[:-1]))
+    )
+
+
+def _type_test_file(path: PurePosixPath) -> bool:
+    return path.suffix in _TS and (
+        path.stem.endswith((".test-d", ".spec-d")) or "test-d" in path.parts[:-1]
     )
 
 
 def _inventory_test_file(name: str) -> bool:
-    path = PurePosixPath(name)
-    if path.suffix in _TS:
-        if path.name.endswith((".d.ts", ".d.mts", ".d.cts")):
-            return False
-        if path.stem.endswith((".test-d", ".spec-d")) or "test-d" in path.parts[:-1]:
-            return True
-    return _test_file(name, js_suffixes=_JS_INVENTORY)
+    if name.endswith(_TS_DECLARATIONS):
+        return False
+    return _type_test_file(PurePosixPath(name)) or _test_file(name, js_suffixes=_JS_INVENTORY)
 
 
 def _source(name: str) -> bool:
     # Literal allow-list entries are evaluated by fnmatch in the engine.
-    if not _visible(name) or not re.fullmatch(r"[\w./-]+", name) or _test_file(name):
+    if not _visible(name) or not re.fullmatch(r"[\w./-]+", name) or _inventory_test_file(name):
         return False
     path = PurePosixPath(name)
     words = set(re.split(r"[._/\-]+", name.casefold()))
-    return not words.intersection(_PROTECTED) and path.suffix in {".py", *_JS}
+    return (
+        not words.intersection(_PROTECTED)
+        and path.suffix in {".py", *_NODE_SOURCE}
+        and not name.endswith(_TS_DECLARATIONS)
+    )
 
 
 def _entrypoints(names: set[str]) -> set[str]:
@@ -529,7 +602,115 @@ def _python_trial(
 
 def _js_paths(name: str, module: str) -> list[str]:
     stem = posixpath.normpath(posixpath.join(posixpath.dirname(name), module))
+    if PurePosixPath(name).suffix in _NATIVE_TS:
+        return [stem] if PurePosixPath(module).suffix in _NODE_SOURCE else []
     return [stem, *(stem + ext for ext in sorted(_JS)), *(f"{stem}/index{e}" for e in sorted(_JS))]
+
+
+def _node_test_helper(name: str) -> bool:
+    path = PurePosixPath(name)
+    return (
+        path.suffix in _NODE_SOURCE
+        and _visible(name)
+        and not name.endswith(_TS_DECLARATIONS)
+        and not _type_test_file(path)
+        and not _node_suite_filename(path)
+        and not _node_qa_script(path)
+        and bool(_NODE_TEST_DIRS.intersection(path.parts[:-1]))
+    )
+
+
+def _local_node_import(
+    importer: str, module: str, files: dict[str, tuple[str, int]]
+) -> str | None:
+    if not module.startswith("."):
+        return None
+    matches = files.keys() & set(_js_paths(importer, module))
+    if len(matches) != 1:
+        return None
+    path = matches.pop()
+    if PurePosixPath(path).suffix not in _NODE_SOURCE:
+        return None
+    return path if _source(path) or _node_test_helper(path) else None
+
+
+def _runtime_module_source(name: str, source: str) -> str:
+    if PurePosixPath(name).suffix not in _NATIVE_TS:
+        return source
+    # Node erases whole type declarations. Mixed imports still load their module.
+    return _TS_TYPE_DECLARATION.sub("", source)
+
+
+class _NodeDiscoveryExclusion(LoopError):
+    """A recognized Node check is outside the automatic discovery rules."""
+
+
+def _node_dependencies(
+    name: str, source: str, files: dict[str, tuple[str, int]], builtins: set[str]
+) -> set[str]:
+    if match := _JS_ENVIRONMENT.search(source):
+        construct = match[0].split(maxsplit=1)[0].removesuffix("(")
+        raise _NodeDiscoveryExclusion(
+            f"{name!r} matches the automatic discovery exclusion for {construct!r}"
+        )
+    dependencies = set()
+    for module in _JS_IMPORT.findall(source):
+        if module.removeprefix("node:") in builtins:
+            continue
+        path = _local_node_import(name, module, files)
+        if path is None:
+            raise _NodeDiscoveryExclusion(f"{name!r} has an unsupported import {module[:120]!r}")
+        dependencies.add(path)
+    return dependencies
+
+
+def _node_graph(
+    direct: set[str], files: dict[str, tuple[str, int]], read: Callable[[str], str]
+) -> set[str]:
+    seen: set[str] = set()
+    pending = sorted(direct)
+    while pending:
+        path = pending.pop()
+        if path in seen:
+            continue
+        if len(seen) >= _NODE_GRAPH_LIMIT:
+            raise _NodeDiscoveryExclusion("the local import graph exceeds the discovery limit")
+        seen.add(path)
+        builtins = _JS_TEST_HELPER_BUILTINS if _node_test_helper(path) else _JS_IMPLEMENTATION_BUILTINS
+        dependencies = _node_dependencies(path, _runtime_module_source(path, read(path)), files, builtins)
+        pending.extend(sorted(dependencies - seen))
+    return seen
+
+
+def _node_runner(name: str, test_source: str) -> tuple[str, list[str]] | None:
+    imports = _JS_IMPORT.findall(test_source)
+    if "node:test" in imports:
+        reporter = "--test-reporter=data:text/javascript," + quote(_NODE_REPORTER, safe="")
+        return "node-test", ["node", "--test", reporter, "./" + name]
+    if _node_qa_script(PurePosixPath(name)) and "node:assert/strict" in imports:
+        return "node-qa", [
+            "node", "--no-warnings", "--input-type=module", "--eval", _NODE_ASSERTION_SCRIPT, "--", "./" + name,
+        ]
+    return None
+
+
+def _node_trial(
+    name: str, test_source: str, files: dict[str, tuple[str, int]], read: Callable[[str], str],
+    *, entry: str | None,
+) -> tuple[str, set[str], dict[str, object]] | None:
+    test_source = _runtime_module_source(name, test_source)
+    runner = _node_runner(name, test_source)
+    if runner is None:
+        return None
+    direct = _node_dependencies(name, test_source, files, _JS_PURE)
+    if not direct:
+        return None
+    graph = _node_graph(direct, files, read)
+    # The repository-wide trial keeps its direct scope. Selecting a file explicitly permits
+    # that one file across a local import chain while keeping test helpers read-only.
+    sources = {path for path in (direct if entry is None else graph) if _source(path)}
+    framework, argv = runner
+    return framework, sources, {"argv": argv}
 
 
 def _candidate_file(name: str, files: dict[str, tuple[str, int]], selection: PytestLayout) -> bool:
@@ -537,7 +718,9 @@ def _candidate_file(name: str, files: dict[str, tuple[str, int]], selection: Pyt
         return False
     if name.endswith(".py") and selection.applies(name, files):
         return selection.selected(name)
-    return _test_file(name)
+    if name.endswith(_TS_DECLARATIONS) or _type_test_file(PurePosixPath(name)):
+        return False
+    return _test_file(name, js_suffixes=_NODE_SOURCE)
 
 
 def _candidates(files: dict[str, tuple[str, int]], selection: PytestLayout) -> list[str]:
@@ -558,6 +741,57 @@ def _edit_scope(sources: set[str], entry: str | None) -> list[str]:
     return sorted(sources) if entry is None else [escape(entry)]
 
 
+def _entry_pytest_candidates(
+    entry: str,
+    suites: list[tuple[str, set[str], dict[str, object]]],
+    files: dict[str, tuple[str, int]],
+    read: Callable[[str], str],
+) -> list[dict[str, object]]:
+    if not entry.endswith(".py") or not _source(entry):
+        return []
+
+    @cache
+    def dependencies(path: str) -> set[str]:
+        imports, _, _ = _python_modules(read(path), path)
+        return _test_sources(imports, files, read)
+
+    @cache
+    def reaches_entry(path: str, hops: int) -> bool:
+        return path == entry or (
+            hops > 0 and any(reaches_entry(child, hops - 1) for child in sorted(dependencies(path)))
+        )
+
+    # An import path only nominates pytest suites. The trusted runtime must observe the
+    # chosen entry being called from a test (from a failing test for a repair proposal).
+    return [
+        _test_contract(name, "pytest", contract, [escape(entry)])
+        for name, sources, contract in suites
+        if any(reaches_entry(path, _ENTRY_IMPORT_HOPS) for path in sorted(sources))
+    ]
+
+
+def _test_contract(
+    name: str, framework: str, runner: dict[str, object], edit_paths: list[str]
+) -> dict[str, object]:
+    digest = hashlib.sha256(name.encode()).hexdigest()[:12]
+    label = re.sub(r"[^a-zA-Z0-9_-]+", "-", PurePosixPath(name).stem)[:44]
+    return {
+        "id": f"auto-{framework}-{label}-{digest}",
+        **runner,
+        "stdout": "PASS\n",
+        "edit_paths": edit_paths,
+        "inconclusive_exit": 77,
+    }
+
+
+def _require_check_limit(checks: list[dict[str, object]]) -> None:
+    if len(checks) > _MAX_CHECKS:
+        raise LoopError(
+            f"Found more than {_MAX_CHECKS} supported automatic test checks. "
+            "Select the checks for this trial with beaverloop init <project> --config <file>."
+        )
+
+
 def discover_entry(repo: Path, base: str, entry: str) -> dict[str, object]:
     require_committed_entry(repo, base, entry)
     if PurePosixPath(entry).suffix.lower() not in {".html", ".htm"}:
@@ -570,6 +804,29 @@ def discover_entry(repo: Path, base: str, entry: str) -> dict[str, object]:
         "allow": [entry],
         "checks": checks,
     }
+
+
+def _offline_test_candidates(
+    files: dict[str, tuple[str, int]],
+    read: Callable[[str], str],
+    entry: str | None,
+    node_exclusions: list[str],
+) -> Iterator[tuple[str, str, set[str], dict[str, object]]]:
+    selection = layout(files, read)
+    for name in _candidates(files, selection):
+        test_source = read(name)
+        try:
+            if name.endswith(".py"):
+                candidate = _python_trial(name, test_source, files, read, selection)
+            else:
+                candidate = _node_trial(name, test_source, files, read, entry=entry)
+        except _NodeDiscoveryExclusion as error:
+            if len(node_exclusions) < 3:
+                reason = str(error).removeprefix(f"{name!r} ")
+                node_exclusions.append(f"{name!r}: {reason}")
+            continue
+        if candidate is not None:
+            yield name, *candidate
 
 
 def discover_config(repo: Path, revision: str, *, entry: str | None = None) -> dict[str, object]:
@@ -595,72 +852,28 @@ def discover_config(repo: Path, revision: str, *, entry: str | None = None) -> d
                 ) from error
         return cache[name]
 
-    selection = layout(files, read)
-    tests = _candidates(files, selection)
     checks: list[dict[str, object]] = []
     allowed: set[str] = set()
-    for name in tests:
-        test_source = read(name)
-        contract: dict[str, object]
-        if name.endswith(".py"):
-            python = _python_trial(name, test_source, files, read, selection)
-            if python is None:
-                continue
-            framework, sources, contract = python
-        else:
-            modules = _JS_IMPORT.findall(test_source)
-            if "node:test" not in modules or _JS_ENVIRONMENT.search(test_source):
-                continue
-            sources = set()
-            offline = True
-            for module in modules:
-                if module.removeprefix("node:") in _JS_PURE:
-                    continue
-                matches = (
-                    [p for p in _js_paths(name, module) if p in files]
-                    if module.startswith(".")
-                    else []
-                )
-                if len(matches) != 1 or not _source(matches[0]):
-                    offline = False
-                    break
-                local = read(matches[0])
-                if _JS_ENVIRONMENT.search(local) or any(
-                    item.removeprefix("node:") not in _JS_PURE - {"test", "assert", "assert/strict"}
-                    for item in _JS_IMPORT.findall(local)
-                ):
-                    offline = False
-                    break
-                sources.add(matches[0])
-            if not offline:
-                continue
-            reporter = "--test-reporter=data:text/javascript," + quote(_NODE_REPORTER, safe="")
-            contract = {"argv": ["node", "--test", reporter, "./" + name]}
-            framework = "node-test"
+    indirect: list[tuple[str, set[str], dict[str, object]]] = []
+    node_exclusions: list[str] = []
+    for name, framework, sources, contract in _offline_test_candidates(files, read, entry, node_exclusions):
         if not _covers_entry(sources, entry):
+            if entry is not None and framework == "pytest" and sources:
+                indirect.append((name, sources, contract))
             continue
         if sum(files[p][1] for p in sources) > _MAX_CONTEXT:
             raise LoopError(
                 f"Sources exercised by {name} exceed the proposal budget. Narrow --config."
             )
-        digest = hashlib.sha256(name.encode()).hexdigest()[:12]
-        label = re.sub(r"[^a-zA-Z0-9_-]+", "-", PurePosixPath(name).stem)[:44]
         edit_scope = _edit_scope(sources, entry)
-        checks.append(
-            {
-                "id": f"auto-{framework}-{label}-{digest}",
-                **contract,
-                "stdout": "PASS\n",
-                "edit_paths": edit_scope,
-                "inconclusive_exit": 77,
-            }
-        )
-        if len(checks) > _MAX_CHECKS:
-            raise LoopError(
-                f"Found more than {_MAX_CHECKS} supported automatic test checks. "
-                "Select the checks for this trial with beaverloop init <project> --config <file>."
-            )
+        checks.append(_test_contract(name, framework, contract, edit_scope))
+        _require_check_limit(checks)
         allowed.update(edit_scope)
+    if not checks and entry is not None:
+        checks = _entry_pytest_candidates(entry, indirect, files, read)
+        _require_check_limit(checks)
+        if checks:
+            allowed.add(escape(entry))
     for page in static_checks(repo, base, set(files), entry=entry):
         if len(checks) >= _MAX_CHECKS:
             break
@@ -669,10 +882,18 @@ def discover_config(repo: Path, revision: str, *, entry: str | None = None) -> d
         if isinstance(paths, list):
             allowed.update(paths)
     if not checks:
+        node_note = ""
+        if node_exclusions:
+            node_note = (
+                " Some Node.js tests were excluded. " + ". ".join(node_exclusions) + ". "
+                "If a listed test is relevant, check the project's documented command "
+                "(for example node --test for a native suite) in an isolated copy before configuring it."
+            )
         raise LoopError(
-            "No supported offline test with directly imported implementation source was found. "
-            "Automatic discovery supports Python unittest and pytest, self-contained node:test suites, and static HTML entries with forms or links. "
-            "Supply --config for other runners, layouts or service dependencies."
+            "No supported offline test linked to implementation source was found. "
+            "Automatic discovery supports Python unittest and pytest, self-contained Node.js checks, "
+            "and static HTML entries with forms or links. "
+            "Supply --config for other runners, layouts or service dependencies." + node_note
         )
     return {
         "goal": "Fix reproducible failures in the project's existing offline tests.",

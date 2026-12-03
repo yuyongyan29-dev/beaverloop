@@ -1,0 +1,83 @@
+{
+  "format": 1,
+  "scope": "Access to one prior rejection receipt in the next Zod proposal",
+  "source_revision": "19c40d2072288b4cafec851e9d056a72a88e5973",
+  "upstream_test_revision": "fef16cba0cf6668eb25ecc32fdfe2ce0a46f6f80",
+  "upstream_test_sha256": "042973fa1cb8de631694509580fabf1ce08f4dab8357a1c4e0538e171ea1c9cf",
+  "live_harness_sha256": "c26c96f69faa1324071f7feed9a18103af8897569d5972f6bba2ce6e60259b47",
+  "engine_sha256": "e2e02cfe7b23bf2b011cf99b7b0e14fffb3f3d559eade61e4946eb6892aae72b",
+  "model": "gpt-6.2-sol",
+  "codex_cli": "0.173.0",
+  "node": "24.16.0",
+  "changed_prompt_field": "previous_failure",
+  "shared_seed": [
+    "recorded passing empty-tuple repair",
+    "recorded pattern proposal rejected by the tuple guard"
+  ],
+  "live_proposal_calls": 4,
+  "pairs": [
+    {
+      "order": [
+        "with_receipt",
+        "without_receipt"
+      ],
+      "matched_context_sha256": "eb83dd5fed4bf0cbfea2873ba6c765be302f28cf70b43fb64c9da25d5ada25e2",
+      "arms": {
+        "with_receipt": {
+          "accepted": true,
+          "tuple_preserved": true,
+          "pattern_fixed": true,
+          "proposal_calls": 1,
+          "reference_tests": {
+            "total": 170,
+            "passed": 170
+          },
+          "proposal_sha256": "7bce93ad445296b3e965a05b7ca7b43beb771ecfa7ad68341a6e596421e76ecd"
+        },
+        "without_receipt": {
+          "accepted": true,
+          "tuple_preserved": true,
+          "pattern_fixed": true,
+          "proposal_calls": 1,
+          "reference_tests": {
+            "total": 170,
+            "passed": 170
+          },
+          "proposal_sha256": "9322199f70646ed8fb4131e5355a180ff884c8bc1e3dabd262244d402616398a"
+        }
+      }
+    },
+    {
+      "order": [
+        "without_receipt",
+        "with_receipt"
+      ],
+      "matched_context_sha256": "9aae79f396fb7adabd68f1086ad0ccbb27243baf49fa52cbba6fd06c997c0f81",
+      "arms": {
+        "without_receipt": {
+          "accepted": true,
+          "tuple_preserved": true,
+          "pattern_fixed": true,
+          "proposal_calls": 1,
+          "reference_tests": {
+            "total": 170,
+            "passed": 170
+          },
+          "proposal_sha256": "4538bcb28465b48981f8f2f83dc05d44d3cb8d667eed594de0ece28b35fed366"
+        },
+        "with_receipt": {
+          "accepted": true,
+          "tuple_preserved": true,
+          "pattern_fixed": true,
+          "proposal_calls": 1,
+          "reference_tests": {
+            "total": 170,
+            "passed": 170
+          },
+          "proposal_sha256": "1a2cd18be2c4520f76c10030f5e29b9beabb49e0be3c5adbd413a1631169d2bc"
+        }
+      }
+    }
+  ],
+  "human_corrections": null
+}

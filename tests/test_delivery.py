@@ -173,6 +173,7 @@ class DeliveryTests(unittest.TestCase):
         branch = "beaverloop/trial"
         head = None
         pr = None
+        persist_update = True
         changes = []
 
         def push(root, repo, sha):
@@ -182,6 +183,12 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(sha, git(root, "rev-parse", "HEAD").strip())
             head = sha
             changes.append("push")
+
+        def update_evidence(payload, method):
+            self.assertEqual(method, "PATCH")
+            if persist_update:
+                pr["body"] = payload["body"]
+                changes.append("update evidence")
 
         def api(path, payload=None, *, method="POST"):
             nonlocal pr
@@ -219,9 +226,7 @@ class DeliveryTests(unittest.TestCase):
             if path == prefix + "/pulls/2":
                 pr["head"]["sha"] = head
                 if payload:
-                    self.assertEqual(method, "PATCH")
-                    pr["body"] = payload["body"]
-                    changes.append("update evidence")
+                    update_evidence(payload, method)
                 return pr
             self.fail((path, payload))
 
@@ -247,6 +252,12 @@ class DeliveryTests(unittest.TestCase):
             )
             pr["body"] += "\n\nHuman notes"
             self.add_round("c", guards=["a"])
+            persist_update = False
+            with self.assertRaisesRegex(LoopError, "Could not confirm the updated pull request evidence"):
+                publish_reviewed(self.engine, self.root / "expanded", name)
+            self.assertEqual(read_json(self.engine.directory / "publication.json"), receipt)
+            self.assertNotIn("Round 2", pr["body"])
+            persist_update = True
             publish_reviewed(self.engine, self.root / "expanded", name)
             self.assertEqual(changes, ["push", "open", "push", "update evidence"])
             self.assertIn("Human notes", pr["body"])

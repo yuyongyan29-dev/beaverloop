@@ -248,23 +248,28 @@ def _linux_command(root: Path, argv: tuple[str, ...]) -> list[str]:
 
 
 def require_trial_platform(command: str) -> None:
-    if sys.platform == "darwin":
-        return
-    if sys.platform != "linux":
+    if sys.platform not in {"darwin", "linux"}:
         raise SandboxError("Local trials require macOS or Linux. Use 'beaverloop inspect' here.")
-    if command in {"init", "start", "run", "watch", "refresh", "export", "publish-pr"}:
-        # Existence and version checks cannot confirm the caller's namespace permissions.
-        with tempfile.TemporaryDirectory(prefix="beaverloop-readiness-") as root:
-            try:
-                result = run_probe(Path(root), ("true",), "", 5)
-                if result.returncode:
-                    raise SandboxError(f"readiness check exited {result.returncode}")
-            except SandboxError as error:
+    if command not in {"init", "start", "run", "watch", "refresh", "export", "publish-pr"}:
+        return
+    # The executable can exist while the caller is forbidden to open another sandbox.
+    with tempfile.TemporaryDirectory(prefix="beaverloop-readiness-") as root:
+        try:
+            result = run_probe(Path(root), ("true",), "", 5)
+            if result.returncode:
+                raise SandboxError(f"readiness check exited {result.returncode}")
+        except SandboxError as error:
+            if sys.platform == "darwin":
                 raise SandboxError(
-                    f"Cannot start an isolated Linux trial: {error} "
-                    "Use a Linux environment where distribution Bubblewrap can run as your user, "
-                    "or use 'beaverloop inspect' for read-only diagnosis."
+                    f"Cannot start an isolated macOS trial: {error} "
+                    "Run BeaverLoop from a regular terminal in the source project, where it can "
+                    "open its verification sandbox. Use 'beaverloop inspect' for read-only diagnosis."
                 ) from error
+            raise SandboxError(
+                f"Cannot start an isolated Linux trial: {error} "
+                "Use a Linux environment where distribution Bubblewrap can run as your user, "
+                "or use 'beaverloop inspect' for read-only diagnosis."
+            ) from error
 
 
 def _probe_command(
@@ -277,12 +282,19 @@ def _probe_command(
     return _macos_command(snapshot, scratch, argv, installed_python)
 
 
-def run_probe(
-    root: Path, argv: tuple[str, ...], stdin: str, timeout: float, *, installed_python: bool = False
-) -> ProbeResult:
-    """Run a bounded command in a read-only snapshot and private temporary storage."""
+def _require_probe_platform(requires_loopback: bool) -> None:
     if sys.platform not in {"darwin", "linux"}:
         raise SandboxError("Isolated command verification requires macOS or Linux.")
+    if requires_loopback and sys.platform != "linux":
+        raise SandboxError("This check needs isolated loopback. Run it in a Linux BeaverLoop trial.")
+
+
+def run_probe(
+    root: Path, argv: tuple[str, ...], stdin: str, timeout: float, *,
+    installed_python: bool = False, requires_loopback: bool = False,
+) -> ProbeResult:
+    """Run a bounded command in a read-only snapshot and private temporary storage."""
+    _require_probe_platform(requires_loopback)
     if not argv or not argv[0] or not math.isfinite(timeout) or timeout <= 0:
         raise SandboxError("a command and a positive finite timeout are required")
     try:

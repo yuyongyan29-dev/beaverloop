@@ -226,7 +226,14 @@ def attempt_receipt(repo, selection, cutoff, base):
     start, run_id, n, endpoint, attempt = selection
     url = f"https://github.com/{repo}/actions/runs/{run_id}/attempts/{n}"
     if attempt["status"] != "completed":
-        return unconfirmed(["The latest applicable attempt did not complete successfully."], url)
+        pending = {
+            "queued": "The latest applicable attempt is still queued.",
+            "in_progress": "The latest applicable attempt is still running.",
+        }
+        return unconfirmed(
+            [pending.get(attempt["status"], "Completion of the latest applicable attempt is unconfirmed.")],
+            url,
+        )
     end = instant(attempt["updated_at"])
     if end < start or (cutoff is not None and end > cutoff):
         return unconfirmed(["The attempt had no successful conclusion by the decision time."], url)
@@ -271,12 +278,13 @@ def lesson_decision(checks, merged, replayed):
     return "review", "review-checks-without-policy", "verified-checks-without-clean-merge-proof"
 
 
-def record(repo, pr, replay=None):
+def record(repo, pr, replay=None, *, checks=None):
     number = int(pr["number"])
     source = f"https://github.com/{repo}/pull/{number}"
     head = pr["head"]["sha"]
     merged = bool(pr.get("merged_at"))
-    checks = checks_at_decision(repo, pr)
+    if checks is None:
+        checks = checks_at_decision(repo, pr)
     replayed = bool(merged and checks["status"] == "verified" and replay and replay(pr))
     decision, lesson, condition = lesson_decision(checks, merged, replayed)
     return {

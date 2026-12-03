@@ -116,6 +116,19 @@ class CleanupHistoryTests(unittest.TestCase):
         self.assertEqual(history.read_history(REPO), [expected(101)])
         self.assertEqual(self.request.call_count, 5)
 
+    def test_open_list_does_not_fetch_more_pages_after_its_deadline(self):
+        first_page = json.dumps([pull(number) for number in range(1, 101)]).encode()
+        with (
+            patch.object(history, "_get", return_value=first_page) as get,
+            patch.object(history, "monotonic", side_effect=[101, 112]),
+            self.assertRaisesRegex(TimeoutError, "deadline"),
+        ):
+            history.open_cleanup_requests(REPO, deadline=112)
+
+        self.assertEqual(get.call_count, 1)
+        self.assertIn("state=open", get.call_args.args[0])
+        self.assertEqual(get.call_args.kwargs["timeout"], 11)
+
     def test_ignores_other_branches_sources_and_impostors_without_reading_commits(self):
         for target, changes in [
             (self.pr["user"], {"id": 3}),

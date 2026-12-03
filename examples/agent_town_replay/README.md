@@ -52,6 +52,30 @@ git -C "$trial/notice-second" apply --unidiff-zero "$replay/evidence/sol-notice-
 
 Both stages trigger a failure notice from the real page by keyboard, wait for it to disappear, and retry to read the empty state. At 390 pixels with reduced motion, round two has no entrance animation and zero exit transition. At 1280 pixels with standard motion it retains the 0.3-second transition. Replay requires no model account. [Agent Town license](evidence/LICENSE-agent-town.txt)
 
+## Replay keyboard focus in the report drawer
+
+In the original page, Enter opened the report while focus stayed on the toolbar. Escape closed it without returning focus to the report button. In both trials GPT-6.2 Sol moved focus into the drawer, then GPT-6.1 Sol restored it on close. Each trial used two model calls, the same starting commit, and the same frozen checks and review note. Only the supplied design references differed.
+
+A fresh browser check added after the pair exposed a regression. With the drawer already closed, the candidate without references still sent focus back to Report when the user pressed Escape from Dispatch. The candidate with references kept focus on Dispatch. BeaverLoop rechecked the added guard, kept both rounds in one trial, and rejected the second round in the other. Both passed the original checks. This is one pair and does not establish a general benefit from design references. [Recorded trials](evidence/drawer-focus-results.json)
+
+Run the first block in [the motion example's setup](../agent_town_motion/README.md#replay-the-verified-results), then run the following from the BeaverLoop root. The browser verifies the same controls at 390 pixels with reduced motion and 1280 pixels with standard motion. Replay requires no model calls.
+
+```sh
+replay="$PWD/examples/agent_town_replay"
+export PLAYWRIGHT_BROWSERS_PATH="$trial/browsers"
+revision=b2f685a9bdbc32ba70f3405b249ef8e268497d34
+for stage in first reviewed rejected; do
+  git -C "$trial/source" worktree add --detach "$trial/drawer-$stage" "$revision"
+done
+git -C "$trial/drawer-first" apply --unidiff-zero --include=public/js/hud.js "$replay/evidence/drawer-with-context.patch"
+git -C "$trial/drawer-reviewed" apply --unidiff-zero "$replay/evidence/drawer-with-context.patch"
+git -C "$trial/drawer-rejected" apply --unidiff-zero "$replay/evidence/drawer-without-context.patch"
+"$trial/browser/bin/python" "$replay/drawer_keyboard.py" "$trial/town" "$trial/town" original
+for stage in first reviewed rejected; do
+  "$trial/browser/bin/python" "$replay/drawer_keyboard.py" "$trial/town" "$trial/drawer-$stage" "$stage"
+done
+```
+
 ## Repeat one trial and switch models
 
 On macOS with Codex authenticated, choose two models you can call. Add `--design` to `config.py` to include the design context. Use a separate trial directory per run.

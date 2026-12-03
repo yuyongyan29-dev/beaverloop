@@ -66,13 +66,8 @@ def _discover(root: Path, base: str, entry: str | None = None) -> tuple[list[dic
         return [], str(error)
 
 
-def _entry_evidence(
-    root: Path, base: str, entry: str, original: list[dict[str, Any]]
-) -> dict[str, object]:
-    contracts = [check for check in original if entry in check["edit_paths"]]
-    note = ""
-    if not contracts:
-        contracts, note = _discover(root, base, entry)
+def _entry_evidence(root: Path, base: str, entry: str) -> dict[str, object]:
+    contracts, note = _discover(root, base, entry)
     return {
         "entry_candidate_checks": [check["id"] for check in contracts],
         "entry_discovery_note": note,
@@ -93,26 +88,32 @@ def inspect_project(repo: Path, revision: str = "HEAD") -> dict[str, Any]:
         "python": _architecture(root, base, tree),
     }
     if entry is not None:
-        report.update(_entry_evidence(root, base, entry, contracts))
+        report.update(_entry_evidence(root, base, entry))
     return report
+
+
+def _entry_text(report: dict[str, Any]) -> list[str]:
+    if not (entry := report.get("selected_entry")):
+        return []
+    lines = [
+        f"Selected entry: {entry}",
+        f"Candidate checks linked to this entry: {len(report['entry_candidate_checks'])} (not run).",
+    ]
+    if note := report["entry_discovery_note"]:
+        lines.append(note)
+    return lines
 
 
 def inspection_text(report: dict[str, Any]) -> str:
     py = report["python"]
     lines = [
         f"{Path(report['repository']).name} @ {report['revision'][:12]}",
+        *_entry_text(report),
         f"Entry points ({report['entrypoint_count']}): "
         + (", ".join(report["entrypoints"]) or "none recognized"),
         f"Tests in this commit: {report['test_file_count']}. Candidate checks: {len(report['candidate_checks'])} (not run).",
     ]
-    if entry := report.get("selected_entry"):
-        lines[1:1] = [
-            f"Selected entry: {entry}",
-            f"Candidate checks linked to this entry: {len(report['entry_candidate_checks'])} (not run).",
-        ]
-        if note := report["entry_discovery_note"]:
-            lines.insert(3, note)
-    if report["discovery_note"]:
+    if report["discovery_note"] and report["discovery_note"] != report.get("entry_discovery_note"):
         lines.append(report["discovery_note"])
     if report["omitted_package_manifests"]:
         lines.append(

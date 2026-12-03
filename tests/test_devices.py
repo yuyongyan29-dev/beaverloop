@@ -8,7 +8,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from self_improve.devices import COMPILER, NODE, _StaticFragment, ios_preview, wechat_template
+from self_improve.devices import (
+    COMPILER,
+    NODE,
+    _simctl,
+    _StaticFragment,
+    ios_preview,
+    wechat_template,
+)
 from self_improve.engine import Engine
 from self_improve.project import LoopError, git
 
@@ -71,7 +78,17 @@ class DeviceTests(unittest.TestCase):
             pairs, "Install an iOS Simulator runtime with an available iPhone device type."
         )
         runtime, device = pairs[-1]
-        result = ios_preview(self.engine, "summary.html", "result", "已选 2 件", runtime, device)
+
+        def simulate_missing_install_reply(args, *, timeout=20):
+            result = _simctl(args, timeout=timeout)
+            if args[0] == "--set" and args[2] == "install":
+                # Keep the real install and render while exercising recovery from a lost reply.
+                raise subprocess.TimeoutExpired(args, timeout)
+            return result
+
+        with patch("self_improve.devices._simctl", side_effect=simulate_missing_install_reply):
+            result = ios_preview(self.engine, "summary.html", "result", "已选 2 件", runtime, device)
+        self.assertIs(result["install_command_timed_out"], True)
         self.assertEqual(result["actual"], "已选 2 件")
 
     def test_untracked_or_manual_inputs_never_reach_the_device(self):
@@ -93,6 +110,20 @@ class DeviceTests(unittest.TestCase):
                 _StaticFragment().feed(fragment)
 
     def test_bridge_protocol_uses_its_private_device_and_app_receipt(self):
+        evidence = self._bridge_receipt()
+        self.assertEqual(evidence["actual"], "已选 2 件")
+        self.assertNotIn("install_command_timed_out", evidence)
+
+    def test_install_timeout_can_be_verified_by_a_fresh_private_render(self):
+        evidence = self._bridge_receipt(install_times_out=True)
+        self.assertEqual(evidence["actual"], "已选 2 件")
+        self.assertIs(evidence["install_command_timed_out"], True)
+
+    def test_install_timeout_without_a_fresh_render_still_fails(self):
+        with self.assertRaisesRegex(LoopError, "安装命令超时.*未启动测试应用"):
+            self._bridge_receipt(install_times_out=True, write_fresh_receipt=False)
+
+    def _bridge_receipt(self, *, install_times_out=False, write_fresh_receipt=True):
         commands = []
         data = self.engine.directory / "container"
 
@@ -101,12 +132,13 @@ class DeviceTests(unittest.TestCase):
             path.mkdir(parents=True)
             (path / "beaverloop-old.json").write_text('{"count":1,"text":"stale"}')
             self.assertEqual(command[-2], "-BeaverLoopReceipt")
-            (path / f"beaverloop-{command[-1]}.json").write_text(
-                json.dumps({"count": 1, "text": "已选 2 件"})
-            )
+            if write_fresh_receipt:
+                (path / f"beaverloop-{command[-1]}.json").write_text(
+                    json.dumps({"count": 1, "text": "已选 2 件"})
+                )
             return process
 
-        def tool(args, **_):
+        def tool(args, **options):
             commands.append(args)
             if args == ["list", "-j", "devicetypes"]:
                 return json.dumps(
@@ -116,6 +148,8 @@ class DeviceTests(unittest.TestCase):
             if args[2] == "create":
                 return UUID
             self.assertEqual(args[3], UUID)
+            if args[2] == "install" and install_times_out:
+                raise subprocess.TimeoutExpired(["xcrun", "simctl", *args], options["timeout"])
             return ""
 
         with (
@@ -125,20 +159,23 @@ class DeviceTests(unittest.TestCase):
             patch("self_improve.devices.build_preview_app", return_value=data / "Preview.app"),
         ):
             process = launcher.return_value
-            process.__enter__.return_value.poll.return_value = None
+            process.__enter__.return_value.poll.return_value = None if write_fresh_receipt else 1
             launcher.side_effect = write_receipt
-            evidence = ios_preview(
-                self.engine, "summary.html", "result", "已选 2 件", RUNTIME, DEVICE
-            )
-        self.assertEqual(evidence["actual"], "已选 2 件")
-        self.assertEqual(
-            [args[2] for args in commands[1:]],
-            ["create", "bootstatus", "install", "delete"],
-        )
-        self.assertEqual(len({args[1] for args in commands[1:]}), 1)
-        argv = launcher.call_args.args[0]
-        self.assertEqual(argv[2:6], ["--set", commands[1][1], "launch", UUID])
+            try:
+                evidence = ios_preview(
+                    self.engine, "summary.html", "result", "已选 2 件", RUNTIME, DEVICE
+                )
+            finally:
+                self.assertEqual(
+                    [args[2] for args in commands[1:]], ["create", "bootstatus", "install", "delete"]
+                )
+                self.assertEqual(len({args[1] for args in commands[1:]}), 1)
+                if launcher.called:
+                    self.assertEqual(
+                        launcher.call_args.args[0][2:6], ["--set", commands[1][1], "launch", UUID]
+                    )
         launcher.return_value.__enter__.return_value.kill.assert_called_once()
+        return evidence
 
     def test_missing_runtime_does_not_fall_back_to_a_personal_device(self):
         with (

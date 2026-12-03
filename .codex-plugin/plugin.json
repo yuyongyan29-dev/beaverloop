@@ -1,6 +1,6 @@
 {
   "name": "beaverloop",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "Run an evidence-driven local improvement loop in a separate Git worktree.",
   "license": "MIT",
   "hooks": "./hooks/hooks.json",
@@ -10,6 +10,6 @@
     "logo": "./assets/beaverloop.png",
     "composerIcon": "./assets/beaverloop.png",
     "shortDescription": "Find, verify, and review local improvements",
-    "defaultPrompt": ["在独立工作树里启动这个项目的试跑，以可重复的检查为准。"]
+    "defaultPrompt": ["Start a BeaverLoop trial for this project in a separate Git worktree, using repeatable checks."]
   }
 }

@@ -6,19 +6,19 @@ import argparse
 import copy
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 from self_improve.agent import codex_proposer
-from self_improve.check_evidence import result_kind
+from self_improve.check_evidence import probe_text, result_kind
 from self_improve.engine import (
     Engine,
     applies_to,
     editable,
     effective_changes,
     load_settings,
-    observed,
     proposal_changes,
     token,
 )
@@ -32,6 +32,8 @@ from self_improve.project import (
     write_json,
 )
 from self_improve.sandbox import SandboxError
+
+from .revisions import fetch_revision, handoff, prepare_revisions
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_REVISION = "78d09ed592488af0bdc264e8bef6ef5ef13697bf"
@@ -51,7 +53,7 @@ def checksum(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def clone(repo, destination, revision):
+def clone(repo, destination, revision, *, external=False):
     # The controller may register worktrees and write Git objects only in this private clone.
     git(
         destination.parent,
@@ -62,6 +64,8 @@ def clone(repo, destination, revision):
         str(repo),
         str(destination),
     )
+    if external:
+        fetch_revision(destination, repo, revision)
     git(destination, "checkout", "-q", "--detach", revision)
     git(destination, "remote", "remove", "origin")
 
@@ -89,6 +93,15 @@ def tree(repo):
     return git(repo, "rev-parse", "HEAD^{tree}").strip()
 
 
+def validate_event(event):
+    if not isinstance(event, dict) or set(event) - {"revision"} != {"id", "kind", "message"}:
+        raise ValueError("Each event requires id, kind and message.")
+    if not all(isinstance(v, str) for v in event.values()) or len(event["message"]) > 2000:
+        raise ValueError("Event fields must be strings and messages at most 2000 characters.")
+    if "revision" in event and not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", event["revision"]):
+        raise ValueError("A revision event requires a complete lowercase Git commit ID.")
+
+
 def read_signals(path):
     signals = read_json(path)
     if not isinstance(signals, list):
@@ -97,10 +110,7 @@ def read_signals(path):
     for event in signals:
         if event is None:
             continue
-        if not isinstance(event, dict) or set(event) != {"id", "kind", "message"}:
-            raise ValueError("Each event requires id, kind and message.")
-        if not all(isinstance(v, str) for v in event.values()) or len(event["message"]) > 2000:
-            raise ValueError("Event fields must be strings and messages at most 2000 characters.")
+        validate_event(event)
         token(event["kind"])
         if token(event["id"]) in ids:
             raise ValueError("Schedule event IDs must be unique.")
@@ -118,7 +128,7 @@ def measure(root, names, settings):
                 raise SandboxError(
                     f"Cannot verify benchmark check {check['id']}: {error}"
                 ) from error
-            evidence = observed(result)
+            evidence = probe_text(result)
             outcome = result_kind(result, check["stdout"], "inconclusive_exit" in check)
             if outcome == "inconclusive":
                 raise RuntimeError(f"Inconclusive benchmark check {check['id']}:\n{evidence}")
@@ -134,14 +144,31 @@ def new_log(baseline):
     return {"baseline": baseline, "attempts": [], "timeline": [], "human_corrections": None}
 
 
+def changes_in_order(log):
+    revisions = [(item["slot"], 0, item) for item in log.get("revisions", [])]
+    attempts = [(item.get("slot", 0), 1, item) for item in log["attempts"]]
+    return sorted(revisions + attempts, key=lambda item: item[:2])
+
+
 def metrics(log):
     current = log["baseline"]
     original = green(current)
     repeated = 0
     regressions = 0
+    external = 0
+    epochs = []
+    epoch_start = log.get("start_slot", 0)
     failures = set()
-    for attempt in log["attempts"]:
+    for slot, is_attempt, attempt in changes_in_order(log):
         after = attempt["after"]
+        if not is_attempt:
+            epochs.append({"start_slot": epoch_start, "improved_checks": sorted(green(current) - original)})
+            external += len(green(current) - green(after))
+            epoch_start = slot
+            current = after
+            original = green(after)
+            failures.clear()
+            continue
         regressions += len(green(current) - green(after))
         targets = frozenset(attempt["targets"])
         if targets and not targets.intersection(green(after)):
@@ -149,7 +176,7 @@ def metrics(log):
             repeated += key in failures
             failures.add(key)
         current = after
-    return {
+    result = {
         "effective_improvements": len(green(current) - original),
         "improved_checks": sorted(green(current) - original),
         "regression_transitions": regressions,
@@ -157,6 +184,10 @@ def metrics(log):
         "calls": len(log["attempts"]),
         "human_corrections": log["human_corrections"],
     }
+    if epochs:
+        epochs.append({"start_slot": epoch_start, "improved_checks": result["improved_checks"]})
+        result.update(external_regression_transitions=external, revision_epochs=epochs)
+    return result
 
 
 class ProposalCall:
@@ -187,9 +218,9 @@ def engine_files(engine):
     return set(state["tracked"]) | set(effective_changes(state["rounds"]))
 
 
-def new_engine(folder, base, config, name):
+def new_engine(folder, base, config, name, revision=None):
     repo = folder / f"{name}-repo"
-    clone(base, repo, git(base, "rev-parse", "HEAD").strip())
+    clone(base, repo, revision or git(base, "rev-parse", "HEAD").strip(), external=bool(revision))
     engine = Engine(folder / name)
     engine.initialize(repo, config, "HEAD")
     return engine
@@ -205,6 +236,48 @@ def queue_event(engine, event, fresh=False):
         engine.signal(event["id"], event["kind"], event["message"])
 
 
+def record_revision(log, root, names, settings, slot, revision):
+    after = measure(root, names, settings)
+    log.setdefault("revisions", []).append(
+        {"slot": slot, "revision": revision, "tree": tree(root), "after": after}
+    )
+    return after
+
+
+def open_revision(
+    folder, base, config, engine, event, slot, memoryless, settings, log, *,
+    resumed_slot, revision_source,
+):
+    if resumed_slot or "revision" not in event:
+        return None
+    upstream = revision_source or base
+    revision = event["revision"]
+    name = f"revision-{slot}"
+    updated = (
+        new_engine(folder, upstream, config, name, revision)
+        if memoryless else handoff(engine, folder / name, upstream, revision)
+    )
+    record_revision(log, updated.worktree, engine_files(updated), settings, slot, revision)
+    return updated
+
+
+def measured_step(engine, propose, log, settings, slot):
+    call = ProposalCall(propose)
+    before = len(engine.load()["rounds"])
+    with engine.controller():
+        again = engine.step(call)
+    if call.details is None:
+        return again, None
+    state = engine.load()
+    accepted = len(state["rounds"]) > before
+    result = measure(engine.worktree, engine_files(engine), settings)
+    log["attempts"].append({
+        **call.details, "slot": slot, "after": result,
+        "accepted": accepted, "outcome": state["activity"],
+    })
+    return again, accepted
+
+
 def drive(
     folder,
     base,
@@ -218,44 +291,38 @@ def drive(
     memoryless=False,
     start_slot=0,
     retained=0,
+    revision_source=None,
 ):
     engine = new_engine(folder, base, config, "trial")
     budget = settings["max_calls_per_day"]
     anchor = None
     reset_count = 0
+
+    def has_room():
+        return len(log["attempts"]) < budget and retained < settings["max_pending"]
+
     for slot in range(start_slot, len(schedule)):
-        event = schedule[slot]
-        queue_event(engine, event, fresh=memoryless and slot == start_slot)
-        while len(log["attempts"]) < budget and retained < settings["max_pending"]:
-            call = ProposalCall(propose)
-            before = len(engine.load()["rounds"])
-            with engine.controller():
-                again = engine.step(call)
-            if call.details is not None:
-                state = engine.load()
-                accepted = len(state["rounds"]) > before
+        event = schedule[slot] or {}
+        resumed_slot = memoryless and slot == start_slot
+        successor = open_revision(
+            folder, base, config, engine, event, slot, memoryless, settings, log,
+            resumed_slot=resumed_slot, revision_source=revision_source,
+        )
+        if successor is not None:
+            engine = successor
+            retained = 0
+            on_update()
+        queue_event(engine, event, fresh=resumed_slot)
+        while has_room():
+            again, accepted = measured_step(engine, propose, log, settings, slot)
+            if accepted is not None:
                 retained += int(accepted)
-                result = measure(engine.worktree, engine_files(engine), settings)
-                log["attempts"].append(
-                    {
-                        **call.details,
-                        "slot": slot,
-                        "after": result,
-                        "accepted": accepted,
-                        "outcome": state["activity"],
-                    }
-                )
                 on_update()
                 if accepted and anchor is None and not memoryless:
                     frozen = folder / "first-round"
                     freeze(engine.worktree, engine_files(engine), frozen)
                     anchor = (frozen, slot, copy.deepcopy(log))
-                if (
-                    memoryless
-                    and again
-                    and len(log["attempts"]) < budget
-                    and retained < settings["max_pending"]
-                ):
+                if memoryless and again and has_room():
                     reset_count += 1
                     frozen = folder / f"source-{reset_count}"
                     freeze(engine.worktree, engine_files(engine), frozen)
@@ -296,6 +363,49 @@ def strong_context(root, names, settings, event, measurements):
     }
 
 
+def prompt_attempt(repo, names, settings, event, current, propose, slot, log):
+    checks, context = strong_context(repo, names, settings, event, current)
+    call = ProposalCall(propose)
+    accepted = False
+    try:
+        proposal = call(context, settings["agent_timeout"])
+        changes = []
+        for name, value in proposal["files"].items():
+            allowed = next((c for c in checks if editable(name, settings, c)), None)
+            if allowed is None:
+                raise LoopError(f"Proposed unapproved path: {name}")
+            changes.extend(
+                proposal_changes(
+                    repo,
+                    {
+                        "files": {name: value},
+                        "summary": proposal["summary"],
+                    },
+                    settings,
+                    allowed,
+                )
+            )
+        if len(changes) > 10:
+            raise LoopError("A proposal can change at most ten files.")
+        materialize(repo, changes)
+        names.update(change["path"] for change in changes)
+        accepted = bool(changes)
+        outcome = proposal["summary"]
+    except LoopError as error:
+        outcome = str(error)
+    current = measure(repo, names, settings)
+    log["attempts"].append(
+        {
+            **call.details,
+            "slot": slot,
+            "after": current,
+            "accepted": accepted,
+            "outcome": outcome,
+        }
+    )
+    return current, accepted
+
+
 def prompt_arm(folder, base, schedule, settings, propose, log, once, on_update):
     repo = folder / "trial"
     clone(base, repo, git(base, "rev-parse", "HEAD").strip())
@@ -303,6 +413,13 @@ def prompt_arm(folder, base, schedule, settings, propose, log, once, on_update):
     current = log["baseline"]
     retained = 0
     for slot, event in enumerate(schedule):
+        if event and "revision" in event:
+            revision = event["revision"]
+            repo = folder / f"revision-{slot}"
+            clone(base, repo, revision, external=True)
+            names = set(tracked(repo, "HEAD"))
+            current = record_revision(log, repo, names, settings, slot, revision)
+            retained = 0
         called = False
         if (
             (not once or slot == 0)
@@ -310,48 +427,27 @@ def prompt_arm(folder, base, schedule, settings, propose, log, once, on_update):
             and retained < settings["max_pending"]
         ):
             called = True
-            checks, context = strong_context(repo, names, settings, event, current)
-            call = ProposalCall(propose)
-            accepted = False
-            try:
-                proposal = call(context, settings["agent_timeout"])
-                changes = []
-                for name, value in proposal["files"].items():
-                    allowed = next((c for c in checks if editable(name, settings, c)), None)
-                    if allowed is None:
-                        raise LoopError(f"Proposed unapproved path: {name}")
-                    changes.extend(
-                        proposal_changes(
-                            repo,
-                            {
-                                "files": {name: value},
-                                "summary": proposal["summary"],
-                            },
-                            settings,
-                            allowed,
-                        )
-                    )
-                if len(changes) > 10:
-                    raise LoopError("A proposal can change at most ten files.")
-                materialize(repo, changes)
-                names.update(change["path"] for change in changes)
-                accepted = bool(changes)
-                retained += int(accepted)
-                outcome = proposal["summary"]
-            except LoopError as error:
-                outcome = str(error)
-            current = measure(repo, names, settings)
-            log["attempts"].append(
-                {
-                    **call.details,
-                    "slot": slot,
-                    "after": current,
-                    "accepted": accepted,
-                    "outcome": outcome,
-                }
-            )
+            current, accepted = prompt_attempt(repo, names, settings, event, current, propose, slot, log)
+            retained += int(accepted)
         log["timeline"].append({"slot": slot, "calls": int(called)})
         on_update()
+
+
+def record_fork_comparison(report, anchor):
+    prefix = anchor[2]["attempts"]
+    for arm in ("full", "no_memory"):
+        log = report["arms"][arm]
+        log["after_first_round_metrics"] = metrics(
+            {
+                "baseline": prefix[-1]["after"],
+                "start_slot": anchor[1],
+                "attempts": log["attempts"][len(prefix) :],
+                "revisions": [
+                    event for event in log.get("revisions", []) if event["slot"] > anchor[1]
+                ],
+                "human_corrections": None,
+            }
+        )
 
 
 def run(args):
@@ -389,6 +485,7 @@ def run(args):
             name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
             for name in [
                 "benchmarks/compare.py",
+                "benchmarks/revisions.py",
                 "src/self_improve/agent.py",
                 "src/self_improve/engine.py",
                 "src/self_improve/sandbox.py",
@@ -414,6 +511,7 @@ def run(args):
                 )
             freeze(sample, {"probe.py", "report.py"}, base)
         report["initial_tree"] = tree(base)
+        prepare_revisions(repo, base, sha, schedule, settings, custom_project=bool(args.repo))
         initial = measure(base, set(tracked(base, "HEAD")), settings)
         propose = codex_proposer(settings["model"])
         anchor = None
@@ -449,6 +547,7 @@ def run(args):
                     memoryless=True,
                     start_slot=slot,
                     retained=1,
+                    revision_source=base,
                 )
             else:
                 prompt_arm(folder, base, schedule, settings, propose, log, arm == "once", save)
@@ -456,16 +555,7 @@ def run(args):
             log["metrics"] = metrics(log)
             save()
         if anchor:
-            prefix = anchor[2]["attempts"]
-            for arm in ("full", "no_memory"):
-                log = report["arms"][arm]
-                log["after_first_round_metrics"] = metrics(
-                    {
-                        "baseline": prefix[-1]["after"],
-                        "attempts": log["attempts"][len(prefix) :],
-                        "human_corrections": None,
-                    }
-                )
+            record_fork_comparison(report, anchor)
         report["status"] = "complete" if anchor else "incomplete_no_verified_first_round"
         save()
     except Exception as error:
