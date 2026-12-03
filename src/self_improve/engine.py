@@ -79,6 +79,7 @@ from .pytest_runtime import (
     waiting_pytest_signals,
 )
 from .sandbox import ProbeResult, SandboxError, run_probe
+from .trial_location import register_trial_worktree
 
 FOCUS_EVIDENCE = {
     "frontend": "Use the actual user task and its rendered behavior. Reuse existing design choices and compare equivalent browser conditions.",
@@ -612,9 +613,14 @@ class Engine:
     def _create_worktree(self, root: Path, base: str) -> None:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=False)
         self.inbox.mkdir(mode=0o700)
+        created = False
         try:
             git(root, "worktree", "add", "--detach", str(self.worktree), base)
-        except LoopError:
+            created = True
+            register_trial_worktree(self.worktree, root)
+        except (LoopError, OSError, ValueError):
+            if created:
+                git(root, "worktree", "remove", str(self.worktree))
             self.inbox.rmdir()
             self.directory.rmdir()
             raise

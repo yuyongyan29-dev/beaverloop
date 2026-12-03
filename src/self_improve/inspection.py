@@ -20,18 +20,26 @@ from .discovery import (
     project_map,
 )
 from .project import LoopError, committed_target_entry, git, project_target
+from .trial_location import bound_trial
 
 
-def default_state(repo: Path, revision: str = "HEAD") -> Path:
-    root, _ = project_target(repo, revision)
+def project_states_directory() -> Path:
     location = os.environ.get("XDG_STATE_HOME")
     directory = (
         Path(location)
         if location and Path(location).is_absolute()
         else Path.home() / ".local/state"
     )
+    return directory / "beaverloop" / "projects"
+
+
+def default_state(repo: Path, revision: str = "HEAD", *, reenter: bool = False) -> Path:
+    root, _ = project_target(repo, revision)
+    projects = project_states_directory()
+    if reenter and (directory := bound_trial(root, projects)):
+        return directory
     key = hashlib.sha256(os.fsencode(root)).hexdigest()[:20]
-    return directory / "beaverloop" / "projects" / key
+    return projects / key
 
 
 def _python_files(tree: dict[str, tuple[str, int]]) -> Iterator[tuple[str, int]]:

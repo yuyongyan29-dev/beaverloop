@@ -19,12 +19,13 @@ from .agent import SUPPORTED_HOSTS, Proposer, host_proposer
 from .check_evidence import CheckEvidence, evidence_line, readable
 from .delivery import check_signal_repo, export_reviewed, poll_github, publish_reviewed, queue_issue
 from .engine import ACTIVE_FOCI, TRIAL_FOCI, BusyError, Engine, Round, State, now
-from .inspection import default_state, inspect_project, inspection_text
+from .inspection import default_state, inspect_project, inspection_text, project_states_directory
 from .preview import PREVIEW_LANGUAGES
 from .project import LoopError, committed_target_entry, project_target
 from .pytest_runtime import ready_pytest_runtime
 from .release import release_reviewed
 from .sandbox import SandboxError, require_trial_platform
+from .trial_location import bound_trial, register_trial_worktree
 from .updates import (
     DAILY_CHECK_MESSAGE,
     STOP_REQUEST,
@@ -35,6 +36,7 @@ from .updates import (
     refresh_trial,
     request_stop,
     schedule_origin_day,
+    trial_chain,
 )
 
 
@@ -552,11 +554,18 @@ def _print_check_evidence(status: dict[str, Any]) -> None:
         print(evidence_line(name, item))
 
 
-def _require_start_target(state: State, target: Path | None) -> None:
+def _start_checkout_matches(chain: list[Engine], source: Path, root: Path) -> bool:
+    if root == source or any(trial.worktree == root for trial in chain):
+        return True
+    directory = bound_trial(root, project_states_directory())
+    return directory is not None and active_trial(Engine(directory), recover=False).directory == chain[-1].directory
+
+
+def _require_start_target(chain: list[Engine], state: State, target: Path | None) -> None:
     if target is None:
         return
     root, path = project_target(target)
-    if root != Path(state["repo"]):
+    if not _start_checkout_matches(chain, Path(state["repo"]), root):
         raise LoopError("This trial belongs to a different checkout. Pick a different --state directory.")
     if path.relative_to(root).as_posix() == state.get("selected_entry"):
         return
@@ -598,10 +607,8 @@ def _read_project(args: argparse.Namespace) -> int:
 
 def _open_start_trial(args: argparse.Namespace) -> Engine:
     target = args.repo or Path.cwd()
-    engine = Engine(args.state or default_state(target))
-    if engine.directory.exists():
-        return active_trial(engine)
-    if args.repo is None and args.state is not None:
+    engine = Engine(args.state or default_state(target, reenter=True))
+    if engine.directory.exists() or (args.repo is None and args.state is not None):
         return engine
     engine.initialize(
         target,
@@ -615,11 +622,21 @@ def _open_start_trial(args: argparse.Namespace) -> Engine:
     return engine
 
 
+def _register_started_worktrees(chain: list[Engine], source: Path) -> None:
+    for archived in chain[:-1]:
+        if archived.worktree.is_dir():
+            register_trial_worktree(archived.worktree, source)
+    register_trial_worktree(chain[-1].worktree, source)
+
+
 def _handle_start(args: argparse.Namespace) -> None:
-    engine = _open_start_trial(args)
+    chain = trial_chain(_open_start_trial(args))
+    engine = chain[-1]
     state = engine.load()
-    _require_start_target(state, args.repo)
+    _require_start_target(chain, state, args.repo)
     _check_start_settings(state, args)
+    if args.state is not None:
+        _register_started_worktrees(chain, Path(state["repo"]))
     if state.get("inspection_only"):
         _print_initial_trial(engine)
     if (args.state is None or args.repo is not None) and engine.running() and not args.github:
@@ -653,7 +670,7 @@ def main(argv: list[str] | None = None) -> int:
         directory = args.state or (
             default_state(args.repo, args.revision)
             if args.command == "init"
-            else default_state(Path.cwd())
+            else default_state(Path.cwd(), reenter=True)
         )
         engine = Engine(directory)
         engine = _command_scope(engine, args)

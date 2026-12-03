@@ -734,16 +734,22 @@ def _restore_current_notice(engine: Engine, state: State) -> None:
     engine.save(state)
 
 
-def active_trial(engine: Engine, *, recover: bool = True) -> Engine:
+def trial_chain(engine: Engine, *, recover: bool = True) -> list[Engine]:
+    """Follow verified successor links from this trial to the active one."""
+    chain: list[Engine] = []
     seen: set[Path] = set()
-    while True:
+    while engine.directory not in seen:
+        chain.append(engine)
         state = engine.load()
         if not state.get("successor"):
-            return engine
-        if engine.directory in seen:
-            raise LoopError("The successor chain contains a cycle.")
+            return chain
         seen.add(engine.directory)
         engine = linked_successor(engine, state, recover=recover)
+    raise LoopError("The successor chain contains a cycle.")
+
+
+def active_trial(engine: Engine, *, recover: bool = True) -> Engine:
+    return trial_chain(engine, recover=recover)[-1]
 
 
 def request_stop(engine: Engine) -> None:

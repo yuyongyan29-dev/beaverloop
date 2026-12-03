@@ -1308,6 +1308,85 @@ class RevisionTests(unittest.TestCase):
         self.project_command(*initial, "export", str(historical))
         self.assertEqual(git(historical, "rev-parse", "HEAD^").strip(), self.base)
 
+    def test_archived_worktree_defaults_follow_the_active_trial_and_keep_explicit_reviews(self):
+        child = self.next_revision_with_pending_round()
+        original = self.engine.directory
+        with patch("self_improve.cli.Path.cwd", return_value=self.engine.worktree):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(["status"]), 0)
+            self.assertEqual(json.loads(output.getvalue())["state_directory"], str(child.directory))
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(["preview", "1"]), 0)
+            self.assertEqual(Path(output.getvalue().strip()).read_text(), "new preview")
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(["--state", str(original), "preview", "1"]), 0)
+            self.assertEqual(Path(output.getvalue().strip()).read_text(), "old preview")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["signal", "from-archive", "feedback", "Continue current trial"]), 0)
+        self.assertTrue((child.inbox / "from-archive.json").is_file())
+        self.assertFalse((self.engine.inbox / "from-archive.json").exists())
+
+    def legacy_named_worktree_chain(self):
+        initial = Engine(self.root / "selected-trial")
+        initial.initialize(self.repo / "value", self.root / "config.json", "HEAD")
+        chain = [initial]
+        for value in ("middle base", "latest base"):
+            (self.repo / "value").write_text(value)
+            self.commit(value)
+            successor = observe_revision(chain[-1])
+            self.assertIsNotNone(successor)
+            chain.append(successor)
+        return chain
+
+    def test_explicit_start_registers_every_legacy_worktree_in_the_verified_chain(self):
+        initial, middle, active = self.legacy_named_worktree_chain()
+        worktrees = (initial.worktree, middle.worktree, active.worktree)
+        markers = [
+            Path(git(tree, "rev-parse", "--absolute-git-dir").strip()) / "beaverloop-state.json"
+            for tree in worktrees
+        ]
+        before = git(self.repo, "worktree", "list", "--porcelain")
+        explicit = ["--state", str(initial.directory), "start"]
+        targets = [[], *[[str(path)] for tree in worktrees for path in (tree, tree / "value")]]
+        for target in targets:
+            with self.subTest(target=target):
+                for marker in markers:
+                    marker.unlink(missing_ok=True)
+                with (
+                    patch("self_improve.cli.Path.cwd", return_value=middle.worktree),
+                    patch("self_improve.cli.start") as start,
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    self.assertEqual(main([*explicit, *target]), 0)
+                    self.assertEqual(main(["start"]), 0)
+                self.assertEqual([call.args[0].directory for call in start.call_args_list], [active.directory] * 2)
+                for tree in worktrees:
+                    with (
+                        patch("self_improve.cli.Path.cwd", return_value=tree),
+                        contextlib.redirect_stdout(io.StringIO()) as output,
+                    ):
+                        self.assertEqual(main(["status"]), 0)
+                    self.assertEqual(json.loads(output.getvalue())["state_directory"], str(active.directory))
+                self.assertEqual(git(self.repo, "worktree", "list", "--porcelain"), before)
+
+    def test_legacy_worktrees_keep_their_selected_file_and_checkout_scope(self):
+        with patch("self_improve.engine.register_trial_worktree"):
+            initial, middle, active = self.legacy_named_worktree_chain()
+        unrelated = self.root / "unrelated"
+        git(self.repo, "worktree", "add", "--detach", str(unrelated))
+        before = git(self.repo, "worktree", "list", "--porcelain")
+        explicit = ["--state", str(initial.directory), "start"]
+        with patch("self_improve.cli.start") as start:
+            with contextlib.redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(main([*explicit, str(unrelated)]), 1)
+            self.assertIn("This trial belongs to a different checkout", error.getvalue())
+            for trial in (initial, middle, active):
+                with contextlib.redirect_stderr(io.StringIO()) as error:
+                    self.assertEqual(main([*explicit, str(trial.worktree / "guard.py")]), 1)
+                self.assertIn("This trial uses a different entry", error.getvalue())
+        start.assert_not_called()
+        self.assertEqual(git(self.repo, "worktree", "list", "--porcelain"), before)
+
     def test_project_rejection_only_updates_the_current_round_and_worktree(self):
         child = self.next_revision_with_pending_round()
         self.project_command("reject", "1", "--reason", "Keep new base")

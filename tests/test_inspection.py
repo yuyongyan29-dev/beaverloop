@@ -33,6 +33,115 @@ class FirstVisitTests(unittest.TestCase):
         )
         self.enterContext(patch.dict(os.environ, {"XDG_STATE_HOME": str(root / "state")}))
 
+    @unittest.skipIf(os.name == "nt", "trials require macOS or Linux")
+    def test_default_controls_reenter_an_existing_trial_from_its_worktree(self):
+        entry = self.repo / "app.py"
+        with (
+            patch("self_improve.engine.register_trial_worktree", create=True),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(main(["init", str(entry), "--goal", "Keep the selected entry"]), 0)
+        trial = default_state(self.repo).resolve()
+        worktree = trial / "worktree"
+        nested = worktree / "subdirectory"
+        nested.mkdir()
+        registered = git(self.repo, "worktree", "list", "--porcelain")
+
+        with patch("self_improve.cli.Path.cwd", return_value=nested):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(["status"]), 0)
+            info = json.loads(output.getvalue())
+            self.assertEqual(info["state_directory"], str(trial))
+            self.assertEqual(info["selected_entry"], "app.py")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["signal", "followup", "feedback", "Keep the entry"]), 0)
+            with (
+                patch("self_improve.cli.start") as start,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(main(["start"]), 0)
+                self.assertEqual(main(["start", str(entry)]), 0)
+                self.assertEqual(main(["start", str(worktree)]), 0)
+                self.assertEqual([call.args[0].directory for call in start.call_args_list], [trial] * 3)
+            with contextlib.redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(main(["start", str(worktree / "other.py")]), 1)
+            self.assertIn("This trial uses a different entry", error.getvalue())
+
+        self.assertTrue((trial / "signals/followup.json").is_file())
+        self.assertEqual(git(self.repo, "worktree", "list", "--porcelain"), registered)
+
+    @unittest.skipIf(os.name == "nt", "trials require macOS or Linux")
+    def test_named_worktree_reentry_and_legacy_registration(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                trial = self.repo.parent.resolve() / f"named-{legacy}"
+                registration = (
+                    patch("self_improve.engine.register_trial_worktree")
+                    if legacy else contextlib.nullcontext()
+                )
+                with registration, contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(["--state", str(trial), "init", str(self.repo)]), 0)
+                worktree = trial / "worktree"
+                with patch("self_improve.cli.Path.cwd", return_value=worktree):
+                    if legacy:
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            self.assertEqual(main(["status"]), 1)
+                        with patch("self_improve.cli.start"), contextlib.redirect_stdout(io.StringIO()):
+                            self.assertEqual(main(["--state", str(trial), "start"]), 0)
+                    with contextlib.redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(main(["status"]), 0)
+                    self.assertEqual(json.loads(output.getvalue())["state_directory"], str(trial))
+
+    @unittest.skipIf(os.name == "nt", "trials require macOS or Linux")
+    def test_start_does_not_fork_a_trial_with_missing_registered_state(self):
+        trial = self.repo.parent.resolve() / "named"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["--state", str(trial), "init", str(self.repo)]), 0)
+        original = git(self.repo, "worktree", "list", "--porcelain")
+        (trial / "state.json").rename(trial / "state.backup")
+        with (
+            patch("self_improve.cli.Path.cwd", return_value=trial / "worktree"),
+            patch("self_improve.cli.start") as start,
+            contextlib.redirect_stderr(io.StringIO()) as error,
+        ):
+            self.assertEqual(main(["start"]), 1)
+        start.assert_not_called()
+        self.assertIn("registered BeaverLoop trial state is missing", error.getvalue())
+        self.assertEqual(git(self.repo, "worktree", "list", "--porcelain"), original)
+
+    @unittest.skipIf(os.name == "nt", "trials require macOS or Linux")
+    def test_failed_worktree_registration_removes_the_incomplete_trial(self):
+        before = git(self.repo, "worktree", "list", "--porcelain")
+        with (
+            patch("self_improve.engine.register_trial_worktree", side_effect=PermissionError("test marker")),
+            contextlib.redirect_stderr(io.StringIO()) as error,
+        ):
+            self.assertEqual(main(["init", str(self.repo)]), 1)
+        self.assertIn("test marker", error.getvalue())
+        self.assertFalse(default_state(self.repo).exists())
+        self.assertEqual(git(self.repo, "worktree", "list", "--porcelain"), before)
+
+    @unittest.skipIf(os.name == "nt", "trials require macOS or Linux")
+    def test_an_ordinary_linked_checkout_does_not_acquire_adjacent_trial_state(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["init", str(self.repo)]), 0)
+        genuine = default_state(self.repo)
+        host = self.repo.parent / "ordinary"
+        host.mkdir(mode=0o700)
+        worktree = host / "worktree"
+        git(self.repo, "worktree", "add", "--detach", str(worktree))
+        shadow = host / "state.json"
+        shadow.write_bytes((genuine / "state.json").read_bytes())
+        shadow.chmod(0o600)
+        (host / "signals").mkdir(mode=0o700)
+        with (
+            patch("self_improve.cli.Path.cwd", return_value=worktree),
+            contextlib.redirect_stderr(io.StringIO()) as error,
+        ):
+            self.assertEqual(main(["status"]), 1)
+        self.assertIn("Trial has not been initialized", error.getvalue())
+        self.assertFalse(default_state(worktree).exists())
+
     def test_inspect_reads_the_commit_from_a_subdirectory_without_running_or_initializing(self):
         (self.repo / "app.py").write_text("def dirty(:")
         (self.repo / "child").mkdir()
