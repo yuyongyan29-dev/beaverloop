@@ -9,7 +9,13 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-from self_improve.sandbox import OUTPUT_LIMIT, ProbeResult, SandboxError, run_probe
+from self_improve.sandbox import (
+    MAINTENANCE_TOKEN_KEY,
+    OUTPUT_LIMIT,
+    ProbeResult,
+    SandboxError,
+    run_probe,
+)
 
 
 @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
@@ -31,13 +37,16 @@ class ProbeSandboxTests(unittest.TestCase):
         )
 
     def test_snapshot_and_temp_are_available_with_clean_environment(self) -> None:
-        with patch.dict("os.environ", {"SAMPLE_AUTH_TOKEN": "synthetic-token"}):
+        with patch.dict("os.environ", {
+            "SAMPLE_AUTH_TOKEN": "synthetic-token", MAINTENANCE_TOKEN_KEY: "a" * 32,
+        }):
             result = self.probe(
                 """
                 import os, subprocess, sys, tempfile
                 from pathlib import Path
 
                 assert "SAMPLE_AUTH_TOKEN" not in os.environ
+                assert os.environ[sys.argv[1]] == "a" * 32
                 assert not list(Path.home().iterdir())
                 assert Path("input.txt").read_text() == "frozen"
                 path = Path(tempfile.gettempdir()) / "output.txt"
@@ -50,6 +59,7 @@ class ProbeSandboxTests(unittest.TestCase):
                 print("trace", file=sys.stderr)
                 sys.exit(3)
                 """,
+                MAINTENANCE_TOKEN_KEY,
                 stdin="sample",
             )
         self.assertEqual(
