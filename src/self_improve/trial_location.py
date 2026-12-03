@@ -1,4 +1,4 @@
-"""Recognize a BeaverLoop trial when a command is run in its linked worktree."""
+"""Recognize an isolated trial checkout and older linked trial worktrees."""
 
 from __future__ import annotations
 
@@ -31,6 +31,15 @@ def _linked_metadata(worktree: Path) -> Path | None:
     return metadata if (metadata / target).resolve() == marker else None
 
 
+def _checkout_metadata(worktree: Path) -> Path | None:
+    marker = worktree / ".git"
+    if worktree.name == "worktree" and not worktree.is_symlink() and not marker.is_symlink():
+        if marker.is_dir() and not (marker / "commondir").exists():
+            return marker
+        return _linked_metadata(worktree)
+    return None
+
+
 def _private(path: Path, kind: Callable[[int], bool]) -> bool:
     try:
         info = path.lstat()
@@ -59,8 +68,10 @@ def register_trial_worktree(worktree: Path, source: Path) -> None:
     saved = directory / "state.json"
     if (saved.exists() or saved.is_symlink()) and not _private_trial(directory):
         return
-    metadata = _linked_metadata(worktree)
-    if metadata is None or metadata.parent.parent != _common_directory(source):
+    metadata = _checkout_metadata(worktree)
+    if metadata is None:
+        raise LoopError("Could not verify the isolated BeaverLoop checkout.")
+    if metadata.parent != worktree and metadata.parent.parent != _common_directory(source):
         raise LoopError("Could not verify this trial's linked Git worktree.")
     marker = metadata / _MARKER
     if not _matches_marker(marker, directory):
@@ -79,13 +90,15 @@ def _legacy_default_trial(directory: Path, projects: Path, common: Path) -> bool
 
 
 def bound_trial(worktree: Path, projects: Path) -> Path | None:
-    metadata = _linked_metadata(worktree)
+    metadata = _checkout_metadata(worktree)
     if metadata is None:
         return None
     directory = worktree.parent
     marker = metadata / _MARKER
     if not (marker.exists() or marker.is_symlink()):
-        return directory if _legacy_default_trial(directory, projects, metadata.parent.parent) else None
+        if metadata.parent != worktree and _legacy_default_trial(directory, projects, metadata.parent.parent):
+            return directory
+        return None
     if not _matches_marker(marker, directory):
         raise LoopError("The BeaverLoop worktree registration is invalid. Start with the original --state.")
     if not _private_trial(directory):

@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from self_improve.cli import main
+from self_improve.engine import Engine
 from self_improve.inspection import default_state
 from self_improve.project import git
 
@@ -36,16 +37,17 @@ class FirstVisitTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "trials require macOS or Linux")
     def test_default_controls_reenter_an_existing_trial_from_its_worktree(self):
         entry = self.repo / "app.py"
-        with (
-            patch("self_improve.engine.register_trial_worktree", create=True),
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
+        before = git(self.repo, "worktree", "list", "--porcelain")
+        with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(main(["init", str(entry), "--goal", "Keep the selected entry"]), 0)
         trial = default_state(self.repo).resolve()
         worktree = trial / "worktree"
         nested = worktree / "subdirectory"
         nested.mkdir()
-        registered = git(self.repo, "worktree", "list", "--porcelain")
+        self.assertTrue((worktree / ".git").is_dir())
+        self.assertEqual(git(worktree, "rev-parse", "--is-shallow-repository").strip(), "true")
+        self.assertEqual(git(worktree, "for-each-ref").strip(), "")
+        self.assertEqual(git(self.repo, "worktree", "list", "--porcelain"), before)
 
         with patch("self_improve.cli.Path.cwd", return_value=nested):
             with contextlib.redirect_stdout(io.StringIO()) as output:
@@ -68,7 +70,7 @@ class FirstVisitTests(unittest.TestCase):
             self.assertIn("This trial uses a different entry", error.getvalue())
 
         self.assertTrue((trial / "signals/followup.json").is_file())
-        self.assertEqual(git(self.repo, "worktree", "list", "--porcelain"), registered)
+        self.assertEqual(git(self.repo, "worktree", "list", "--porcelain"), before)
 
     @unittest.skipIf(os.name == "nt", "trials require macOS or Linux")
     def test_named_worktree_reentry_and_legacy_registration(self):
@@ -91,6 +93,22 @@ class FirstVisitTests(unittest.TestCase):
                     with contextlib.redirect_stdout(io.StringIO()) as output:
                         self.assertEqual(main(["status"]), 0)
                     self.assertEqual(json.loads(output.getvalue())["state_directory"], str(trial))
+
+    @unittest.skipIf(os.name == "nt", "trials require macOS or Linux")
+    def test_existing_linked_trial_can_still_reenter_from_its_checkout(self):
+        def checkout(engine, repo, base, _budget):
+            git(repo, "worktree", "add", "--detach", str(engine.worktree), base)
+
+        trial = self.repo.parent.resolve() / "linked-trial"
+        with patch.object(Engine, "_checkout_trial", checkout), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["--state", str(trial), "init", str(self.repo)]), 0)
+        self.assertTrue((trial / "worktree" / ".git").is_file())
+        with (
+            patch("self_improve.cli.Path.cwd", return_value=trial / "worktree"),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(main(["status"]), 0)
+        self.assertEqual(json.loads(output.getvalue())["state_directory"], str(trial))
 
     @unittest.skipIf(os.name == "nt", "trials require macOS or Linux")
     def test_start_does_not_fork_a_trial_with_missing_registered_state(self):

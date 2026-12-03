@@ -216,5 +216,6 @@ class StructuralTrialTests(unittest.TestCase):
                 self.assertEqual(main(["--state", str(engine.directory), "status"]), 0)
             self.assertEqual(json.loads(output.getvalue())["worktree"], str(engine.worktree))
             self.assertEqual(
-                len(git(self.repo, "worktree", "list", "--porcelain").split("worktree ")) - 1, 2
+                len(git(self.repo, "worktree", "list", "--porcelain").split("worktree ")) - 1, 1
             )
+            self.assertTrue((engine.worktree / ".git").is_dir())

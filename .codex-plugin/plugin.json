@@ -1,7 +1,7 @@
 {
   "name": "beaverloop",
-  "version": "0.3.11",
-  "description": "Run an evidence-driven local improvement loop in a separate Git worktree.",
+  "version": "0.3.12",
+  "description": "Run an evidence-driven local improvement loop in an isolated Git checkout.",
   "license": "MIT",
   "hooks": "./hooks/hooks.json",
   "skills": "./skills/",
@@ -10,6 +10,6 @@
     "logo": "./assets/beaverloop.png",
     "composerIcon": "./assets/beaverloop.png",
     "shortDescription": "Find, verify, and review local improvements",
-    "defaultPrompt": ["Start a BeaverLoop trial for this project in a separate Git worktree, using repeatable checks."]
+    "defaultPrompt": ["Start a BeaverLoop trial for this project in an isolated Git checkout, using repeatable checks."]
   }
 }

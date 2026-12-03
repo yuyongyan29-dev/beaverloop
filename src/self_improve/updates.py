@@ -21,6 +21,7 @@ from .engine import (
     selected_entry_scope,
     verifier_paths,
 )
+from .local_budget import RESOURCE_PAUSE_PREFIX, LocalAdmissionError, LocalBudgetError
 from .maintenance_delivery import inherit_cleanup
 from .maintenance_feed import inherit_decisions
 from .project import (
@@ -40,6 +41,7 @@ from .sandbox import SandboxError
 from .structure import structure_regression
 
 STOP_REQUEST = "stop.requested"
+_MAX_RETAINED_CHECKOUTS = 3
 _FRESH_BASELINE = "Fresh committed baseline; previous trial changes remain in their original worktree."
 DAILY_CHECK_MESSAGE = "Recheck the project's daily offline checks."
 _REVISION_MESSAGE = "Inspect committed source {sha} in its own worktree."
@@ -71,6 +73,8 @@ def _blocker(engine: Engine, state: State) -> str:
         engine.ensure_baseline(state)
     except LoopError as error:
         return str(error)
+    if _checkout_limit_reached(engine, state):
+        return "Three trial checkouts are retained. Archive an older checkout and keep its trial state before continuing."
     return ""
 
 
@@ -132,6 +136,21 @@ def _predecessor(engine: Engine, state: State) -> tuple[Engine, State] | None:
         raise LoopError("The previous trial does not link to this trial.")
     _check_successor(previous, recorded, state)
     return previous, recorded
+
+
+def _checkout_limit_reached(engine: Engine, state: State) -> bool:
+    seen: set[Path] = set()
+    retained = 0
+    while engine.directory not in seen:
+        seen.add(engine.directory)
+        retained += int(engine.worktree.exists() or engine.worktree.is_symlink())
+        if retained >= _MAX_RETAINED_CHECKOUTS:
+            return True
+        previous = _predecessor(engine, state)
+        if previous is None:
+            return False
+        engine, state = previous
+    raise LoopError("The predecessor chain contains a cycle.")
 
 
 def inherited_signal_ids(engine: Engine, state: State) -> set[str]:
@@ -581,7 +600,7 @@ class _Successor(Engine):
             super().save(state)
             return
         with self.parent.signal_route():
-            _inherit(self.parent, self.old, self, state, reuse_reviewed=self.reuse_reviewed)
+            self._prepare_inheritance(state)
             # Finish the private worktree before the parent makes it discoverable.
             materialize(self.worktree, state["pending_write"])
             state["pending_write"] = []
@@ -593,6 +612,15 @@ class _Successor(Engine):
             # staged state can be promoted when a process dies between these two writes.
             _register(self.parent, self.old, self, state["base"])
             os.replace(staged, self.state_path)
+
+
+    def _prepare_inheritance(self, state: State) -> None:
+        try:
+            _inherit(self.parent, self.old, self, state, reuse_reviewed=self.reuse_reviewed)
+        except (LocalAdmissionError, LocalBudgetError):
+            # This checkout was just created by initialize and has no published recovery link.
+            shutil.rmtree(self.directory)
+            raise
 
 
 def _check_successor(engine: Engine, old: State, fresh: State) -> None:
@@ -671,6 +699,9 @@ def refresh_trial(engine: Engine, destination: Path, revision: str = "HEAD") -> 
 
 
 def _follow_blocker(engine: Engine, state: State, sha: str) -> str:
+    pause = state.get("pause_reason", "")
+    if pause.startswith(RESOURCE_PAUSE_PREFIX):
+        return pause
     try:
         common = git(Path(state["repo"]), "merge-base", state["base"], sha).strip()
     except LoopError:

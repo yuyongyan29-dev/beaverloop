@@ -4,12 +4,15 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from self_improve.sandbox import OUTPUT_LIMIT, ProbeResult, SandboxError, run_probe
+from self_improve.local_budget import LocalAdmissionError, LocalBudgetError, local_budget
+from self_improve.sandbox import OUTPUT_LIMIT, ProbeResult, SandboxError, _wait_for_probe, run_probe
 
 
 @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires a supported verification sandbox")
@@ -161,6 +164,54 @@ class ProbeSandboxTests(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 host_listener.accept()
         self.assertEqual(result, ProbeResult(0, "PASS\n", ""))
+
+    def test_low_disk_is_reported_before_launching_a_probe(self) -> None:
+        with (
+            patch("self_improve.local_budget.Path.home", return_value=self.snapshot.parent),
+            patch("self_improve.local_budget.shutil.disk_usage", return_value=SimpleNamespace(free=1)),
+            patch("self_improve.sandbox.subprocess.Popen") as launch,
+            self.assertRaisesRegex(LocalAdmissionError, "at least 5 GiB"),
+        ):
+            self.probe("print('unexpected')")
+        launch.assert_not_called()
+
+    def test_local_budget_refuses_overlap_and_watches_disk_growth(self) -> None:
+        with (
+            patch("self_improve.local_budget.Path.home", return_value=self.snapshot.parent),
+            patch("self_improve.local_budget.shutil.disk_usage", return_value=SimpleNamespace(free=20 * 1024**3)),
+        ):
+            with local_budget(self.snapshot) as budget:
+                with (
+                    self.assertRaisesRegex(LocalAdmissionError, "Another BeaverLoop"),
+                    local_budget(self.snapshot),
+                ):
+                    self.fail("second check acquired the same host slot")
+                # Simulate crossing the growth budget without filling the real disk.
+                with patch(
+                    "self_improve.local_budget.shutil.disk_usage",
+                    return_value=SimpleNamespace(free=budget.initial_free - 2 * 1024**3),
+                ), self.assertRaisesRegex(LocalBudgetError, "stopped after free space"):
+                    budget.check()
+            with local_budget(self.snapshot):
+                pass
+
+    def test_last_probe_wait_cannot_turn_a_disk_abort_into_success(self) -> None:
+        process = Mock()
+        process.wait.return_value = 0
+        budget = Mock()
+        budget.check.side_effect = [None, LocalBudgetError("disk limit")]
+        with self.assertRaisesRegex(LocalBudgetError, "disk limit"):
+            _wait_for_probe(process, time.monotonic() + 5, budget)
+        process.wait.assert_called_once()
+
+    def test_termination_is_reported_by_the_active_budget_and_releases_the_slot(self) -> None:
+        with patch("self_improve.local_budget.Path.home", return_value=self.snapshot.parent):
+            with local_budget(self.snapshot) as budget:
+                signal.raise_signal(signal.SIGTERM)
+                with self.assertRaisesRegex(LocalBudgetError, "cancelled"):
+                    budget.check()
+            with local_budget(self.snapshot) as recovered:
+                recovered.check()
 
     def test_timeout_and_output_overflow_are_reported_as_sandbox_errors(self) -> None:
         with self.assertRaisesRegex(SandboxError, "timed out"):

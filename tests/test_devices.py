@@ -17,6 +17,7 @@ from self_improve.devices import (
     wechat_template,
 )
 from self_improve.engine import Engine
+from self_improve.local_budget import LocalBudgetError
 from self_improve.project import LoopError, git
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,8 +80,8 @@ class DeviceTests(unittest.TestCase):
         )
         runtime, device = pairs[-1]
 
-        def simulate_missing_install_reply(args, *, timeout=20):
-            result = _simctl(args, timeout=timeout)
+        def simulate_missing_install_reply(args, *, timeout=20, budget=None):
+            result = _simctl(args, timeout=timeout, budget=budget)
             if args[0] == "--set" and args[2] == "install":
                 # Keep the real install and render while exercising recovery from a lost reply.
                 raise subprocess.TimeoutExpired(args, timeout)
@@ -128,7 +129,7 @@ class DeviceTests(unittest.TestCase):
         data = self.engine.directory / "container"
 
         def write_receipt(command, **kwargs):
-            path = Path(command[3]) / UUID / "data/Containers/Data/Application/app/Documents"
+            path = Path(command[command.index("--set") + 1]) / UUID / "data/Containers/Data/Application/app/Documents"
             path.mkdir(parents=True)
             (path / "beaverloop-old.json").write_text('{"count":1,"text":"stale"}')
             self.assertEqual(command[-2], "-BeaverLoopReceipt")
@@ -171,11 +172,35 @@ class DeviceTests(unittest.TestCase):
                 )
                 self.assertEqual(len({args[1] for args in commands[1:]}), 1)
                 if launcher.called:
-                    self.assertEqual(
-                        launcher.call_args.args[0][2:6], ["--set", commands[1][1], "launch", UUID]
-                    )
+                    command = launcher.call_args.args[0]
+                    self.assertEqual(command[:3], ["/usr/bin/nice", "-n", "10"])
+                    start = command.index("--set")
+                    self.assertEqual(command[start:start + 4], ["--set", commands[1][1], "launch", UUID])
         launcher.return_value.__enter__.return_value.kill.assert_called_once()
         return evidence
+
+    def test_cancelled_creation_cleans_only_the_fresh_private_device_set(self):
+        commands = []
+
+        def tool(args, **options):
+            if args == ["list", "-j", "devicetypes"]:
+                return json.dumps({"devicetypes": [{"identifier": DEVICE, "productFamily": "iPhone"}]})
+            commands.append((args, options))
+            if args[2] == "create":
+                self.assertIsNotNone(options.get("budget"))
+                raise LocalBudgetError("Local work was cancelled.")
+            return ""
+
+        with (
+            patch("self_improve.devices._runtimes", return_value=[RUNTIME]),
+            patch("self_improve.devices._simctl", side_effect=tool),
+            patch("self_improve.devices.build_preview_app"),
+            self.assertRaisesRegex(LocalBudgetError, "cancelled"),
+        ):
+            ios_preview(self.engine, "summary.html", "result", "已选 2 件", RUNTIME, DEVICE)
+        (create, _), (cleanup, options) = commands
+        self.assertEqual(cleanup, [*create[:2], "delete", "all"])
+        self.assertNotIn("budget", options)
 
     def test_missing_runtime_does_not_fall_back_to_a_personal_device(self):
         with (
