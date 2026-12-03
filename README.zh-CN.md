@@ -4,7 +4,7 @@
 
 [English](README.md) · 简体中文
 
-安装 BeaverLoop 后，让你的 Agent 按一个目标持续改进你的项目。Agent 在独立工作树里提出改动，BeaverLoop 负责独立验收，并在后续轮次重验已经通过的检查。
+BeaverLoop 让你的编程 Agent 在有限的轮次内改进现有项目。Agent 先复现问题，验证一处小改动，再用已通过的检查保护后续修复。
 
 [第一次使用](#第一次使用) · [只读诊断](#只读诊断) · [实测前后对比](#实测前后对比) · [指定自己的验收方式](#指定自己的验收方式) · [跨轮迭代与审核](#跨轮迭代与审核) · [参与贡献](#开发)
 
@@ -19,8 +19,6 @@ codex plugin marketplace add yuyongyan29-dev/beaverloop
 codex plugin add beaverloop@beaverloop
 ```
 
-在 Codex 的 Hooks 设置中审阅并启用会话钩子，可在会话中接续试跑。
-
 **通用技能**
 
 在项目根目录安装。下例使用 Pi，Claude Code 或 Cursor 用户可将 `pi` 换成 `claude-code` 或 `cursor`，Oh My Pi 用户换成 `universal`。安装工具需要 Node.js 22.20.0 或更新版本和 npm。
@@ -33,66 +31,15 @@ npx --yes skills@1.9.1 add yuyongyan29-dev/beaverloop --skill beaverloop --agent
 
 ### 给你的 Agent 一个目标
 
-在目标 Git 项目里打开新会话，例如发这句话。
+在目标项目里给 Agent 一个任务，例如：
 
-> 用 BeaverLoop 持续改进这个项目的报表导出。先复现重试会重复生成文件的问题，在同一个独立工作树里试改并独立验证。后续有可验证的问题就继续，并复查之前通过的检查。把每轮结果留给我审阅。
+> 用 BeaverLoop 改进报表导出。先修正常导出，再核对同一个请求重试会发生什么。把每轮验收结果给我。
 
-持续试跑目前支持 macOS 和 Linux，需要 Git、Python 3.11 或更新版本、uv，以及已登录的 Codex CLI、Pi 或 Oh My Pi 来生成改动。技能可以装进多个 Agent，持续试跑会调用选定的受支持助手。Agent 可按技能说明安装本地执行工具；Linux 还需要 [Bubblewrap](#让项目持续改进)。找不到合适的自动检查时，把真实业务入口或可重复的检查交给 Agent。
+安装[技能](skills/beaverloop/SKILL.md)后，当前 Agent 用项目已有的工具执行。默认最多尝试两轮，只用一份普通检出。修复无法通过验收时提前停止。需要退出会话后继续时，使用[本地运行器](#让项目持续改进)。
 
 ## 只读诊断
 
-安装前也可以先做一次只读诊断。
-
-把[首页上的只读诊断入口](https://github.com/yuyongyan29-dev/beaverloop/blob/main/README.zh-CN.md#只读诊断)交给当前项目的编程助手，在项目里发这句话。
-
-> 帮我看看这个项目现在能验证什么，先别改
-
-**先列出能查什么。** 在要检查的项目目录运行下面的完整命令，再决定哪些测试能跑。它从 GitHub 查找最新正式版，在临时环境使用该版的安装包，可在 macOS、Linux 和 Windows 上运行，需要 Git、Python 3.11 或更新版本和 uv。Windows 上使用 PowerShell。
-
-```sh
-uv run --no-project --python ">=3.11" python -I -c "
-import re, subprocess, sys
-from urllib.request import Request, urlopen
-
-releases = 'https://github.com/yuyongyan29-dev/beaverloop/releases'
-try:
-    with urlopen(releases + '/latest', timeout=15) as response:
-        latest = response.geturl()
-except OSError as error:
-    sys.exit(f'Cannot read the latest BeaverLoop release: {error}')
-
-match = re.fullmatch(re.escape(releases) + r'/tag/(v[0-9]+[.][0-9]+[.][0-9]+)', latest)
-if not match:
-    sys.exit(f'Cannot identify a public BeaverLoop release. See {releases}')
-tag = match[1]
-wheel = f'{releases}/download/{tag}/beaverloop-{tag[1:]}-py3-none-any.whl'
-try:
-    with urlopen(Request(wheel, method='HEAD'), timeout=15):
-        pass
-except OSError as error:
-    sys.exit(f'Cannot verify the installable wheel for {tag}: {error}. See {releases}')
-arguments = sys.argv[1:]
-if arguments[:1] == ['install']:
-    command = ['uv', 'tool', 'install', wheel, *arguments[1:]]
-else:
-    command = ['uv', 'tool', 'run', '--isolated', '--from', wheel, 'beaverloop', *arguments]
-sys.exit(subprocess.call(command))
-" inspect . --json
-```
-
-这条命令读取项目已提交的版本。报告列出识别到的入口、测试文件、候选检查和 Python 结构问题。此时跑过的项目测试为零。
-
-可以直接指定已提交的入口文件，例如 `beaverloop inspect server/index.js --json`。报告用 `selected_entry` 记录指定的入口，并给出所在项目和提交号。如果报告包含 `entry_candidate_checks`，其中列出与该文件相关的候选检查。`entry_discovery_note` 说明该入口有哪些发现限制。若没有测试直接导入指定的 Python 文件，BeaverLoop 可沿短的导入链发现 pytest 候选测试。试跑会核对测试是否真的执行到指定文件，修改范围限于该文件。
-
-**已有的离线测试在临时副本里跑。** 按报告中的 `revision` 把对应提交导出到项目外的临时目录。在副本中使用项目已有的离线测试命令，或已识别的 Python `unittest`、`pytest` 或 Node.js `node:test` 标准测试工具。如果没发现支持的检查，说清跑了零项的原因。已有检查跑不起来时，说清缺少什么条件。
-
-没有自动检查符合条件时，诊断可列出被跳过的 Node.js 测试，以及发现的导入或语法。先在临时副本运行项目文档给出的离线命令，再[配置这项检查](#指定自己的验收方式)，供后续轮次复跑。
-
-诊断还会列出 TypeScript 测试和类型测试，以及根目录和子包的 `package.json` 中明确指向的文件入口，包括条件导出指向的已提交文件。不依赖外部包的 TypeScript `node:test` 用例可在 Node.js 22.18 或更新版本自动运行。相对导入要写文件扩展名，语法需能由 Node.js 直接擦除类型。其他测试工具、类型检查、JSX、装饰器、路径别名和外部依赖可用项目自己的测试命令。[自定义验收](#指定自己的验收方式) · [Node.js TypeScript 支持](https://nodejs.org/docs/latest-v22.x/api/typescript.html#type-stripping)
-
-对离线 Node.js 用例，自动发现沿已提交的相对导入查找本地实现和测试辅助文件。选择单个入口时，即使测试通过中间模块调用它，试跑也只允许修改选中的文件。全项目试跑中，每项检查只允许修改它直接导入的实现文件。测试辅助文件和断言保持只读。整条 `import type` 或 `export type` 声明不进入运行时依赖分析，运行时导入仍需满足离线发现条件。自动发现也支持 `qa/verify-total.ts` 这类已提交的独立脚本。脚本使用 `node:assert/strict` 的同步断言方法，无需外部依赖。至少一项断言实际通过才记为通过，脚本结束时没有通过任何断言则记为待确认。
-
-**用好懂的话汇报结果。** 说清找到了什么、实际跑了哪些测试和结果如何、还有什么无法确认。
+请 Agent 检查已提交的源码并保持检出原样。项目较大时可指定入口文件。[运行器指南](skills/beaverloop/references/runner.md#select-a-runner)提供无需执行项目代码的清点入口。只有确认已有离线检查不写业务状态也不外发数据时，才在隔离测试环境运行。分别报告查到的线索和实际执行的检查。
 
 ## 实测前后对比
 
@@ -142,7 +89,7 @@ Zod 配对实验只改变模型能否看到上次退回原因。两对实验中�
 
 ## 让项目持续改进
 
-在 macOS 或 Linux 上登录 Codex CLI、Pi 或 OMP。安装时重跑[只读诊断中的命令](#只读诊断)，把最后的 `inspect . --json` 换成 `install`。升级用 `install --upgrade`。安装后进入自己的 Git 项目目录，运行下面两行。如果装了多个助手，首次启动时可通过 `--host pi` 或 `--host omp` 指定使用哪一个。
+在 macOS 或 Linux 上登录 Codex CLI、Pi 或 OMP。安装时重跑[运行器安装命令](skills/beaverloop/references/runner.md#select-a-runner)，把最后的 `inspect . --json` 换成 `install`。升级用 `install --upgrade`。安装后进入自己的 Git 项目目录，运行下面两行。如果装了多个助手，首次启动时可通过 `--host pi` 或 `--host omp` 指定使用哪一个。
 
 ```sh
 uv tool run --offline beaverloop start
@@ -180,6 +127,8 @@ Linux 试跑使用普通账户和发行版安装到 `/usr/bin/bwrap` 的 Bubblew
 前端提案可用 `frontend_references` 引用最多四个已有的项目设计文档、样式或组件路径。BeaverLoop 从试跑快照读取有限的摘录。引用文件与内部链接的目标均只读，缺少的参考会标为待确认。
 
 ## Codex 会话钩子
+
+要在 Codex 中接续运行器管理的试跑，请在 Codex 的 Hooks 设置中审阅并启用 BeaverLoop 的会话钩子。
 
 如果新助手会话找不到要用的 BeaverLoop，在安装 BeaverLoop 的终端运行 `uv tool list --show-paths`，把可执行文件的绝对路径交给助手。如果 uv 显示的是相对路径，先在同一个终端把它转换成绝对路径。
 

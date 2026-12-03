@@ -4,7 +4,7 @@
 
 这个项目把编程助手的工作状态显示在一个小镇里。公开版本有三个应用入口，BeaverLoop 首次诊断找到零个测试文件。项目说明提供了可以直接发送的会话事件，足以用演示数据核对用户在页面上看到的状态。[固定的上游版本与事件示例](https://github.com/yuyongyan29-dev/agent-town/blob/b2f685a9bdbc32ba70f3405b249ef8e268497d34/README.md#L71-L87)
 
-先按仓库首页安装 BeaverLoop，准备 Git 和 Python 3.11+。从 BeaverLoop 仓库根目录运行下方命令。它在临时目录取得固定的公开提交并诊断项目。在装有 Node.js 20+ 的 macOS 上，还会用隔离的只读源码快照、临时用户目录和演示事件复现两项已知问题。Linux 和 Windows 会显示只读诊断结果。这个步骤不调用模型。
+按[运行器安装指南](../../skills/beaverloop/references/runner.md#select-a-runner)安装，然后运行 `beaverloop --version` 确认可在当前终端调用。这个示例还需要 Git 和 Python 3.11 或更新版本。从 BeaverLoop 仓库根目录运行下方命令。它在临时目录取得固定的公开提交并诊断项目。在装有 Node.js 20+ 的 macOS 上，还会用隔离的只读源码快照、临时用户目录和演示事件复现两项已知问题。Linux 和 Windows 会显示只读诊断结果。这个步骤不调用模型。
 
 ```sh
 python3 examples/agent_town/run_demo.py
