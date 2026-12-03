@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from self_improve.devices import (
@@ -17,12 +18,14 @@ from self_improve.devices import (
     wechat_template,
 )
 from self_improve.engine import Engine
+from self_improve.local_budget import LocalBudgetError
 from self_improve.project import LoopError, git
 
 ROOT = Path(__file__).resolve().parents[1]
 DEVICE = "com.apple.CoreSimulator.SimDeviceType.iPhone-example"
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-example"
 UUID = "95dfbc13-edd6-43ee-8022-f219544d1031"
+GIB = 1024**3
 
 
 class DeviceTests(unittest.TestCase):
@@ -79,8 +82,8 @@ class DeviceTests(unittest.TestCase):
         )
         runtime, device = pairs[-1]
 
-        def simulate_missing_install_reply(args, *, timeout=20):
-            result = _simctl(args, timeout=timeout)
+        def simulate_missing_install_reply(args, *, timeout=20, budget=None):
+            result = _simctl(args, timeout=timeout, budget=budget)
             if args[0] == "--set" and args[2] == "install":
                 # Keep the real install and render while exercising recovery from a lost reply.
                 raise subprocess.TimeoutExpired(args, timeout)
@@ -123,15 +126,30 @@ class DeviceTests(unittest.TestCase):
         with self.assertRaisesRegex(LoopError, "安装命令超时.*未启动测试应用"):
             self._bridge_receipt(install_times_out=True, write_fresh_receipt=False)
 
-    def _bridge_receipt(self, *, install_times_out=False, write_fresh_receipt=True):
+    def test_simulator_stops_on_growth_limit_or_free_space_floor(self):
+        for initial, drop, message in (
+            (20 * GIB, 4 * GIB, "limit: 4 GiB"),
+            (6 * GIB, 2 * GIB, "at least 5 GiB"),
+        ):
+            with (
+                self.subTest(initial=initial, drop=drop),
+                self.assertRaisesRegex(LocalBudgetError, message),
+            ):
+                self._bridge_receipt(initial_free=initial, free_drop=drop)
+
+    def _bridge_receipt(
+        self, *, install_times_out=False, write_fresh_receipt=True, initial_free=20 * GIB, free_drop=2 * GIB
+    ):
         commands = []
         data = self.engine.directory / "container"
+        disk = SimpleNamespace(free=initial_free)
 
         def write_receipt(command, **kwargs):
-            path = Path(command[3]) / UUID / "data/Containers/Data/Application/app/Documents"
+            path = Path(command[command.index("--set") + 1]) / UUID / "data/Containers/Data/Application/app/Documents"
             path.mkdir(parents=True)
             (path / "beaverloop-old.json").write_text('{"count":1,"text":"stale"}')
             self.assertEqual(command[-2], "-BeaverLoopReceipt")
+            disk.free = initial_free - free_drop
             if write_fresh_receipt:
                 (path / f"beaverloop-{command[-1]}.json").write_text(
                     json.dumps({"count": 1, "text": "已选 2 件"})
@@ -156,6 +174,7 @@ class DeviceTests(unittest.TestCase):
             patch("self_improve.devices._runtimes", return_value=[RUNTIME]),
             patch("self_improve.devices._simctl", side_effect=tool),
             patch("self_improve.devices.Popen") as launcher,
+            patch("self_improve.local_budget.shutil.disk_usage", return_value=disk),
             patch("self_improve.devices.build_preview_app", return_value=data / "Preview.app"),
         ):
             process = launcher.return_value
@@ -171,11 +190,38 @@ class DeviceTests(unittest.TestCase):
                 )
                 self.assertEqual(len({args[1] for args in commands[1:]}), 1)
                 if launcher.called:
-                    self.assertEqual(
-                        launcher.call_args.args[0][2:6], ["--set", commands[1][1], "launch", UUID]
-                    )
-        launcher.return_value.__enter__.return_value.kill.assert_called_once()
+                    command = launcher.call_args.args[0]
+                    self.assertEqual(command[:3], ["/usr/bin/nice", "-n", "10"])
+                    start = command.index("--set")
+                    self.assertEqual(command[start:start + 4], ["--set", commands[1][1], "launch", UUID])
+                if write_fresh_receipt:
+                    process.__enter__.return_value.kill.assert_called_once()
+                else:
+                    process.__enter__.return_value.kill.assert_not_called()
         return evidence
+
+    def test_cancelled_creation_cleans_only_the_fresh_private_device_set(self):
+        commands = []
+
+        def tool(args, **options):
+            if args == ["list", "-j", "devicetypes"]:
+                return json.dumps({"devicetypes": [{"identifier": DEVICE, "productFamily": "iPhone"}]})
+            commands.append((args, options))
+            if args[2] == "create":
+                self.assertIsNotNone(options.get("budget"))
+                raise LocalBudgetError("Local work was cancelled.")
+            return ""
+
+        with (
+            patch("self_improve.devices._runtimes", return_value=[RUNTIME]),
+            patch("self_improve.devices._simctl", side_effect=tool),
+            patch("self_improve.devices.build_preview_app"),
+            self.assertRaisesRegex(LocalBudgetError, "cancelled"),
+        ):
+            ios_preview(self.engine, "summary.html", "result", "已选 2 件", RUNTIME, DEVICE)
+        (create, _), (cleanup, options) = commands
+        self.assertEqual(cleanup, [*create[:2], "delete", "all"])
+        self.assertNotIn("budget", options)
 
     def test_missing_runtime_does_not_fall_back_to_a_personal_device(self):
         with (

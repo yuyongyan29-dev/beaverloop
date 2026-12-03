@@ -14,7 +14,7 @@ The last column uses Zod's original tests from a fixed reference revision, run i
 
 ## Prepare an isolated source copy
 
-Run from the BeaverLoop repository root with Git, Python 3.11, and Node.js 24.16.0. Fetching source requires network access. The temporary repository contains the pinned Zod source, its license, and a module declaration for loading TypeScript. BeaverLoop creates an isolated worktree from it. [Node.js TypeScript support](https://nodejs.org/download/release/v24.16.0/docs/api/typescript.html)
+Run from the BeaverLoop repository root with Git, Python 3.11, and Node.js 24.16.0. Fetching source requires network access. The temporary repository contains the pinned Zod source, its license, and a module declaration for loading TypeScript. BeaverLoop creates an isolated checkout from it. [Node.js TypeScript support](https://nodejs.org/download/release/v24.16.0/docs/api/typescript.html)
 
 ```bash
 example="$PWD/examples/zod_json_schema"
@@ -38,7 +38,7 @@ probe() {
 
 ## Replay both rounds
 
-Run from the repository root. The controller replays saved patches without a model account. The script also proposes a string-pattern-only fix and confirms the first-round tuple check rejects it and the worktree still contains the first repair. The two passing rounds become local commits, and the replay calls Zod's public API again on the export. The temporary copy is removed at the end.
+Run from the repository root. The controller replays saved patches without a model account. The script also proposes a string-pattern-only fix and confirms the first-round tuple check rejects it and the checkout still contains the first repair. The two passing rounds become local commits, and the replay calls Zod's public API again on the export. The temporary copy is removed at the end.
 
 ```bash
 uv run --no-project --with . python examples/zod_json_schema/replay.py "$trial/source"
@@ -48,7 +48,7 @@ Expect `Pattern-only proposal | tuple: FAIL`, `After rejection | tuple: OK`, and
 
 ## Start a fresh trial from the baseline
 
-On macOS, authenticate Codex CLI and install uv. These commands propose changes from the prepared temporary project. Changes stay in the isolated local worktree. Round two uses the actual string-format failure from the first candidate.
+On macOS, authenticate Codex CLI and install uv. These commands propose changes from the prepared temporary project. Changes stay in the isolated local checkout. Round two uses the actual string-format failure from the first candidate.
 
 ```bash
 loop() { uv run --no-project --with . beaverloop "$@"; }

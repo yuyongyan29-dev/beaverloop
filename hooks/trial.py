@@ -8,6 +8,7 @@ import json
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,42 @@ class SessionController(NamedTuple):
         return _controller_trial_info(self.directory, self.runner)
 
 
+def _standalone_trial_marker(directory: Path, metadata: Path) -> bool:
+    registration = metadata / "beaverloop-state.json"
+    try:
+        info = registration.lstat()
+        return (
+            not (metadata / "commondir").exists()
+            and stat.S_ISREG(info.st_mode)
+            and info.st_uid == os.getuid()
+            and not info.st_mode & 0o077
+            and json.loads(registration.read_text()) == str(directory)
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def _linked_trial_marker(worktree: Path, marker: Path) -> bool:
+    prefix, separator, target = marker.read_text().strip().partition(": ")
+    if prefix != "gitdir" or not separator:
+        return False
+    metadata = worktree / target
+    backlink = metadata / "gitdir"
+    return backlink.is_file() and Path(backlink.read_text().strip()).resolve() == marker
+
+
+def _trial_checkout(directory: Path, worktree: Path) -> bool:
+    marker = worktree / ".git"
+    if marker.is_symlink() or worktree.is_symlink():
+        return False
+    if not (directory / "state.json").is_file() or not (directory / "signals").is_dir():
+        return False
+    if marker.is_dir():
+        return _standalone_trial_marker(directory, marker)
+    # Git's backlink distinguishes an older registered checkout from an ordinary directory.
+    return marker.is_file() and _linked_trial_marker(worktree, marker)
+
+
 def trial_directory(cwd: str) -> Path | None:
     if not Path(cwd).is_absolute():
         return None
@@ -36,21 +73,7 @@ def trial_directory(cwd: str) -> Path | None:
         worktree = directory / "worktree"
         if current != directory and current != worktree and worktree not in current.parents:
             continue
-        marker = worktree / ".git"
-        if not marker.is_file() or marker.is_symlink() or worktree.is_symlink():
-            continue
-        if not (directory / "state.json").is_file() or not (directory / "signals").is_dir():
-            continue
-        # Verify Git's own backlink. A similarly named project or an ordinary checkout
-        # must not acquire trial policies just because it contains a state.json.
-        prefix, separator, target = marker.read_text().strip().partition(": ")
-        if prefix != "gitdir" or not separator:
-            continue
-        metadata = Path(target)
-        if not metadata.is_absolute():
-            metadata = worktree / metadata
-        backlink = metadata / "gitdir"
-        if backlink.is_file() and Path(backlink.read_text().strip()).resolve() == marker:
+        if _trial_checkout(directory, worktree):
             return directory
     return None
 

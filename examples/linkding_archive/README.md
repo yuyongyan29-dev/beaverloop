@@ -51,7 +51,7 @@ done
 
 Start at the source version that has already repaired sequential and bulk retries. Initially, overlapping API and web requests can still overwrite modification times and titles. At the second signaled slot, all groups receive a commit that adopts the overlapping-request fix and reintroduces a bulk timestamp regression. The checks read real request results and a temporary SQLite database.
 
-Run these commands from the BeaverLoop source directory. Use the macOS verifier’s Python 3.13 or later. Setup fetches the public locked dependencies. Trials stay in local isolated worktrees with test data.
+Run these commands from the BeaverLoop source directory. Use the macOS verifier’s Python 3.13 or later. Setup fetches the public locked dependencies. Trials stay in local isolated checkouts with test data.
 
 ```bash
 export PYTHONPATH="$PWD/src"

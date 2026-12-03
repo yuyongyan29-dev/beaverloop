@@ -3,14 +3,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import signal
 import subprocess
 import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypedDict
+from typing import BinaryIO, TypedDict
 
+from .local_budget import budgeted_run, local_budget
 from .project import LoopError
 
 
@@ -97,6 +97,26 @@ PROPOSAL_PROMPT = (
 )
 
 
+def _request_proposal(
+    command: list[str],
+    root: Path,
+    prompt: str,
+    timeout: float,
+    host: str,
+    *,
+    stdout: BinaryIO | int,
+    stderr: BinaryIO | int,
+) -> int:
+    try:
+        with local_budget(root) as budget:
+            return budgeted_run(
+                command, budget, cwd=root, input_data=prompt.encode(),
+                timeout=timeout, stdout=stdout, stderr=stderr,
+            ).returncode
+    except subprocess.TimeoutExpired as error:
+        raise LoopError(f"{host} exceeded the proposal time limit.") from error
+
+
 def run_codex(context: dict[str, object], timeout: float, model: str | None) -> Proposal:
     with tempfile.TemporaryDirectory(prefix="self-improve-agent-") as directory:
         root = Path(directory)
@@ -135,35 +155,16 @@ def run_codex(context: dict[str, object], timeout: float, model: str | None) -> 
         if model:
             command.extend(["--model", model])
         command.append("-")
-        with tempfile.TemporaryFile() as diagnostics:
-            process = subprocess.Popen(
-                command,
-                cwd=root,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=diagnostics,
-                text=True,
-                encoding="utf-8",
-                start_new_session=True,
+        with tempfile.TemporaryFile(dir=root) as diagnostics:
+            status = _request_proposal(
+                command, root, PROPOSAL_PROMPT + json.dumps(context, ensure_ascii=False),
+                timeout, "Codex", stdout=subprocess.DEVNULL, stderr=diagnostics,
             )
-            try:
-                process.communicate(
-                    PROPOSAL_PROMPT + json.dumps(context, ensure_ascii=False), timeout=timeout
-                )
-            except subprocess.TimeoutExpired as error:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.wait()
-                raise LoopError("Codex exceeded the proposal time limit.") from error
-            if process.returncode or not output.is_file():
+            if status or not output.is_file():
                 diagnostics.seek(0, os.SEEK_END)
                 diagnostics.seek(max(0, diagnostics.tell() - 1200))
                 message = diagnostics.read().decode(errors="replace").strip()
-                raise LoopError(
-                    f"Codex did not return a proposal (exit {process.returncode}). {message}"
-                )
+                raise LoopError(f"Codex did not return a proposal (exit {status}). {message}")
         if output.stat().st_size > 64_000:
             raise LoopError("Codex proposal exceeded the size limit.")
         data = json.loads(output.read_text(encoding="utf-8"))
@@ -218,33 +219,18 @@ def host_proposer(host: str, model: str | None) -> Proposer:
             + "\n"
             + json.dumps(context, ensure_ascii=False)
         )
-        with (
-            tempfile.TemporaryDirectory(prefix=f"beaverloop-{host}-") as folder,
-            tempfile.TemporaryFile() as output,
-        ):
-            with subprocess.Popen(
-                command,
-                cwd=folder,
-                stdin=subprocess.PIPE,
-                stdout=output,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            ) as process:
-                try:
-                    process.communicate(prompt.encode(), timeout=timeout)
-                except subprocess.TimeoutExpired as error:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    process.wait()
-                    raise LoopError(f"{host_name} exceeded the proposal time limit.") from error
-            if process.returncode or output.tell() > 64_000:
-                raise LoopError(
-                    f"{host_name} failed to return a bounded proposal. Check the model and login."
+        with tempfile.TemporaryDirectory(prefix=f"beaverloop-{host}-") as folder:
+            root = Path(folder)
+            with tempfile.TemporaryFile(dir=root) as output:
+                status = _request_proposal(
+                    command, root, prompt, timeout, host_name, stdout=output, stderr=subprocess.DEVNULL
                 )
-            output.seek(0)
-            return validated_proposal(context, json.load(output))
+                if status or output.tell() > 64_000:
+                    raise LoopError(
+                        f"{host_name} failed to return a bounded proposal. Check the model and login."
+                    )
+                output.seek(0)
+                return validated_proposal(context, json.load(output))
 
     return CommandProposer(host, propose, model)
 

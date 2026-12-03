@@ -20,6 +20,7 @@ from .check_evidence import CheckEvidence, evidence_line, readable
 from .delivery import check_signal_repo, export_reviewed, poll_github, publish_reviewed, queue_issue
 from .engine import ACTIVE_FOCI, TRIAL_FOCI, BusyError, Engine, Round, State, now
 from .inspection import default_state, inspect_project, inspection_text, project_states_directory
+from .local_budget import LocalAdmissionError, LocalBudgetError
 from .preview import PREVIEW_LANGUAGES
 from .project import LoopError, committed_target_entry, project_target
 from .pytest_runtime import ready_pytest_runtime
@@ -252,6 +253,12 @@ def _remember_started_installation(
         engine.save(state)
 
 
+def _wait_for_watch_resources(engine: Engine, error: Exception) -> None:
+    if not isinstance(error, BusyError):
+        with engine.controller():
+            engine.defer_local_work(error)
+
+
 def watch(
     engine: Engine,
     stop: Path,
@@ -306,8 +313,8 @@ def watch(
                 with engine.controller():
                     if engine.step(_selected_proposer(engine)):
                         continue
-            except BusyError:
-                pass
+            except (BusyError, LocalAdmissionError, LocalBudgetError) as error:
+                _wait_for_watch_resources(engine, error)
             except (LoopError, SandboxError, OSError, ValueError) as error:
                 with engine.controller():
                     engine.activity(engine.load(), f"Controller stopped: {error}")
@@ -707,7 +714,7 @@ def main(argv: list[str] | None = None) -> int:
             _review_round(engine, args)
     except KeyboardInterrupt:
         return 128 + signal.SIGINT
-    except (LoopError, SandboxError, OSError, ValueError, subprocess.SubprocessError) as error:
+    except (LoopError, SandboxError, LocalAdmissionError, LocalBudgetError, OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"beaverloop: {error}", file=sys.stderr)
         return 1
     return 0

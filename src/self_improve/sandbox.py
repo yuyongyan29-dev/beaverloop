@@ -17,6 +17,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from .local_budget import LOW_PRIORITY, LocalBudget, local_budget
+
 
 class SandboxError(RuntimeError):
     """Verification could not produce a trustworthy result."""
@@ -61,7 +63,9 @@ _MACOS_PROFILE = """
 """
 
 
-def _collect_output(process: subprocess.Popen[bytes], deadline: float) -> tuple[bytes, bytes]:
+def _collect_output(
+    process: subprocess.Popen[bytes], deadline: float, budget: LocalBudget
+) -> tuple[bytes, bytes]:
     stdout, stderr = process.stdout, process.stderr
     assert stdout is not None and stderr is not None
     outputs = (bytearray(), bytearray())
@@ -69,10 +73,11 @@ def _collect_output(process: subprocess.Popen[bytes], deadline: float) -> tuple[
         for index, stream in enumerate((stdout, stderr)):
             ready.register(stream, selectors.EVENT_READ, index)
         while ready.get_map():
+            budget.check()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise SandboxError("verification command timed out")
-            events = ready.select(remaining)
+            events = ready.select(min(remaining, 1))
             for key, _ in events:
                 data = os.read(key.fd, 8192)
                 if not data:
@@ -111,6 +116,20 @@ def _cleanup_probe_group(process: subprocess.Popen[bytes]) -> Iterator[None]:
             raise SandboxError(f"{original}. {message}") from failure
 
 
+def _wait_for_probe(process: subprocess.Popen[bytes], deadline: float, budget: LocalBudget) -> int:
+    while True:
+        budget.check()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SandboxError("verification command timed out")
+        try:
+            status = process.wait(timeout=min(remaining, 1))
+        except subprocess.TimeoutExpired:
+            continue
+        budget.check()
+        return status
+
+
 def _execute(
     command: list[str], root: Path, scratch: Path, stdin: bytes, timeout: float
 ) -> ProbeResult:
@@ -126,12 +145,12 @@ def _execute(
         "TZ": "UTC",
     }
     deadline = time.monotonic() + timeout
-    with tempfile.TemporaryFile(dir=scratch) as input_file:
+    with local_budget(scratch) as budget, tempfile.TemporaryFile(dir=scratch) as input_file:
         input_file.write(stdin)
         input_file.seek(0)
         with (
             subprocess.Popen(
-                command,
+                [*LOW_PRIORITY, *command],
                 cwd=root,
                 env=environment,
                 stdin=input_file,
@@ -141,8 +160,8 @@ def _execute(
             ) as process,
             _cleanup_probe_group(process),
         ):
-            stdout, stderr = _collect_output(process, deadline)
-            returncode = process.wait(timeout=max(0, deadline - time.monotonic()))
+            stdout, stderr = _collect_output(process, deadline, budget)
+            returncode = _wait_for_probe(process, deadline, budget)
             return _interpret_probe_result(returncode, stdout, stderr)
 
 

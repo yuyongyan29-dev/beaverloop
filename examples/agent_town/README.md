@@ -10,7 +10,7 @@ Follow the [runner installation guide](../../skills/beaverloop/references/runner
 python3 examples/agent_town/run_demo.py
 ```
 
-On macOS, add `--improve` with authenticated Codex, Pi, or OMP to run a trial in an isolated worktree. Once the background controller has started, you can close the terminal. Keeping it open shows each round before the controller waits for new events. Use `beaverloop --state <state-directory> status --summary` to see pending changes and `beaverloop --state <state-directory> stop` to pause. Use `--host pi` to select Pi. Both modes accept `--source /path/to/agent-town` for offline use with an existing checkout containing the pin.
+On macOS, add `--improve` with authenticated Codex, Pi, or OMP to run a trial in an isolated checkout. Once the background controller has started, you can close the terminal. Keeping it open shows each round before the controller waits for new events. Use `beaverloop --state <state-directory> status --summary` to see pending changes and `beaverloop --state <state-directory> stop` to pause. Use `--host pi` to select Pi. Both modes accept `--source /path/to/agent-town` for offline use with an existing checkout containing the pin.
 
 ```sh
 python3 examples/agent_town/run_demo.py --improve

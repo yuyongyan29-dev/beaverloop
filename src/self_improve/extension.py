@@ -18,6 +18,13 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .engine import Engine, effective_changes
+from .local_budget import (
+    LOW_PRIORITY,
+    LocalAdmissionError,
+    LocalBudget,
+    LocalBudgetError,
+    local_budget,
+)
 from .project import LoopError, content_at, safe_path
 
 _TAGS = {
@@ -248,9 +255,10 @@ def testing_browser() -> Path | None:
 class _BrowserPipe:
     """Small synchronous CDP client over anonymous pipes; no listening debugging port."""
 
-    def __init__(self, process: subprocess.Popen[bytes], deadline: float) -> None:
+    def __init__(self, process: subprocess.Popen[bytes], deadline: float, budget: LocalBudget) -> None:
         self.process = process
         self.deadline = deadline
+        self.budget = budget
         self.buffer = bytearray()
         self.sequence = 0
 
@@ -264,6 +272,7 @@ class _BrowserPipe:
         writer.write(json.dumps(message).encode() + b"\x00")
         writer.flush()
         while time.monotonic() < self.deadline:
+            self.budget.check()
             end = self.buffer.find(0)
             if end >= 0:
                 reply = json.loads(self.buffer[:end])
@@ -274,8 +283,9 @@ class _BrowserPipe:
                     raise LoopError(f"Browser could not complete {method}: {reply['error']}")
                 result: dict[str, Any] = reply["result"]
                 return result
-            if not select.select([reader], [], [], max(0, self.deadline - time.monotonic()))[0]:
-                break
+            delay = min(1, max(0, self.deadline - time.monotonic()))
+            if not select.select([reader], [], [], delay)[0]:
+                continue
             data = os.read(reader.fileno(), 8192)
             if not data:
                 raise LoopError(
@@ -325,8 +335,8 @@ def _read_popup(
         f"--user-data-dir={root / 'profile'}",
         "about:blank",
     ]
-    with subprocess.Popen(
-        command,
+    with local_budget(root) as budget, subprocess.Popen(
+        [*LOW_PRIORITY, *command],
         cwd=root,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -341,7 +351,7 @@ def _read_popup(
         },
     ) as process:
         deadline = time.monotonic() + timeout
-        pipe = _BrowserPipe(process, deadline)
+        pipe = _BrowserPipe(process, deadline, budget)
         try:
             version = pipe.call("Browser.getVersion", {})["product"]
             target = pipe.call("Target.createTarget", {"url": "about:blank"})["targetId"]
@@ -353,6 +363,7 @@ def _read_popup(
                 raise LoopError(f"Unable to load the isolated popup: {navigation['errorText']}")
             expression = "({url: location.href, state: document.readyState, extensionId: globalThis.chrome?.runtime?.id, title: document.title, text: document.body?.innerText})"
             while time.monotonic() < deadline:
+                budget.check()
                 response = pipe.call(
                     "Runtime.evaluate", {"expression": expression, "returnByValue": True}, session
                 )
@@ -362,6 +373,7 @@ def _read_popup(
                     and dom.get("extensionId") == extension_id
                     and dom.get("state") == "complete"
                 ):
+                    budget.check()
                     return {
                         "passed": expected in dom.get("text", ""),
                         "browser": version,
@@ -430,7 +442,7 @@ def extension_status() -> dict[str, object]:
             popup = _copy_popup(source, {"manifest.json", "popup.html"}, ".", destination)
             proof = _read_popup(browser, root, destination, popup, _FIXTURE_TEXT)
         return {"ready": proof["passed"], "adapter": "static-popup", "smoke": proof}
-    except (LoopError, OSError, ValueError) as error:
+    except (LoopError, LocalAdmissionError, LocalBudgetError, OSError, ValueError) as error:
         return {"ready": False, "testing_browser_detected": True, "requires": str(error)}
 
 
@@ -454,7 +466,7 @@ def main() -> int:
         )
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return 0 if report.get("passed", report.get("ready", False)) else 1
-    except (LoopError, OSError, ValueError) as error:
+    except (LoopError, LocalAdmissionError, LocalBudgetError, OSError, ValueError) as error:
         parser.exit(2, f"{error}\n")
 
 
