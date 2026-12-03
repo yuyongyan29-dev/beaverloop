@@ -17,6 +17,7 @@ from self_improve.check_evidence import (
 )
 from self_improve.cli import _queue_daily_check, _remember_started_installation, main, start, watch
 from self_improve.engine import Engine, now
+from self_improve.local_budget import LocalAdmissionError, LocalBudgetError
 from self_improve.maintenance_delivery import FILE as CLEANUP_RECEIPT
 from self_improve.maintenance_feed import FILE as MAINTENANCE_RECEIPT
 from self_improve.project import LoopError, git, write_json
@@ -129,6 +130,9 @@ class RevisionTests(unittest.TestCase):
 
         def step(trial, _propose):
             visits.append((trial, [earlier.running() for earlier, _ in visits] + [trial.running()]))
+            if len(visits) == 3:
+                oldest = visits[0][0].worktree
+                oldest.rename(oldest.with_name("archived-checkout"))
             if len(visits) == 4:
                 (trial.directory / "stop.requested").touch()
             else:
@@ -1337,6 +1341,56 @@ class RevisionTests(unittest.TestCase):
             self.assertIsNotNone(successor)
             chain.append(successor)
         return chain
+
+    def test_resource_abort_during_automatic_checkout_waits_for_resume(self):
+        (self.repo / "value").write_text("new revision")
+        self.commit("new revision")
+        before = set(self.root.iterdir())
+        stop = self.engine.directory / "stop.requested"
+        pauses = 0
+
+        def stop_after_another_poll(_delay):
+            nonlocal pauses
+            pauses += 1
+            if pauses == 2:
+                stop.touch()
+
+        with (
+            patch.object(Engine, "_checkout_trial", side_effect=LocalBudgetError("disk limit")) as checkout,
+            patch("self_improve.cli.time.monotonic", side_effect=range(100, 400, 20)),
+            patch("self_improve.cli.time.sleep", side_effect=stop_after_another_poll),
+        ):
+            watch(self.engine, stop)
+        checkout.assert_called_once()
+        self.assertEqual(set(self.root.iterdir()), before)
+        self.assertIn("disk limit", self.engine.load()["pause_reason"])
+        self.assertIsNone(observe_revision(self.engine))
+        self.engine.resume()
+        self.assertIsNotNone(observe_revision(self.engine))
+
+    def test_busy_handoff_does_not_leave_an_unregistered_checkout(self):
+        (self.repo / "value").write_text("new revision")
+        self.commit("new revision")
+        before = set(self.root.iterdir())
+        with (
+            patch("self_improve.updates._inherit", side_effect=LocalAdmissionError("occupied")),
+            self.assertRaisesRegex(LocalAdmissionError, "occupied"),
+        ):
+            observe_revision(self.engine)
+        self.assertEqual(set(self.root.iterdir()), before)
+        self.assertNotIn("successor", self.engine.load())
+        self.assertIsNotNone(observe_revision(self.engine))
+
+    def test_a_fourth_checkout_waits_until_an_old_checkout_is_archived(self):
+        initial, _, active = self.legacy_named_worktree_chain()
+        (self.repo / "value").write_text("next base")
+        self.commit("next base")
+        self.assertIsNone(observe_revision(active))
+        self.assertIn("Three trial checkouts", active.load()["revision_notice"]["reason"])
+        initial.worktree.rename(initial.directory / "archived-checkout")
+        advanced = observe_revision(active)
+        self.assertIsNotNone(advanced)
+        self.assertTrue(initial.state_path.exists())
 
     def test_explicit_start_registers_every_legacy_worktree_in_the_verified_chain(self):
         initial, middle, active = self.legacy_named_worktree_chain()

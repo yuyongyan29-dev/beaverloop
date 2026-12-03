@@ -5,13 +5,15 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from functools import partial
+from functools import partial, wraps
 from glob import escape, has_magic
 from pathlib import Path
+from time import monotonic
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from .agent import (
@@ -41,6 +43,13 @@ from .check_evidence import (
 from .discovery import discover_config, discover_entry, project_map
 from .frontend_context import frontend_context, reference_target, validate_references
 from .lessons import lessons_for
+from .local_budget import (
+    RESOURCE_PAUSE_PREFIX,
+    LocalAdmissionError,
+    LocalBudget,
+    LocalBudgetError,
+    local_budget,
+)
 from .maintenance_delivery import prior_cleanup
 from .maintenance_feed import prior_decisions, prior_scan_coverage
 from .native_checks import check_platform, platform_contract, validate_platform_edit
@@ -522,6 +531,20 @@ def _processed_signals(state: State) -> list[str]:
     return [] if state.get("inspection_only") else state["processed"]
 
 
+def _wait_for_local_capacity(step: Callable[[Engine, Proposer], bool]) -> Callable[[Engine, Proposer], bool]:
+    @wraps(step)
+    def run(engine: Engine, propose: Proposer) -> bool:
+        if monotonic() < engine._local_retry_at:
+            return False
+        try:
+            return step(engine, propose)
+        except (LocalAdmissionError, LocalBudgetError) as error:
+            engine.defer_local_work(error)
+            return False
+
+    return run
+
+
 class Engine:
     def __init__(self, directory: Path) -> None:
         self.directory = directory.resolve()
@@ -529,6 +552,7 @@ class Engine:
         self.state_path = self.directory / "state.json"
         self.inbox = self.directory / "signals"
         self._checked_wait_basis = ""
+        self._local_retry_at = 0.0
         self._retried_entry_discovery = False
         self._checked_initial_pytest = False
         self._pytest_attempts: set[tuple[str, str]] = set()
@@ -612,18 +636,28 @@ class Engine:
 
     def _create_worktree(self, root: Path, base: str) -> None:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=False)
-        self.inbox.mkdir(mode=0o700)
-        created = False
         try:
-            git(root, "worktree", "add", "--detach", str(self.worktree), base)
-            created = True
+            self.inbox.mkdir(mode=0o700)
+            with local_budget(self.directory) as budget:
+                self._checkout_trial(root, base, budget)
             register_trial_worktree(self.worktree, root)
-        except (LoopError, OSError, ValueError):
-            if created:
-                git(root, "worktree", "remove", str(self.worktree))
-            self.inbox.rmdir()
-            self.directory.rmdir()
+        except (LoopError, LocalAdmissionError, LocalBudgetError, OSError, ValueError, subprocess.TimeoutExpired):
+            shutil.rmtree(self.directory)
             raise
+
+    def _checkout_trial(self, root: Path, base: str, budget: LocalBudget) -> None:
+        object_format = git(root, "rev-parse", "--show-object-format").strip()
+        git(
+            self.directory, "init", "--quiet", "--template=",
+            f"--object-format={object_format}", str(self.worktree),
+        )
+        git(
+            self.worktree, "fetch", "--quiet", "--depth=1", "--no-tags",
+            "--no-write-fetch-head", "--", str(root), base, budget=budget,
+        )
+        if git(root, "config", "--bool", "--default=true", "--get", "core.symlinks").strip() == "false":
+            git(self.worktree, "config", "core.symlinks", "false")
+        git(self.worktree, "switch", "--quiet", "--detach", base, budget=budget)
 
     def load(self) -> State:
         if not self.state_path.is_file():
@@ -859,10 +893,10 @@ class Engine:
 
     def _prepare_pytest_runtime(self, state: State) -> None:
         if not self._checked_initial_pytest:
-            self._checked_initial_pytest = True
             if recover_initial_pytest(self, state):
                 state["contract_sha256"] = contract_digest(state["settings"])
                 self.activity(state, "First pytest inventory recovered. The original signals are queued.")
+            self._checked_initial_pytest = True
         stale, checked = reverify_pytest(self, state, self._pytest_attempts)
         guarded_stale = stale & self.guards(state)
         if stale != self._pytest_pending or guarded_stale != self._pytest_guard_pending:
@@ -880,16 +914,16 @@ class Engine:
             or state["settings"]["checks"] or state.get("pause_reason")
         ):
             return
-        self._retried_entry_discovery = True
         root, base = Path(state["repo"]), state["base"]
         discovered, reason = _initial_settings(root, base, None, entry)
         if reason:
             state["inspection_only"] = reason
-            return
-        settings: Settings = {**state["settings"], "allow": [escape(entry)], "checks": discovered["checks"]}
-        settings["goal"] = _trial_goal(state.get("requested_goal"), discovered["goal"])
-        self._freeze_first_checks(state, settings)
-        self.activity(state, "Entry checks discovered. The original signals are queued.")
+        else:
+            settings: Settings = {**state["settings"], "allow": [escape(entry)], "checks": discovered["checks"]}
+            settings["goal"] = _trial_goal(state.get("requested_goal"), discovered["goal"])
+            self._freeze_first_checks(state, settings)
+            self.activity(state, "Entry checks discovered. The original signals are queued.")
+        self._retried_entry_discovery = True
 
     def _freeze_first_checks(self, state: State, settings: Settings) -> None:
         from .pytest_checks import freeze_pytest
@@ -919,6 +953,18 @@ class Engine:
             self.activity(state, reason)
         return True
 
+    def defer_local_work(self, error: Exception) -> None:
+        state = self.load()
+        if isinstance(error, LocalBudgetError):
+            state["pause_reason"] = RESOURCE_PAUSE_PREFIX + str(error)
+            self.activity(state, f"Paused local work; queued work is preserved. {error}")
+            return
+        self._local_retry_at = monotonic() + 10
+        reason = f"Waiting for local resources; work remains queued. {error}"
+        if state["activity"] != reason:
+            self.activity(state, reason)
+
+    @_wait_for_local_capacity
     def step(self, propose: Proposer) -> bool:
         from .updates import restore_legacy_daily_feedback
 
@@ -1311,7 +1357,9 @@ class Engine:
         state["calls_today"] += 1
         self.activity(state, f"Trying {check['id']} for signal {event['id']}.")
         try:
-            proposal = propose(
+            proposal = self._call_proposer(
+                state,
+                propose,
                 {
                     "goal": settings["goal"],
                     **_investigation_context(state, check, baseline),
@@ -1385,6 +1433,16 @@ class Engine:
             "proposal": proposal,
         }
         self._verify_saved_proposal(state, baseline)
+
+    def _call_proposer(
+        self, state: State, propose: Proposer, context: dict[str, object], timeout: float
+    ) -> Proposal:
+        try:
+            return propose(context, timeout)
+        except LocalAdmissionError:
+            state["calls_today"] -= 1
+            self.save(state)
+            raise
 
     def _verify_saved_proposal(self, state: State, baseline: Path) -> None:
         pending = state["verifying"]

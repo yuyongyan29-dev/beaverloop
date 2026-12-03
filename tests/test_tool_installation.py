@@ -30,7 +30,7 @@ class ReleaseInstallationTests(unittest.TestCase):
         plugin = json.loads(manifest.read_text(encoding="utf-8"))
         self.assertEqual(
             plugin["interface"]["defaultPrompt"],
-            ["Start a BeaverLoop trial for this project in a separate Git worktree, using repeatable checks."],
+            ["Start a BeaverLoop trial for this project in an isolated Git checkout, using repeatable checks."],
         )
 
     def _quickstart(self, name):

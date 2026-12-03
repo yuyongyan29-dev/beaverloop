@@ -1,17 +1,33 @@
+import io
 import json
 import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from self_improve.engine import Engine
-from self_improve.extension import _copy_popup, extension_smoke, testing_browser
+from self_improve.extension import _BrowserPipe, _copy_popup, extension_smoke, testing_browser
+from self_improve.local_budget import LocalBudgetError
 from self_improve.project import LoopError, git
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "extension"
 
 
 class StaticExtensionTests(unittest.TestCase):
+    def test_browser_wait_checks_budget_without_waiting_for_the_full_deadline(self):
+        process = Mock(stdin=io.BytesIO(), stdout=io.BytesIO())
+        budget = Mock()
+        budget.check.side_effect = [None, LocalBudgetError("disk limit")]
+        pipe = _BrowserPipe(process, time.monotonic() + 15, budget)
+        with (
+            patch("self_improve.extension.select.select", return_value=([], [], [])) as poll,
+            self.assertRaisesRegex(LocalBudgetError, "disk limit"),
+        ):
+            pipe.call("Browser.getVersion", {})
+        self.assertLessEqual(poll.call_args.args[-1], 1)
+
     def test_popup_subset_copies_only_checked_resources(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "extension"

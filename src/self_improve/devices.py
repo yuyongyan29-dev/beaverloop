@@ -20,6 +20,14 @@ from subprocess import Popen
 from typing import Any, ClassVar
 
 from .engine import Engine, effective_changes
+from .local_budget import (
+    LOW_PRIORITY,
+    LocalAdmissionError,
+    LocalBudget,
+    LocalBudgetError,
+    budgeted_run,
+    local_budget,
+)
 from .project import LoopError, committed_blobs, content_at
 from .sandbox import SandboxError, run_probe
 
@@ -63,13 +71,17 @@ wcc({files: ["./page.wxml"], contents: [source], cwd: process.cwd()}).then(code 
 """
 
 
-def _simctl(args: list[str], *, timeout: int = 20) -> str:
-    result = subprocess.run(
-        [str(XCRUN), "simctl", *args], capture_output=True, text=True, timeout=timeout, check=False
-    )
+def _simctl(
+    args: list[str], *, timeout: int = 20, budget: LocalBudget | None = None
+) -> str:
+    command = [str(XCRUN), "simctl", *args]
+    if budget is None:
+        result = subprocess.run([*LOW_PRIORITY, *command], capture_output=True, timeout=timeout, check=False)
+    else:
+        result = budgeted_run(command, budget, timeout=timeout)
     if result.returncode:
-        raise LoopError(f"苹果模拟器工具返回错误。{result.stderr.strip()[:400]}")
-    return result.stdout.strip()
+        raise LoopError(f"苹果模拟器工具返回错误。{result.stderr.decode(errors='replace').strip()[:400]}")
+    return result.stdout.decode().strip()
 
 
 def _runtimes() -> list[str]:
@@ -233,14 +245,16 @@ class _StaticFragment(HTMLParser):
 BUNDLE_ID = "dev.beaverloop.IsolatedPreview"
 
 
-def build_preview_app(folder: Path, markup: str, element: str) -> Path:
+def build_preview_app(folder: Path, markup: str, element: str, budget: LocalBudget) -> Path:
     app = folder / "Preview.app"
     app.mkdir()
-    sdk = subprocess.check_output(
-        [str(XCRUN), "--sdk", "iphonesimulator", "--show-sdk-path"], text=True, timeout=30
-    ).strip()
+    sdk_result = budgeted_run(
+        [str(XCRUN), "--sdk", "iphonesimulator", "--show-sdk-path"], budget, timeout=30
+    )
+    sdk_result.check_returncode()
+    sdk = sdk_result.stdout.decode().strip()
     binary = app / "Preview"
-    subprocess.run(
+    compiled = budgeted_run(
         [
             str(XCRUN),
             "--sdk",
@@ -263,9 +277,9 @@ def build_preview_app(folder: Path, markup: str, element: str) -> Path:
             "-o",
             str(binary),
         ],
-        check=True,
-        timeout=120,
+        budget, timeout=120,
     )
+    compiled.check_returncode()
     (app / "Info.plist").write_bytes(
         plistlib.dumps(
             {
@@ -301,13 +315,13 @@ def build_preview_app(folder: Path, markup: str, element: str) -> Path:
         '<meta name="viewport" content="width=device-width">' + markup,
         encoding="utf-8",
     )
-    subprocess.run(
-        ["/usr/bin/codesign", "--force", "--sign", "-", str(app)], check=True, timeout=30
-    )
+    budgeted_run(
+        ["/usr/bin/codesign", "--force", "--sign", "-", str(app)], budget, timeout=30
+    ).check_returncode()
     return app
 
 
-def _launch_and_read(device_set: Path, identifier: str) -> dict[str, Any]:
+def _launch_and_read(device_set: Path, identifier: str, budget: LocalBudget) -> dict[str, Any]:
     # On a cold simulator the launch command can outlive the app's first render.
     # The atomically written receipt from this fresh app container is the evidence.
     root = device_set / identifier / "data/Containers/Data/Application"
@@ -325,11 +339,12 @@ def _launch_and_read(device_set: Path, identifier: str) -> dict[str, Any]:
     ]
     with (
         tempfile.TemporaryFile() as diagnostics,
-        Popen(command, stdout=subprocess.DEVNULL, stderr=diagnostics) as launch,
+        Popen([*LOW_PRIORITY, *command], stdout=subprocess.DEVNULL, stderr=diagnostics) as launch,
     ):
         try:
             deadline = time.monotonic() + 360
             while True:
+                budget.check()
                 receipts = list(root.glob(f"*/Documents/beaverloop-{token}.json"))
                 if len(receipts) > 1:
                     raise LoopError("同次模拟器启动出现多份页面验收结果。")
@@ -353,15 +368,17 @@ def _launch_and_read(device_set: Path, identifier: str) -> dict[str, Any]:
                 launch.kill()
 
 
-def _install_and_read(device_set: Path, identifier: str, app: Path) -> tuple[dict[str, Any], bool]:
+def _install_and_read(
+    device_set: Path, identifier: str, app: Path, budget: LocalBudget
+) -> tuple[dict[str, Any], bool]:
     install_timed_out = False
     try:
-        _simctl(["--set", str(device_set), "install", identifier, str(app)], timeout=180)
+        _simctl(["--set", str(device_set), "install", identifier, str(app)], timeout=180, budget=budget)
     except subprocess.TimeoutExpired:
         # The client can stall after the simulator has installed the app.
         install_timed_out = True
     try:
-        observed = _launch_and_read(device_set, identifier)
+        observed = _launch_and_read(device_set, identifier, budget)
     except (LoopError, OSError, ValueError, subprocess.SubprocessError) as error:
         if install_timed_out:
             raise LoopError(f"模拟器安装命令超时，未能核实本次页面结果。{error}") from error
@@ -385,18 +402,25 @@ def ios_preview(
         t["identifier"] == device_type and t.get("productFamily") == "iPhone" for t in types
     ):
         raise LoopError("请选择 Xcode 已列出的 iPhone 模拟器型号标识。")
-    with tempfile.TemporaryDirectory(prefix="beaverloop-simulator-") as temp:
+    with (
+        tempfile.TemporaryDirectory(prefix="beaverloop-simulator-") as temp,
+        # A cold simulator can cross the default disk budget before the first render.
+        local_budget(Path(temp), max_free_drop=4 * 1024**3) as budget,
+    ):
         workspace = Path(temp)
-        app = build_preview_app(workspace, "".join(fragment.parts), element)
+        app = build_preview_app(workspace, "".join(fragment.parts), element, budget)
+        budget.check()
         device_set = workspace / "devices"
         device_set.mkdir()
         args = ["--set", str(device_set)]
-        identifier = str(
-            uuid.UUID(_simctl([*args, "create", "BeaverLoop", device_type, runtime], timeout=120))
-        )
+        identifier = "all"
         try:
-            _simctl([*args, "bootstatus", identifier, "-b"], timeout=480)
-            observed, install_timed_out = _install_and_read(device_set, identifier, app)
+            created = _simctl([*args, "create", "BeaverLoop", device_type, runtime], timeout=120, budget=budget)
+            identifier = str(uuid.UUID(created))
+            _simctl([*args, "bootstatus", identifier, "-b"], timeout=480, budget=budget)
+            budget.check()
+            observed, install_timed_out = _install_and_read(device_set, identifier, app, budget)
+            budget.check()
             return {
                 **_evidence("ios-simulator-webkit", source, element, expected, observed),
                 "runtime": runtime,
@@ -440,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         print(json.dumps(result, ensure_ascii=False))
         return 0
-    except (OSError, ValueError, LoopError, SandboxError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, LoopError, SandboxError, LocalAdmissionError, LocalBudgetError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
         return 1
 

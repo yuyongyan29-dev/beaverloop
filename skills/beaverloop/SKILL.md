@@ -1,6 +1,6 @@
 ---
 name: beaverloop
-description: Start, inspect, or review an evidence-driven local improvement trial in a separate Git worktree. Use when the user wants unattended rounds on an existing project with repeatable checks and local review before any Git delivery.
+description: Start, inspect, or review an evidence-driven local improvement trial in an isolated Git checkout. Use when the user wants unattended rounds on an existing project with repeatable checks and local review before any Git delivery.
 ---
 
 # BeaverLoop

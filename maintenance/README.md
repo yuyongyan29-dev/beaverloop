@@ -50,6 +50,8 @@ python -I maintenance/local_check.py test test_architecture.py
 
 分支命令直接复用当前分支。切换到其他分支前先保全未提交和未跟踪的文件。开新分支前先把本地 `main` 快进到当前上游主线。入口从这条主线创建新分支，已有三个时阻止创建第四个。测试同一账户同时只运行一项，降低进程优先级，120 秒到限结束该进程组。本机入口支持架构、维护审计和基础安装测试。会启动独立进程组的套件走 GitHub。现有检查在 macOS 跑全量和模拟器，在 Linux 与 Windows 跑选定套件和安装。Linux 另外跑隔离试跑和浏览器。该入口管住通过它启动的动作；直接执行本机命令由上面的贡献规则约束。
 
+涉及平台专用路径时，从最终候选提交安装包，先跑触及的真实平台用例，再报告本机结果。修改模拟器、共享磁盘或进程保护时，在可用的 macOS 上按 GitHub 的开关运行 `BEAVERLOOP_IOS_SMOKE=1 python -m unittest discover -s tests -p test_devices.py -v`，确认真实模拟器用例通过。修改 Linux 隔离或进程清理时，在装有 bubblewrap 的 Linux 上用非管理员账户运行 `python -I maintenance/linux_trials.py`。修改分发包、跨平台路径或文件编码时，按 GitHub 的 Windows 步骤运行触及的安装或文件用例。记录平台、提交以及对应的实际运行结果。缺少环境或用例被跳过时，标出具体缺失项并按提交规则处理。
+
 ## 工作区交接与收尾
 
 开发任务按 [本地开发规则](../AGENTS.md#local-development) 使用普通检出。试跑状态、原始日志、私有数据和凭据放在项目外。交接时给出当前检出、分支、差异或合并请求、完整提交号和已完成的验证。
