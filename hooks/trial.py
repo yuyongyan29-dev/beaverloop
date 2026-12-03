@@ -206,7 +206,7 @@ def finish_turn(directory: Path, state: dict, queued: int, pending: int, calls: 
         (directory / "stop.requested").exists(),
         state.get("pause_reason"),
         state["activity"].startswith("Controller stopped:"),
-        not queued,
+        not queued or state.get("inspection_only"),
         pending >= settings["max_pending"],
         calls >= settings["max_calls_per_day"],
     )
@@ -229,6 +229,18 @@ def control_hint(directory: Path, available: bool) -> str:
     return f"用 {command} status --summary 查看检查结果，用 {command} review <轮次> 查看本轮改动和验证记录。"
 
 
+def _trial_progress(directory: Path, state: dict) -> tuple[list[dict], int, int]:
+    pending = [row for row in state["rounds"] if row["status"] == "pending"]
+    processed = set() if state.get("inspection_only") else set(state["processed"])
+    queued = sum(p.stem not in processed for p in (directory / "signals").glob("*.json"))
+    calls = (
+        state["calls_today"]
+        if state["budget_day"] == time.strftime("%Y-%m-%d", time.gmtime())
+        else 0
+    )
+    return pending, queued, calls
+
+
 def handle(event: dict) -> dict:
     name = event.get("hook_event_name")
     if name not in ("SessionStart", "PreToolUse", "Stop"):
@@ -243,15 +255,8 @@ def handle(event: dict) -> dict:
     state = stored_trial(directory)
     if state is None:
         return {}
-    pending = [row for row in state["rounds"] if row["status"] == "pending"]
-    processed = set(state["processed"])
-    queued = sum(p.stem not in processed for p in (directory / "signals").glob("*.json"))
+    pending, queued, calls = _trial_progress(directory, state)
     settings = state["settings"]
-    calls = (
-        state["calls_today"]
-        if state["budget_day"] == time.strftime("%Y-%m-%d", time.gmtime())
-        else 0
-    )
     if name == "Stop":
         return finish_turn(directory, state, queued, len(pending), calls)
     available = controller_launcher(directory, state.get("controller_installation")) is not None

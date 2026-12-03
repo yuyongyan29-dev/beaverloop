@@ -32,10 +32,10 @@
       "id": "hold-unverified-tool-installation",
       "decision": "hold",
       "kinds": ["installation", "onboarding"],
-      "paths": ["README.md", "skills/beaverloop/SKILL.md", "tests/test_tool_installation.py"],
-      "when": "安装报告成功，使用者所在的终端尚未验证实际调用的版本。",
-      "evidence": ["用 test_uv_quickstart_runs_the_installed_tool_with_missing_or_shadowed_command 验证首次诊断实际调用的版本，覆盖命令缺失、同名旧版优先，以及带着安装路径进入另一份 uv 工具目录的会话。"],
-      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/13", "https://docs.astral.sh/uv/concepts/tools/#relationship-to-uv-run"]
+      "paths": ["README.md", "README.zh-CN.md", "pyproject.toml", "skills/beaverloop/SKILL.md", "tests/test_tool_installation.py"],
+      "when": "公开安装入口或发行包尚未按使用者实际拿到的文件验证。",
+      "evidence": ["用 test_uv_quickstart_runs_the_installed_tool_with_missing_or_shadowed_command 验证首次诊断实际调用的版本，覆盖命令缺失、同名旧版优先，以及带着安装路径进入另一份 uv 工具目录的会话。", "用 test_tool_installation.py 复验发行切换前后、未上传资产及错误来源。在项目指定的 Python 不可用时，运行首页启动命令，确认按 BeaverLoop 的版本要求选择解释器并保留 .python-version。发布后从首页命令在干净环境下载公开包，核对实际版本和诊断的提交号。", "改发行清单时，在项目声明的最低 Python 版本解压实物，检查贡献指南及测试使用的文件，再从解压目录重放报表；源码仓库里存在这些文件不能证明它们已经打包。", "在 Windows 从解包目录核对发行文件并复跑报表及可移植测试。交付脚本的执行回执在实际使用该 Bash 和路径的作业验证，中文回执用 UTF-8 核对。"],
+      "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/13", "https://docs.astral.sh/uv/concepts/tools/#relationship-to-uv-run", "https://github.com/yuyongyan29-dev/beaverloop/actions/runs/46818989785/job/143247673936"]
     },
     {
       "id": "hold-repeated-cleanup",
@@ -178,7 +178,7 @@
       "kinds": ["revision", "worktree", "handoff", "replay", "feedback"],
       "paths": ["src/self_improve/updates.py", "src/self_improve/cli.py", "tests/test_updates.py", "tests/test_iterations.py"],
       "when": "分支基准已更新，待审核轮次、工作树或沿用的验证结果可能属于旧版本。",
-      "evidence": ["核对当前提交、对应工作树与原始轮次，保留旧工作树中的人工编辑。", "在当前版本重放适用的行为检查。检查内容发生变化时重新取证，审核和导出使用当前轮次。", "退回一个体验区域后，连续切换两个源码版本并触发同区域的另一项检查。确认该区域没有再次调用模型，其他区域仍可产生提案。"],
+      "evidence": ["核对当前提交、对应工作树与原始轮次，保留旧工作树中的人工编辑。", "在当前版本重放适用的行为检查。检查内容发生变化时重新取证，审核和导出使用当前轮次。", "退回一个体验区域后，连续切换两个源码版本并触发同区域的另一项检查。确认该区域没有再次调用模型，其他区域仍可产生提案。", "入口或检查暂不可用时，核对原始反馈仍在排队。恢复后检查第一次提案是否收到同一反馈编号、内容和时间。"],
       "sources": ["https://github.com/yuyongyan29-dev/beaverloop/pull/3", "https://github.com/yuyongyan29-dev/beaverloop/pull/4", "https://github.com/yuyongyan29-dev/beaverloop/pull/15"]
     },
     {

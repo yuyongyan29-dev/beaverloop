@@ -11,16 +11,51 @@ Use the selected installation to inspect the user's original Git checkout.
 
 - Use an explicitly supplied BeaverLoop executable with `inspect . --json`. For a selected Python virtual environment, run `python -I -m self_improve inspect . --json` with its interpreter.
 - For a uv tool installation, run `uv tool run --offline beaverloop inspect . --json`. When the installation method is unknown and uv is available, check `uv tool list --show-paths` for BeaverLoop before relying on a bare command.
+- With the skill or plugin alone and uv available, run the latest public GitHub release in a temporary environment. Use PowerShell on Windows.
+
+```sh
+uv run --no-project --python ">=3.11" python -I -c "
+import re, subprocess, sys
+from urllib.request import Request, urlopen
+
+releases = 'https://github.com/yuyongyan29-dev/beaverloop/releases'
+try:
+    with urlopen(releases + '/latest', timeout=15) as response:
+        latest = response.geturl()
+except OSError as error:
+    sys.exit(f'Cannot read the latest BeaverLoop release: {error}')
+
+match = re.fullmatch(re.escape(releases) + r'/tag/(v[0-9]+[.][0-9]+[.][0-9]+)', latest)
+if not match:
+    sys.exit(f'Cannot identify a public BeaverLoop release. See {releases}')
+tag = match[1]
+wheel = f'{releases}/download/{tag}/beaverloop-{tag[1:]}-py3-none-any.whl'
+try:
+    with urlopen(Request(wheel, method='HEAD'), timeout=15):
+        pass
+except OSError as error:
+    sys.exit(f'Cannot verify the installable wheel for {tag}: {error}. See {releases}')
+arguments = sys.argv[1:]
+if arguments[:1] == ['install']:
+    command = ['uv', 'tool', 'install', wheel, *arguments[1:]]
+else:
+    command = ['uv', 'tool', 'run', '--isolated', '--from', wheel, 'beaverloop', *arguments]
+sys.exit(subprocess.call(command))
+" inspect . --json
+```
+
+If uv is missing, report the missing prerequisite. When the user asks to start an ongoing trial and there is no selected installation, rerun the command above with `install` in place of `inspect . --json`. Read `uv tool list --show-paths` and use that executable's full path for the trial.
 
 When handing an installation in a custom uv directory to another session, get the installed executable's full path from `uv tool list --show-paths` in the installing shell and pass it to the next session. That session may use a different uv directory. Verify a requested version with the selected launcher's `--version` before inspecting.
 
 Use that same launcher wherever the commands below say `beaverloop` in the original checkout. In a Codex session bound to a trial worktree, follow the hook's command form. If its executable is unavailable, manage that trial from the original checkout with the selected launcher and the same `--state` directory.
 
-Pass the user's committed local file instead of `.` when they give an entry file and start the investigation from `selected_entry`. Inspection reads the selected commit on macOS, Linux or Windows without running project code or calling a model. Report the recognized entries, candidate checks, import cycles and complex functions together with the number of modules examined and any limitations. A candidate check becomes verified only after it runs.
+Pass the user's committed local file instead of `.` when they give an entry file. Start from `selected_entry` and use `entry_candidate_checks` and `entry_discovery_note` when available to report what can be checked there. Inspection reads the selected commit on macOS, Linux or Windows. Report the recognized entries, candidate checks, import cycles and complex functions with the number of modules examined and any limits. Count a check as verified after reading its run result.
 
 For local unattended trials, use Git, Python 3.11+ and an installed, authenticated Codex CLI, Pi, or OMP host. The release wheel runs trials on macOS and Linux. On Linux, use the distribution's /usr/bin/bwrap from an ordinary account that can create isolated namespaces. If readiness fails, report the error and use inspect. The GitHub README includes installation instructions. Any assistant with a shell can use the inspection and control commands. The Codex plugin additionally supplies session hooks.
 
 1. For normal repairs in a new project use `beaverloop start`. Use `--host pi` or `--host omp` to select a host explicitly. For a specific request to reduce code complexity use `beaverloop start --focus structure`. This checks for a proven call through a package re-export participating in a cycle, then looks for a complex function reached by an existing test. For an import-cycle trial with project-specific offline checks and an explicit edit scope, use `init --focus structure --config` and the Invoke replay from the source checkout. For a previously initialized trial, inspect its focus before creating a separately named trial.
+   If a committed file has a relevant automatic candidate, use `beaverloop init <entry-file>` and then `beaverloop start` from the project. Check `status --summary` for the selected entry and the saved execution result. During an inspection-only revision, feedback stays queued until a committed check can use it.
    Use `--focus` to prioritize frontend, backend, database, or architecture investigation. Use `configure --focus` to switch an existing repair trial and confirm the direction in `status`. Keep the original editable scope and frozen checks when switching.
    Pass the user's goal when creating the trial so the first proposal uses it. Verify it with `status --summary`. Use `configure --goal` for an existing trial.
    Use `configure --host` or `configure --model` on the active trial. Confirm the next proposal setting and retained progress in `status --summary`.

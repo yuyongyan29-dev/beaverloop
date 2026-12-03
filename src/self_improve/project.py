@@ -4,6 +4,7 @@ import fnmatch
 import json
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from collections.abc import Iterator
@@ -86,6 +87,112 @@ def committed_blobs(repo: Path, revision: str, names: set[str]) -> dict[str, tup
     if missing:
         raise LoopError("Expected ordinary committed files: " + ", ".join(sorted(missing)))
     return files
+
+
+def _repository_root(directory: Path) -> Path:
+    return Path(git(directory, "rev-parse", "--show-toplevel").strip()).resolve()
+
+
+def _checkout_link(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    if os.name != "nt":
+        return False
+    try:
+        tag = getattr(path.lstat(), "st_reparse_tag", None)
+        junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+        return isinstance(tag, int) and isinstance(junction, int) and tag == junction
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def _linked_checkout_path(requested: Path) -> tuple[Path, Path] | None:
+    for candidate in (*reversed(requested.parents), requested):
+        if not _checkout_link(candidate):
+            continue
+        parent = candidate.parent.resolve()
+        try:
+            root = _repository_root(parent)
+        except LoopError:
+            continue
+        path = parent / candidate.name / requested.relative_to(candidate)
+        return root, path
+    return None
+
+
+def _committed_item(root: Path, revision: str, path: Path) -> str:
+    name = path.relative_to(root).as_posix()
+    rows = git(root, "--literal-pathspecs", "ls-tree", "--full-tree", "-z", revision, "--", name)
+    return next((row for row in rows.split("\0") if row.partition("\t")[2] == name), "")
+
+
+def _find_committed_file(root: Path, base: str, path: Path) -> Path | None:
+    for candidate in (path, *path.parents):
+        if root not in candidate.parents:
+            break
+        item = _committed_item(root, base, candidate)
+        if item.startswith(("100644 blob ", "100755 blob ")):
+            return candidate
+    return None
+
+
+def _outer_entry_checkout(root: Path, revision: str, path: Path) -> Path | None:
+    while root.parent != root:
+        try:
+            outer = _repository_root(root.parent)
+        except LoopError:
+            return None
+        if outer not in root.parents:
+            return None
+        root = outer
+        try:
+            base = git(
+                outer, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"
+            ).strip()
+        except LoopError:
+            continue
+        if entry := _find_committed_file(outer, base, path):
+            if entry != path:
+                raise LoopError("The selected path is below a file in the specified commit.")
+            return outer
+    return None
+
+
+def project_target(target: Path, revision: str = "HEAD") -> tuple[Path, Path]:
+    requested = target.absolute()
+    if linked := _linked_checkout_path(requested):
+        root, path = linked
+        return _outer_entry_checkout(root, revision, path) or root, path
+    if requested.is_dir():
+        path = directory = requested.resolve()
+    else:
+        path = requested.parent.resolve() / requested.name
+        directory = next((parent for parent in path.parents if parent.is_dir()), path.parent)
+    root = _repository_root(directory)
+    if outer := _outer_entry_checkout(root, revision, path):
+        return outer, path
+    return root, path if path.is_relative_to(root) else directory
+
+
+def committed_target_entry(root: Path, base: str, path: Path) -> str | None:
+    if path == root:
+        return None
+    name = path.relative_to(root).as_posix()
+    item = _committed_item(root, base, path)
+    if item.startswith(("100644 blob ", "100755 blob ")):
+        return name
+    if path.is_dir() and path.resolve() == path and (not item or item.startswith("040000 tree ")):
+        if _find_committed_file(root, base, path.parent):
+            raise LoopError("The selected path is below a file in the specified commit.")
+        return None
+    raise LoopError(f"{name} is not a regular file in the selected commit.")
+
+
+def require_committed_entry(repo: Path, base: str, name: str) -> None:
+    try:
+        committed_blobs(repo, base, {name})
+    except LoopError as error:
+        raise LoopError(f"{name} is not a regular file in the selected commit.") from error
 
 
 def safe_path(root: Path, name: str) -> Path:

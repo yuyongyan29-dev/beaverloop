@@ -2,10 +2,18 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from examples.self_host.complexity_check import freeze_check
+from examples.self_host import complexity_check
 from self_improve.project import git, snapshot, tracked
 from self_improve.sandbox import run_probe
+
+
+def commit_fixture(repo, *flags):
+    git(
+        repo, "-c", "user.name=Trial", "-c", "user.email=trial@example.invalid",
+        "-c", "commit.gpgsign=false", "commit", "-qm", "fixture", *flags,
+    )
 
 
 @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires an isolated verification sandbox")
@@ -19,12 +27,23 @@ class FrozenComplexityTests(unittest.TestCase):
         first = "def calculate(value):\n" + "    if value: value -= 1\n" * 8 + "    return value\n"
         implementation.write_text(first)
         git(project, "add", "app.py")
-        git(
-            project, "-c", "user.name=Trial", "-c", "user.email=trial@example.invalid",
-            "-c", "commit.gpgsign=false", "commit", "-qm", "fixture",
-        )
+        commit_fixture(project)
         implementation.write_text(first.replace("    return value", "    if value: return value"))
-        guard = freeze_check(project, "HEAD", "app.py")
+
+        verifier = work / "verifier"
+        verifier.mkdir()
+        git(verifier, "init", "-q")
+        for name in (*complexity_check.TRUSTED_FILES, "examples/self_host/complexity_probe.py"):
+            destination = verifier / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes((complexity_check.SOURCE / name).read_bytes())
+        git(verifier, "add", ".")
+        commit_fixture(verifier)
+        (verifier / "maintenance/audit.py").write_text(
+            "raise AssertionError('uncommitted verifier was imported')\n"
+        )
+        with patch.object(complexity_check, "SOURCE", verifier):
+            guard = complexity_check.freeze_check(project, "HEAD", "app.py")
         with snapshot(project, set(tracked(project, "HEAD"))) as tree:
             target = tree / "app.py"
             candidate_audit = tree / "maintenance/audit.py"
@@ -48,10 +67,7 @@ class FrozenComplexityTests(unittest.TestCase):
     def test_freeze_does_not_take_an_uncommitted_file(self):
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         git(project, "init", "-q")
-        git(
-            project, "-c", "user.name=Trial", "-c", "user.email=trial@example.invalid",
-            "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "fixture",
-        )
+        commit_fixture(project, "--allow-empty")
         (project / "new.py").write_text("def value(): return 2\n")
         with self.assertRaisesRegex(ValueError, "must be a regular file"):
-            freeze_check(project, "HEAD", "new.py")
+            complexity_check.freeze_check(project, "HEAD", "new.py")

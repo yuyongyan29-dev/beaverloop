@@ -4,9 +4,11 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from self_improve.discovery import discover_config, project_map
 from self_improve.engine import editable, load_settings
+from self_improve.inspection import inspect_project, inspection_text
 from self_improve.project import LoopError, git
 
 PYTHON_TEST = """\
@@ -59,6 +61,30 @@ class DiscoveryTests(unittest.TestCase):
         return subprocess.run(
             check["argv"], cwd=self.repo, capture_output=True, text=True, timeout=10, check=False
         )
+
+    def test_selected_source_reports_only_its_checks_even_when_the_repository_exceeds_the_limit(self):
+        revision = self.revision({
+            "calc.py": "def add(a, b): return a + b\n",
+            "other.py": "def add(a, b): return a - b\n",
+            "test_calc.py": PYTHON_TEST,
+            "test_other.py": PYTHON_TEST.replace("from calc import", "from other import"),
+        })
+        complete = inspect_project(self.repo, revision)["candidate_checks"]
+        self.assertEqual(len(complete), 2)
+        expected = [name for name in complete if "-test_calc-" in name]
+        self.assertEqual(len(expected), 1)
+        self.write("calc.py", "raise RuntimeError('dirty source must stay unread')\n")
+        changed = git(self.repo, "status", "--porcelain")
+        with patch("self_improve.discovery._MAX_CHECKS", 1):
+            report = inspect_project(self.repo / "calc.py", revision)
+        self.assertEqual(report["selected_entry"], "calc.py")
+        self.assertEqual(report["revision"], revision)
+        self.assertEqual(report["candidate_checks"], [])
+        self.assertIn("Found more than 1 supported", report["discovery_note"])
+        self.assertEqual(report["entry_candidate_checks"], expected)
+        self.assertEqual(report["entry_discovery_note"], "")
+        self.assertIn("Candidate checks linked to this entry: 1 (not run).", inspection_text(report))
+        self.assertEqual(git(self.repo, "status", "--porcelain"), changed)
 
     def test_repository_documentation_link_does_not_hide_runnable_tests(self):
         self.revision({

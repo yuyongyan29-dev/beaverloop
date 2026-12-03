@@ -138,8 +138,8 @@ class WatchTests(unittest.TestCase):
         self.engine.load = lambda: {"settings": {"model": None}, "follow_head": False, "processed": []}
         events = []
 
-        def queue(identifier, kind, _message):
-            events.append((identifier, kind))
+        def queue(identifier, kind, _message, *, automatic=False):
+            events.append((identifier, kind, automatic))
             (self.directory / f"{identifier}.json").touch()
 
         def step(_propose):
@@ -156,7 +156,7 @@ class WatchTests(unittest.TestCase):
             patch("self_improve.cli.observe_revision") as revision,
         ):
             watch(self.engine, self.stop)
-        self.assertEqual(events, [(f"scheduled-{second_day}", "scheduled")])
+        self.assertEqual(events, [(f"_scheduled-{second_day}", "scheduled", True)])
         self.assertEqual(len(self.steps), 3)
         revision.assert_not_called()
 

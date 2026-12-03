@@ -16,15 +16,42 @@ Give your coding assistant [this section of the homepage](https://github.com/yuy
 
 > Tell me what this project can verify right now. Leave it unchanged.
 
-**Start with the inventory.** Run this full command in the project you want to check before running its tests. It uses the published BeaverLoop release in a temporary environment on macOS, Linux, and Windows. You need Git, Python 3.11 or later, and uv.
+**Start with the inventory.** Run this full command in the project you want to check before running its tests. It looks up the latest public GitHub release and uses its wheel in a temporary environment on macOS, Linux, and Windows. You need Git, Python 3.11 or later, and uv. Use PowerShell on Windows.
 
 ```sh
-uvx --isolated --from https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.4/beaverloop-0.3.4-py3-none-any.whl beaverloop inspect . --json
+uv run --no-project --python ">=3.11" python -I -c "
+import re, subprocess, sys
+from urllib.request import Request, urlopen
+
+releases = 'https://github.com/yuyongyan29-dev/beaverloop/releases'
+try:
+    with urlopen(releases + '/latest', timeout=15) as response:
+        latest = response.geturl()
+except OSError as error:
+    sys.exit(f'Cannot read the latest BeaverLoop release: {error}')
+
+match = re.fullmatch(re.escape(releases) + r'/tag/(v[0-9]+[.][0-9]+[.][0-9]+)', latest)
+if not match:
+    sys.exit(f'Cannot identify a public BeaverLoop release. See {releases}')
+tag = match[1]
+wheel = f'{releases}/download/{tag}/beaverloop-{tag[1:]}-py3-none-any.whl'
+try:
+    with urlopen(Request(wheel, method='HEAD'), timeout=15):
+        pass
+except OSError as error:
+    sys.exit(f'Cannot verify the installable wheel for {tag}: {error}. See {releases}')
+arguments = sys.argv[1:]
+if arguments[:1] == ['install']:
+    command = ['uv', 'tool', 'install', wheel, *arguments[1:]]
+else:
+    command = ['uv', 'tool', 'run', '--isolated', '--from', wheel, 'beaverloop', *arguments]
+sys.exit(subprocess.call(command))
+" inspect . --json
 ```
 
 The inventory reads the committed version. It lists entry points, test files, candidate checks, and Python architecture findings. At this point zero project tests have run.
 
-You can pass a committed entry file directly, for example `beaverloop inspect server/index.js --json`. The report records it as `selected_entry` and identifies its checkout and revision.
+You can pass a committed entry file directly, for example `beaverloop inspect server/index.js --json`. The report records it as `selected_entry` and identifies its checkout and revision. When present, `entry_candidate_checks` lists checks linked to that file. `entry_discovery_note` explains gaps in discovery for the entry.
 
 **Run existing offline tests in a temporary copy.** Export the exact commit from the report's `revision` to a temporary directory outside the checkout. Run the project's documented offline test command there, or use the standard runner for a recognized Python `unittest`, `pytest`, or Node.js `node:test` file. If inspection finds no supported checks, report why zero ran. If a candidate is blocked, say what it needs.
 
@@ -73,15 +100,14 @@ The scheduled prompt also called the model in slots with no new signal. The comp
 
 ## Start a local trial
 
-On macOS or Linux, sign in to Codex CLI, Pi, or OMP and run these commands from the Git project you want to improve.
+On macOS or Linux, sign in to Codex CLI, Pi, or OMP. To install BeaverLoop, rerun the [quick-start command](#read-only-diagnosis) with `install` in place of `inspect . --json`. Use `install --upgrade` for an existing installation. Then run these commands from the project you want to improve.
 
 ```sh
-uv tool install https://github.com/yuyongyan29-dev/beaverloop/releases/download/v0.3.4/beaverloop-0.3.4-py3-none-any.whl
 uv tool run --offline beaverloop start
 uv tool run --offline beaverloop status --summary
 ```
 
-The last two commands use the uv-installed release even if another executable appears first in your shell. Add `--upgrade` to the install command when updating. With an existing Python virtual environment, you can install the same URL with `python -m pip install` and use that interpreter to run `python -I -m self_improve`. The examples below use `beaverloop` as shorthand for your selected launcher.
+These commands use the uv-installed release even if another executable appears first in your shell. To pin a specific version or install in an existing Python virtual environment, download its wheel from [GitHub Releases](https://github.com/yuyongyan29-dev/beaverloop/releases) and pass the file to `uv tool install` or `python -m pip install`. The examples below use `beaverloop` as shorthand for your selected launcher.
 
 For a Linux trial, use your ordinary account and the distribution's Bubblewrap at `/usr/bin/bwrap`. The controller checks whether it can start the isolated environment before running a trial. If that check fails, its error explains the missing condition, and `beaverloop inspect` remains available. Linux project checks see a read-only source snapshot, distribution tools and a private temporary directory.
 
@@ -98,6 +124,8 @@ BeaverLoop rechecks accepted structural changes when the project gains commits. 
 Pass `--focus frontend`, `--focus backend`, `--focus database`, or `--focus architecture` when starting a fresh trial. On an existing trial, run `beaverloop configure --focus architecture` to change the priority for the next proposal in the same worktree. Custom checks can declare one of these directions with `focus`. The original edit scope and regression checks follow the trial.
 
 You can also set the business goal on the first run, for example `beaverloop start --focus backend --goal "Keep a retry from creating a second export"`. The first proposal uses that goal and the trial keeps it when the project gains commits. To create a named trial first, pass the same option to `init`. Use `status --summary` to see the saved goal and `configure --goal` to change it intentionally. Existing edit limits and independent checks still govern proposals.
+
+For one committed entry file, run `beaverloop init path/to/file --goal "Describe the behavior to preserve"`, then `beaverloop start` from the same project. Automatic discovery uses the checks linked to that file and limits edits to the selected file. `status --summary` shows the entry and any reason the trial is inspection-only. If a later commit removes the file, an automatically discovered trial keeps the selection and holds feedback until committed checks can run again. When you supply `--config`, the checks and edit scope you explicitly configured govern execution on later revisions.
 
 For frontend proposals, `frontend_references` accepts up to four paths to existing project design notes, styles, or components. BeaverLoop reads bounded excerpts from the trial snapshot. Referenced files are read-only, including the targets of internal links. Missing references are marked as unconfirmed.
 
@@ -150,7 +178,7 @@ Give each real event a stable ID so retries of the same event are deduplicated. 
 ## Review and continue
 
 - Use `beaverloop configure --add-check /path/to/check.json` when you discover another behavior to verify. The file holds one object in the same form as a `checks` entry. Use a new check ID, then queue a signal that matches its `on` value. A native pytest check first seals its cases and inputs against the committed project. Accepted rounds, previously frozen checks and the approved edit scope carry forward.
-- Use `status` to see the trial worktree, baseline evidence, verified checks, pending rounds, and model calls. `status --summary` shows each check's last result, the event that produced it, and any missing evidence, including trials that made no changes. With BeaverLoop installed from this source checkout, use `beaverloop review 1` (or `beaverloop --state ~/trial-my-app review 1` for the example above) to read the first round’s saved before-and-after file contents, signal, and check outputs. It reads that round’s own evidence and preserves its review status. With the published v0.3.4, use `status` for recorded results and inspect the trial worktree for the current diff. Use `accept 1` to mark a round reviewed or `reject 1 --reason '…'` to remove it and replay applicable later rounds. If a replay is blocked, `status --summary` shows the changed file or failed check, and `status` keeps the observed result under `replay_failure`.
+- Use `status` to see the trial worktree, baseline evidence, verified checks, pending rounds, and model calls. `status --summary` shows each check's last result, the event that produced it, and any missing evidence, including trials that made no changes. With BeaverLoop v0.3.5 or later, use `beaverloop review 1` (or `beaverloop --state ~/trial-my-app review 1` for the example above) to read the first round’s saved before-and-after file contents, signal, and check outputs. It reads that round’s own evidence and preserves its review status. With v0.3.4, use `status` for recorded results and inspect the trial worktree for the current diff. Use `accept 1` to mark a round reviewed or `reject 1 --reason '…'` to remove it and replay applicable later rounds. If a replay is blocked, `status --summary` shows the changed file or failed check, and `status` keeps the observed result under `replay_failure`.
 - The default review limit is three pending rounds. Repeated failures cool down, and changes that repeatedly break earlier checks in overlapping files pause the controller. Use `resume` after reviewing the reason. An interrupted verification resumes from its saved attempt. Set a budget with `configure --daily-calls 3 --max-pending 2`. After the model budget is exhausted, a confirmed failure remains queued for a proposal while other signals can finish their offline checks. If the selected coding assistant is missing, verified failures wait for it on the same queue and independent checks can still finish.
 - Checks can refer to reusable `cases` for retries, explicit empty values, latency, form navigation, and empty states. Use `status-motion` for notifications or [`keyboard-motion`](examples/animate_css/README.md) for keyboard playback. Use `related` to recheck similar entry points and `area` plus `preview` to review an offline before-and-after HTML preview. Use `preview 1` after the candidate passes. Open the preview file in a browser. Each version can use the full window width for comparison at the same breakpoint. The side-by-side mode stacks on narrow screens. Tab and arrow keys switch between versions and preserve each version's expanded state. Project scripts stay disabled.
 - When the source gains commits, the watcher can start a new worktree and carry forward repeatable regressions, feedback, and the current day's usage. Pending review or manual edits can hold the transition. If a new revision makes earlier evidence uncertain, the status lists checks awaiting fresh evidence. A check that passes again on the committed baseline protects later changes even if no patch was needed. An explicit historical commit pins the starting point. While the local controller is running, both pinned and following trials can run scheduled checks once per UTC day after the start date. A worktree handoff keeps today's check due or already completed. Use an explicit old state directory to review or export historical rounds.
@@ -161,7 +189,7 @@ Give each real event a stable ID so retries of the same event are deduplicated. 
 
 ## Replay the report example
 
-From a fresh checkout of BeaverLoop, run the offline report replay. It checks normal export and retry on the original source and after each of the two saved patches. Use `py -3` if that is your Python launcher on Windows.
+Run the offline report replay from a fresh checkout or an extracted [source distribution](https://github.com/yuyongyan29-dev/beaverloop/releases/latest). It checks normal export and retry on the original source and after each of the two saved patches. If you have extracted the source distribution, run the last command below from its root. Use `py -3` if that is your Python launcher on Windows.
 
 ```sh
 git clone https://github.com/yuyongyan29-dev/beaverloop.git
@@ -179,7 +207,7 @@ Codex is the default. Use `--host pi` or `--host omp` to choose the assistant. A
 
 ## Contributing
 
-Start with [the contribution guide](https://github.com/yuyongyan29-dev/beaverloop/blob/main/CONTRIBUTING.md) for public reproductions, verification, and the merge process. Include a small reproducible example, your version, and the expected output when [reporting a usage problem](https://github.com/yuyongyan29-dev/beaverloop/issues/new?template=usage-problem.yml).
+Start with [the contribution guide](CONTRIBUTING.md) for public reproductions, verification, and the merge process. Include a small reproducible example, your version, and the expected output when [reporting a usage problem](https://github.com/yuyongyan29-dev/beaverloop/issues/new?template=usage-problem.yml).
 
 Open a pull request from a fork branch based on current `main`. Include the before-and-after behavior, the checks you ran, and any coverage gaps. Use public test data and keep credentials and private project files out of reproductions.
 

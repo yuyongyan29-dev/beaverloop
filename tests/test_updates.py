@@ -11,9 +11,14 @@ from self_improve.cli import _queue_daily_check, main
 from self_improve.engine import Engine, now
 from self_improve.maintenance_delivery import FILE as CLEANUP_RECEIPT
 from self_improve.maintenance_feed import FILE as MAINTENANCE_RECEIPT
-from self_improve.project import LoopError, git
+from self_improve.project import LoopError, git, write_json
 from self_improve.sandbox import ProbeResult
-from self_improve.updates import observe_revision, refresh_trial
+from self_improve.updates import (
+    _inherit_signals,
+    daily_check_recorded,
+    observe_revision,
+    refresh_trial,
+)
 
 
 class RevisionTests(unittest.TestCase):
@@ -202,6 +207,197 @@ class RevisionTests(unittest.TestCase):
         self.assertFalse(child.status()["inspection_only"])
         self.assertEqual(child.status()["goal"], goal)
 
+    def test_inspection_holds_feedback_until_a_committed_check_can_use_it(self):
+        engine = Engine(self.root / "waiting-for-checks")
+        engine.initialize(self.repo, None, "HEAD", goal="Reply once to retries.")
+        engine.signal("retry-report", "feedback", "The same retry produced two replies.")
+        waiting = Engine(engine.directory)
+        self.assertFalse(waiting.step(lambda *_: self.fail("unexpected proposal")))
+        initial = waiting.status()
+        self.assertEqual((initial["pending_signals"], initial["last_processed_signal"]), (2, None))
+        self.assertEqual(initial["agent_calls_today"], 0)
+        original = next(event for event in waiting.events(waiting.load()) if event["id"] == "retry-report")
+        self.assertFalse(waiting.step(lambda *_: self.fail("unexpected repeat proposal")))
+        self.assertEqual(waiting.status(), initial)
+
+        # Older installations saved the skipped inbox IDs as if checks had run.
+        legacy = waiting.load()
+        legacy["processed"] = ["startup", "retry-report"]
+        waiting.save(legacy)
+        self.assertEqual(waiting.status()["pending_signals"], 2)
+        self.assertIsNone(waiting.status()["last_processed_signal"])
+        (self.repo / "note").write_text("A new revision still lacks checks.")
+        self.commit("Advance without a runnable check")
+        waiting = observe_revision(waiting)
+        self.assertIsNotNone(waiting)
+        self.assertFalse(waiting.step(lambda *_: self.fail("unexpected proposal on later revision")))
+        with patch("self_improve.cli.now", return_value="2099-01-01T00:01:00+00:00"):
+            _queue_daily_check(waiting)
+        self.assertEqual({event["id"] for event in waiting.events(waiting.load())},
+                         {"retry-report", "startup"})
+        # Only a successor could have received a generated event in older releases.
+        waiting_base = waiting.load()["base"]
+        generated_id = f"revision-{waiting_base}"
+        (waiting.inbox / f"{generated_id}.json").write_text(json.dumps({
+            "id": generated_id, "kind": "revision", "created": now(),
+            "message": f"Inspect committed source {waiting_base} in its own worktree.",
+        }))
+
+        (self.repo / "task.py").write_text("def reply():\n    return 'two'\n")
+        (self.repo / "test_task.py").write_text(
+            "import unittest\nfrom task import reply\n\n"
+            "class ReplyTest(unittest.TestCase):\n"
+            "    def test_reply(self):\n        self.assertEqual(reply(), 'one')\n"
+        )
+        self.commit("Add the retry contract")
+        ready = observe_revision(waiting)
+        self.assertIsNotNone(ready)
+        self.assertFalse(ready.status()["inspection_only"])
+        self.assertFalse((ready.inbox / f"{generated_id}.json").exists())
+        seen = []
+
+        def verify(snapshot, check, settings):
+            result = (snapshot / "task.py").read_text()
+            if "'one'" in result:
+                return ProbeResult(0, "PASS\n", "")
+            return ProbeResult(1, "FAIL duplicate reply\n", "")
+
+        def propose(context, timeout):
+            seen.append(context["signal"])
+            return {"summary": "Reply once", "files": {"task.py": "def reply():\n    return 'one'\n"}}
+
+        with patch.object(Engine, "check", side_effect=verify):
+            while ready.step(propose):
+                pass
+        self.assertEqual(seen, [original])
+        self.assertEqual(ready.status()["rounds"][0]["event"], "retry-report")
+        self.assertEqual(ready.status()["pending_signals"], 0)
+        self.assertFalse(ready.signal("retry-report", "feedback", "Duplicate delivery"))
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+
+    def test_inspection_handoff_preserves_feedback_using_either_revision_number(self):
+        engine = Engine(self.root / "feedback-ready")
+        engine.initialize(self.repo, None, "HEAD")
+        self.assertTrue(engine.status()["inspection_only"])
+        original = engine.load()["base"]
+        earlier = f"revision-{original}"
+        (self.repo / "task.py").write_text("def reply():\n    return 'one'\n")
+        (self.repo / "test_task.py").write_text(
+            "import unittest\nfrom task import reply\n\n"
+            "class ReplyTest(unittest.TestCase):\n"
+            "    def test_reply(self):\n"
+            "        self.assertEqual(reply(), 'one')\n"
+        )
+        revision = self.commit("Add the retry check")
+        later = f"revision-{revision}"
+
+        def signal(event_id, kind, message):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main([
+                    "--state", str(engine.directory), "signal", event_id, kind, message,
+                ]), 0)
+            return output.getvalue().strip()
+
+        description = f"Inspect committed source {original} in its own worktree."
+        self.assertEqual(signal(earlier, "revision", description), "Signal queued.")
+        old_file = engine.inbox / f"{earlier}.json"
+        old_signal = json.loads(old_file.read_bytes())
+        self.assertIs(old_signal.pop("automatic"), False)
+        write_json(old_file, old_signal)
+        today = now()
+        daily_id = f"scheduled-{today[:10]}"
+        self.assertEqual(signal(daily_id, "feedback", "Feedback received on the day of upgrade"), "Signal queued.")
+        legacy_state = engine.load()
+        legacy_state["processed"].append(daily_id)
+        for day in ("2025-01-01", "2025-01-02"):
+            generated = f"scheduled-{day}"
+            write_json(engine.inbox / f"{generated}.json", {
+                "id": generated,
+                "kind": "scheduled",
+                "message": "Recheck the project's daily offline checks.",
+                "created": f"{day}T12:00:00+00:00",
+            })
+            legacy_state["processed"].append(generated)
+        engine.save(legacy_state)
+        with patch("self_improve.updates.now", return_value=today):
+            child = observe_revision(engine)
+        self.assertIsNotNone(child)
+        self.assertFalse(child.status()["inspection_only"])
+        with self.subTest("before handoff"):
+            filename = f"{earlier}.json"
+            self.assertEqual((child.inbox / filename).read_bytes(), (engine.inbox / filename).read_bytes())
+        with self.subTest("after handoff"):
+            self.assertEqual(signal(later, "feedback", "Keep this"), "Signal queued.")
+            self.assertEqual(signal(later, "feedback", "Replay"), "Signal already recorded.")
+        events = {event["id"]: event["kind"] for event in child.events(child.load())}
+        self.assertEqual(events[daily_id], "feedback")
+        self.assertEqual(events[later], "feedback")
+        self.assertEqual(events[f"_{later}"], "revision")
+        self.assertNotIn("scheduled", events.values())
+
+    def test_init_keeps_the_committed_file_scope_when_the_live_entry_is_a_directory(self):
+        entry = self.repo / "account.html"
+        html = '<a href="#summary">Summary</a><h2 id="summary">Summary</h2>'
+        entry.write_text(html)
+        (self.repo / "index.html").write_text(html)
+        self.commit("Add two distinct entries")
+        entry.unlink()
+        entry.mkdir()
+
+        trial = Engine(self.root / "selected-trial")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["--state", str(trial.directory), "init", str(entry)]), 0)
+        state = trial.load()
+        self.assertEqual(state["selected_entry"], entry.name)
+        self.assertEqual(state["settings"]["allow"], [entry.name])
+        self.assertTrue(state["settings"]["checks"])
+        self.assertTrue(entry.is_dir())
+
+    def test_selected_entry_never_expands_to_the_whole_repo_when_removed_then_restored(self):
+        entry = "docs/account/settings.html"
+        path = self.repo / entry
+        path.parent.mkdir(parents=True)
+        html = '<a href="#summary">Summary</a><h2 id="summary">Summary</h2>'
+        (self.repo / "index.html").write_text(html)
+        path.write_text(html)
+        self.commit("Add two separate HTML entries")
+        trial = Engine(self.root / "entry-trial")
+        trial.initialize(path, None, "HEAD")
+        starting_scope = trial.load()["settings"]["allow"]
+        starting_id = trial.load()["settings"]["checks"][0]["id"]
+        self.assertEqual(starting_scope, [entry])
+
+        today = "2099-01-01T12:00:00+00:00"
+        scheduled = "_scheduled-2099-01-01"
+        self.enterContext(patch("self_improve.cli.now", return_value=today))
+        self.enterContext(patch("self_improve.updates.now", return_value=today))
+        self.enterContext(patch.object(Engine, "check", return_value=ProbeResult(0, "PASS\n", "")))
+        _queue_daily_check(trial)
+        while trial.step(lambda *_: self.fail("The passing check needs no proposal.")):
+            pass
+        self.assertIn(scheduled, trial.load()["processed"])
+
+        path.unlink()
+        self.commit("Retire the selected entry")
+        retired = observe_revision(trial)
+        self.assertIsNotNone(retired)
+        self.assertEqual(retired.status()["selected_entry"], entry)
+        self.assertIn("not a regular file", retired.status()["inspection_only"])
+        self.assertEqual(retired.load()["settings"]["allow"], [])
+        self.assertFalse(retired.step(lambda *_: self.fail("Inspection only cannot make a proposal.")))
+
+        path.write_text(html)
+        self.commit("Restore the same entry")
+        restored = observe_revision(retired)
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored.status()["selected_entry"], entry)
+        self.assertFalse(restored.status()["inspection_only"])
+        self.assertEqual(restored.load()["settings"]["allow"], starting_scope)
+        self.assertEqual([check["id"] for check in restored.load()["settings"]["checks"]], [starting_id])
+        _queue_daily_check(restored)
+        self.assertIn(scheduled, restored.load()["processed"])
+        self.assertNotIn(scheduled, [event["id"] for event in restored.events(restored.load())])
+
 
     def test_discovered_successor_keeps_explicitly_added_checks(self):
         check_file = self.root / "additional.json"
@@ -270,7 +466,7 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(child["inherited_guards"], ["value"])
         proof = next_trial.status()["check_evidence"]["value"]
         self.assertEqual(
-            (proof["outcome"], proof["event"]), ("passed", "revision-" + child["base"])
+            (proof["outcome"], proof["event"]), ("passed", "_revision-" + child["base"])
         )
         self.assertIn("fixed", proof["first"])
         self.assertEqual(next_trial.guards(child), {"value"})
@@ -296,7 +492,7 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(self.probes, ["fixed", "fixed", "fixed"])
         self.assertEqual(
             set(next_trial.load()["processed"]),
-            {"startup", "entered", "late", f"revision-{new_base}"},
+            {"startup", "entered", "late", f"_revision-{new_base}"},
         )
         self.assertEqual(next_trial.status()["agent_calls_today"], 5)
 
@@ -373,6 +569,28 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(self.probes, ["another implementation"])
         self.assertEqual(refresh_trial(self.engine, self.root / "new").directory, child.directory)
         self.assertEqual((self.engine.worktree / "value").read_text(), "fixed")
+
+    def test_export_retains_evidence_from_an_automatic_revision_round(self):
+        settings = self.engine.load()["settings"]
+        settings["checks"][0]["on"] = ["revision"]
+        config = self.root / "revision-check.json"
+        config.write_text(json.dumps(settings))
+        starting = Engine(self.root / "revision-start")
+        starting.initialize(self.repo, config, "HEAD")
+        (self.repo / "value").write_text("missing fix")
+        revision = self.commit("A new revision needs a fix")
+        child = observe_revision(starting)
+        self.assertIsNotNone(child)
+
+        while child.step(lambda *_: {"summary": "Fix the value", "files": {"value": "fixed"}}):
+            pass
+        self.assertEqual(child.load()["rounds"][0]["event"], f"_revision-{revision}")
+        destination = self.root / "replayed-fix"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(main(["--state", str(child.directory), "accept", "1"]), 0, error.getvalue())
+            self.assertEqual(main(["--state", str(child.directory), "export", str(destination)]),
+                             0, error.getvalue())
+        self.assertEqual((destination / "value").read_text(), "fixed")
 
     def test_changed_verifier_cannot_be_credited_as_the_same_pass(self):
         self.previous_round()
@@ -483,12 +701,94 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual((child.worktree / "value").read_text(), "fixed")
         self.assertEqual((child.worktree / "secondary").read_text(), "base")
 
+    def test_legacy_daily_marker_needs_a_ready_ancestor_when_crossing_read_only(self):
+        day = "2026-04-02"
+        event_id = f"scheduled-{day}"
+        bridge = Engine(self.root / "legacy-read-only")
+        bridge.directory.mkdir()
+        prior = self.engine.load()
+        (self.repo / "note").write_text("A successor revision")
+        revision = self.commit("Create the legacy successor")
+        bridge_state = {
+            **prior, "base": revision, "predecessor": str(self.engine.directory),
+            "inspection_only": "No runnable checks", "processed": [event_id],
+        }
+        prior.update(
+            successor=str(bridge.directory), revision_notice={"sha": revision},
+            processed=[event_id], inspection_only="No runnable checks",
+        )
+        write_json(self.engine.inbox / f"{event_id}.json", {
+            "id": event_id, "kind": "scheduled",
+            "message": "Recheck the project's daily offline checks.",
+            "created": f"{day}T12:00:00+00:00",
+        })
+        bridge.save(bridge_state)
+        self.engine.save(prior)
+        self.assertFalse(daily_check_recorded(bridge, bridge.load(), day))
+        prior.pop("inspection_only")
+        self.engine.save(prior)
+        self.assertTrue(daily_check_recorded(bridge, bridge.load(), day))
+        ready = bridge.load()
+        ready.pop("inspection_only")
+        bridge.save(ready)
+        bridge.inbox.mkdir()
+        startup = {
+            "id": "startup", "kind": "startup", "message": "Check the initial version.",
+            "created": f"{day}T12:30:00+00:00",
+        }
+        write_json(bridge.inbox / "startup.json", startup)
+        legacy_feedback = {
+            "id": event_id, "kind": "feedback", "message": "A new observation",
+            "created": f"{day}T13:00:00+00:00",
+        }
+        write_json(bridge.inbox / f"{event_id}.json", legacy_feedback)
+        self.assertTrue(daily_check_recorded(bridge, ready, day))
+
+        successor = Engine(self.root / "recovered-feedback")
+        successor.inbox.mkdir(parents=True)
+        _inherit_signals(bridge, ready, successor, {**ready, "processed": []})
+        recovered = json.loads((successor.inbox / f"{event_id}.json").read_text())
+        self.assertEqual(recovered, {**legacy_feedback, "automatic": False})
+
+        write_json(bridge.inbox / "startup.json", {**startup, "created": "2026-04-03T12:30:00+00:00"})
+        later_handoff = Engine(self.root / "later-handoff")
+        later_handoff.inbox.mkdir(parents=True)
+        _inherit_signals(bridge, ready, later_handoff, {**ready, "processed": []})
+        self.assertEqual(
+            json.loads((later_handoff.inbox / f"{event_id}.json").read_text()), recovered
+        )
+
+        after_processing = Engine(self.root / "after-feedback")
+        after_processing.inbox.mkdir(parents=True)
+        observed = {**ready, "observations": {"value": {"event": event_id, "outcome": "passed"}}}
+        _inherit_signals(bridge, observed, after_processing, {**ready, "processed": []})
+        self.assertFalse((after_processing.inbox / f"{event_id}.json").is_file())
+        _inherit_signals(bridge, {**ready, "processed": ["startup", event_id]},
+                         after_processing, {**ready, "processed": []})
+        self.assertFalse((after_processing.inbox / f"{event_id}.json").is_file())
+
+        write_json(bridge.inbox / f"{event_id}.json", recovered)
+        _inherit_signals(bridge, ready, after_processing, {**ready, "processed": []})
+        self.assertFalse((after_processing.inbox / f"{event_id}.json").is_file())
+
+        prior["inspection_only"] = "The legacy daily check was skipped."
+        self.engine.save(prior)
+        write_json(bridge.inbox / f"{event_id}.json", legacy_feedback)
+        self.assertFalse(daily_check_recorded(bridge, ready, day))
+        unchecked_origin = Engine(self.root / "legacy-unchecked-daily")
+        unchecked_origin.inbox.mkdir(parents=True)
+        _inherit_signals(bridge, ready, unchecked_origin, {**ready, "processed": []})
+        self.assertEqual(
+            json.loads((unchecked_origin.inbox / f"{event_id}.json").read_text()), recovered
+        )
+
     def test_daily_check_stays_due_and_is_not_repeated_after_version_changes(self):
         started, day = "2026-04-01T23:55:00+00:00", "2026-04-02T00:01:00+00:00"
         startup = self.engine.inbox / "startup.json"
         event = json.loads(startup.read_text())
         startup.write_text(json.dumps({**event, "created": started}))
-        scheduled = "scheduled-2026-04-02"
+        scheduled = "_scheduled-2026-04-02"
+        manual = "scheduled-2026-04-02"
         (self.repo / "value").write_text("Update the source before the first poll")
         self.commit("Change source on the next date")
         with (
@@ -498,10 +798,12 @@ class RevisionTests(unittest.TestCase):
         ):
             child = observe_revision(self.engine)
             self.assertIsNotNone(child)
+            self.assertTrue(child.signal(manual, "feedback", "Real feedback on the scheduled date"))
             _queue_daily_check(child)
             _queue_daily_check(child)
             pending = [item["id"] for item in child.events(child.load())]
             self.assertEqual(pending.count(scheduled), 1)
+            self.assertEqual(pending.count(manual), 1)
             while child.step(lambda *_: self.fail("No candidate needed for these events")):
                 pass
             self.assertIn(scheduled, child.load()["processed"])

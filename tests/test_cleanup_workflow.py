@@ -14,6 +14,10 @@ from textwrap import dedent
 from unittest.mock import patch
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/maintenance.yml"
+requires_delivery_shell = unittest.skipUnless(
+    os.name == "posix" and shutil.which("bash"),
+    "requires the Linux delivery job's shell and paths",
+)
 
 
 def workflow_step(name):
@@ -21,13 +25,11 @@ def workflow_step(name):
     return text.split("run: |\n", 1)[1].split("      - name:", 1)[0]
 
 
-@unittest.skipUnless(shutil.which("bash"), "requires the GitHub job's shell")
 class CleanupWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.bin = self.directory / "verifier/bin"
         self.bin.mkdir(parents=True)
-        self.executable("gh", "exit 0")
         self.env = dict(
             os.environ,
             RUNNER_TEMP=str(self.directory),
@@ -39,27 +41,34 @@ class CleanupWorkflowTests(unittest.TestCase):
 
     def executable(self, name, script):
         path = self.bin / name
-        path.write_text("#!/bin/sh\n" + script + "\n")
+        path.write_text("#!/bin/sh\n" + script + "\n", encoding="utf-8")
         path.chmod(0o700)
 
     def run_delivery(self):
+        self.executable("gh", "exit 0")
         step = dedent(workflow_step("Rebuild the cleanup and open its pull request"))
         return subprocess.run(
             ["bash", "-e", "-c", step], cwd=self.directory, env=self.env, check=False
         ).returncode
 
+    @requires_delivery_shell
     def test_real_workflow_propagates_validator_failure_before_summary(self):
         self.executable("python", "exit 23")
         self.assertEqual(self.run_delivery(), 23)
         self.assertFalse((self.directory / "summary").exists())
 
+    @requires_delivery_shell
     def test_success_preserves_exact_receipt(self):
         self.executable("python", """echo '{"status":"open","pr":"fixture","head":"abc","summary":"已验证第二个文件。"}'""")
         self.assertEqual(self.run_delivery(), 0)
-        receipt = (self.directory / "delivery.json").read_text()
+        receipt = (self.directory / "delivery.json").read_text(encoding="utf-8")
         self.assertEqual(json.loads(receipt)["head"], "abc")
-        self.assertEqual((self.directory / "summary").read_text(), "已验证第二个文件。\n")
+        self.assertEqual(
+            (self.directory / "summary").read_text(encoding="utf-8"),
+            "已验证第二个文件。\n",
+        )
 
+    @requires_delivery_shell
     def test_missing_delivery_summary_cannot_report_success(self):
         self.executable("python", """echo '{"status":"open"}'""")
         self.assertNotEqual(self.run_delivery(), 0)

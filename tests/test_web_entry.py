@@ -1,8 +1,15 @@
+import contextlib
+import io
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from self_improve.cli import main
+from self_improve.engine import Engine
+from self_improve.inspection import default_state, inspect_project
 from self_improve.project import git, tracked
 from self_improve.web_entry import static_checks
 
@@ -46,6 +53,59 @@ class StaticEntryTests(unittest.TestCase):
         )
         self.assertEqual(result.stderr, "")
         return result.returncode, result.stdout
+
+    def test_explicit_nested_static_entry_is_independent_of_the_homepage_and_dynamic_templates(self):
+        nested = "docs/account/settings.html"
+        template = "docs/account/live.html"
+        revision = self.commit({
+            "index.html": PAGE,
+            nested: PAGE,
+            template: "{% extends 'layout.html' %}" + PAGE,
+        })
+        repo_checks = inspect_project(self.repo, revision)["candidate_checks"]
+        self.assertEqual(len(repo_checks), 1)
+        actual = inspect_project(self.repo / nested, revision)
+        self.assertEqual(actual["candidate_checks"], repo_checks)
+        self.assertEqual(len(actual["entry_candidate_checks"]), 1)
+        self.assertNotIn(actual["entry_candidate_checks"][0], repo_checks)
+        self.assertEqual(actual["entry_discovery_note"], "")
+        dynamic = inspect_project(self.repo / template, revision)
+        self.assertEqual(dynamic["entry_candidate_checks"], [])
+        self.assertIn("No automatic static check", dynamic["entry_discovery_note"])
+        self.assertEqual(dynamic["candidate_checks"], repo_checks)
+
+    def test_cli_init_uses_the_same_selected_entry_and_project_state_as_inspect(self):
+        nested = "docs/account/settings.html"
+        dynamic = "docs/account/remote.html"
+        revision = self.commit({
+            "index.html": PAGE,
+            nested: '<label>Email<input name="email" type="email"></label>',
+            dynamic: "{% extends 'layout.html' %}" + PAGE,
+        })
+        trial_root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        entry = self.repo / nested
+        before = git(self.repo, "status", "--porcelain")
+        with (
+            patch.dict(os.environ, {"XDG_STATE_HOME": str(trial_root)}),
+            patch("self_improve.cli.require_trial_platform"),
+            contextlib.chdir(self.repo),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(default_state(entry), default_state(self.repo))
+            inspected = inspect_project(entry, revision)
+            self.assertEqual(main(["init", nested, "--focus", "frontend"]), 0)
+            trial = Engine(default_state(entry))
+            settings = trial.load()["settings"]
+            self.assertEqual([check["id"] for check in settings["checks"]], inspected["entry_candidate_checks"])
+            self.assertEqual(settings["allow"], [nested])
+            self.assertEqual(main(["status", "--summary"]), 0)
+            self.assertIn(f"Selected entry: {nested}", output.getvalue())
+
+            state = trial_root / "unverified-template"
+            self.assertEqual(main(["--state", str(state), "init", dynamic]), 0)
+            self.assertIn("Inspection-only trial:", output.getvalue())
+            self.assertEqual(Engine(state).load()["settings"]["allow"], [])
+        self.assertEqual(git(self.repo, "status", "--porcelain"), before)
 
     def test_frozen_probe_reports_reproducible_failures_and_accepts_two_concrete_repairs(self):
         self.commit({"index.html": PAGE})

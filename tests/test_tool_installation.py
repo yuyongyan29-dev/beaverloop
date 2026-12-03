@@ -1,50 +1,212 @@
 import json
 import os
 import re
+import runpy
+import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from self_improve.inspection import default_state
 from self_improve.project import git
 
 SOURCE = Path(__file__).resolve().parents[1]
 UV_COMMAND = ("uv", "tool", "run", "--offline", "beaverloop")
+RELEASES = "https://github.com/yuyongyan29-dev/beaverloop/releases"
+QUICKSTART_LAUNCHER = ("uv", "run", "--no-project", "--python", ">=3.11", "python", "-I", "-c")
 
 
 class ReleaseInstallationTests(unittest.TestCase):
-    def test_homepage_install_commands_match_the_package_and_plugin(self):
-        root = Path(__file__).resolve().parents[1]
-        package = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-        version = package["project"]["version"]
-        plugin = json.loads((root / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(plugin["version"], version, "Set the plugin and package to the same version.")
-        asset = (
-            "https://github.com/yuyongyan29-dev/beaverloop/releases/download/"
-            f"v{version}/beaverloop-{version}-py3-none-any.whl"
-        )
-        for name in ("README.md", "README.zh-CN.md"):
-            with self.subTest(guide=name):
-                guide = (root / name).read_text(encoding="utf-8")
-                assets = re.findall(
-                    r"(?m)^uv.* (https://github[.]com/\S+/releases/download/\S+[.]whl)", guide
-                )
-                self.assertEqual(assets, [asset, asset], f"Update both installation examples in {name}.")
-                self.assertIn(f"uvx --isolated --from {asset} beaverloop inspect . --json", guide)
-                command = " ".join(UV_COMMAND)
-                self.assertIn(
-                    f"uv tool install {asset}\n{command} start\n{command} status --summary",
-                    guide,
-                )
-                self.assertIn("`uv tool list --show-paths`", guide)
+    def _quickstart(self, name):
+        guide = (SOURCE / name).read_text(encoding="utf-8")
+        (block,) = re.findall(r'(?s)```sh\n(uv run --no-project --python .*?)\n```', guide)
+        command = shlex.split(block)
+        prefix_length = len(QUICKSTART_LAUNCHER)
+        self.assertEqual(tuple(command[:prefix_length]), QUICKSTART_LAUNCHER)
+        self.assertEqual(command[prefix_length + 1:], ["inspect", ".", "--json"])
+        return command
 
-        skill = (root / "skills/beaverloop/SKILL.md").read_text(encoding="utf-8")
-        self.assertIn(f"`{' '.join(UV_COMMAND)} inspect . --json`", skill)
-        self.assertIn("`uv tool list --show-paths`", skill)
+    def test_homepages_and_skill_share_the_public_release_command(self):
+        package = tomllib.loads((SOURCE / "pyproject.toml").read_text(encoding="utf-8"))
+        plugin = json.loads((SOURCE / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(plugin["version"], package["project"]["version"])
+        quickstart = self._quickstart("README.md")
+        command = " ".join(UV_COMMAND)
+        for name in ("README.md", "README.zh-CN.md", "skills/beaverloop/SKILL.md"):
+            with self.subTest(guide=name):
+                guide = (SOURCE / name).read_text(encoding="utf-8")
+                self.assertEqual(self._quickstart(name), quickstart)
+                self.assertNotRegex(guide, r"(?m)^uv.* /?https://github[.]com/\S+/releases/download/")
+                self.assertIn("`uv tool list --show-paths`", guide)
+                self.assertIn("`install`", guide)
+                if name.startswith("README"):
+                    self.assertIn(f"{command} start\n{command} status --summary", guide)
+                else:
+                    self.assertIn(f"`{command} inspect . --json`", guide)
+
+    def _run_quickstart(self, latest, args, wheel_response=None):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        script = root / "quickstart.py"
+        script.write_text(self._quickstart("README.md")[len(QUICKSTART_LAUNCHER)], encoding="utf-8")
+        responses = [nullcontext(SimpleNamespace(geturl=lambda: latest))]
+        if wheel_response is not None:
+            responses.append(wheel_response)
+        with (
+            patch("urllib.request.urlopen", side_effect=responses) as urlopen,
+            patch("subprocess.call", return_value=7) as run,
+            patch.object(sys, "argv", ["-", *args]),
+            self.assertRaises(SystemExit) as exit_code,
+        ):
+            runpy.run_path(str(script), run_name="__main__")
+        self.assertEqual(urlopen.call_args_list[0].args, (f"{RELEASES}/latest",))
+        self.assertTrue(all(call.kwargs == {"timeout": 15} for call in urlopen.call_args_list))
+        return exit_code.exception.code, run.call_args, urlopen.call_args_list[1:]
+
+    def test_quickstart_checks_the_exact_wheel_for_the_public_release(self):
+        for version in ("0.3.4", "0.3.5"):
+            wheel = f"{RELEASES}/download/v{version}/beaverloop-{version}-py3-none-any.whl"
+            for args, expected in [
+                (["inspect", ".", "--json"],
+                 ["uv", "tool", "run", "--isolated", "--from", wheel, "beaverloop",
+                  "inspect", ".", "--json"]),
+                (["install", "--upgrade"], ["uv", "tool", "install", wheel, "--upgrade"]),
+            ]:
+                with self.subTest(version=version, args=args):
+                    code, run, requests = self._run_quickstart(
+                        f"{RELEASES}/tag/v{version}", args, nullcontext()
+                    )
+                    self.assertEqual(code, 7)
+                    self.assertEqual(run.args, (expected,))
+                    (request,) = requests
+                    self.assertEqual(request.args[0].get_method(), "HEAD")
+                    self.assertEqual(request.args[0].full_url, wheel)
+
+    def test_quickstart_reports_an_unavailable_wheel_without_starting_uv(self):
+        code, run, requests = self._run_quickstart(
+            f"{RELEASES}/tag/v0.3.5", ["install"], OSError("404 Not Found")
+        )
+        self.assertIn("Cannot verify the installable wheel for v0.3.5: 404", code)
+        self.assertIsNone(run)
+        self.assertEqual(len(requests), 1)
+
+    def test_quickstart_rejects_redirects_outside_the_public_stable_release(self):
+        for latest in [
+            f"{RELEASES}/latest",
+            f"{RELEASES}/tag/v0.3.5-rc.1",
+            f"{RELEASES}/tag/v0.3.5?download=other",
+            f"{RELEASES.replace('github.com', 'example.com')}/tag/v0.3.5",
+            f"{RELEASES.replace('/beaverloop/', '/other/')}/tag/v0.3.5",
+        ]:
+            with self.subTest(latest=latest):
+                code, run, requests = self._run_quickstart(latest, ["install"])
+                self.assertIn("Cannot identify a public BeaverLoop release", code)
+                self.assertIsNone(run)
+                self.assertEqual(requests, [])
+
+    @unittest.skipUnless(os.environ.get("BEAVERLOOP_UV_SMOKE") == "1", "opt-in uv installation")
+    def test_homepage_launcher_ignores_the_projects_unavailable_python_pin(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        pin = root / ".python-version"
+        pin.write_text("3.1\n", encoding="utf-8")
+        uv = shutil.which("uv")
+        self.assertIsNotNone(uv, "Install uv before running the quickstart test.")
+        launch = self._quickstart("README.md")[:len(QUICKSTART_LAUNCHER)]
+        launch[0] = uv
+        env = dict(os.environ)
+        env.pop("UV_PYTHON", None)
+        env.pop("VIRTUAL_ENV", None)
+        env.update(
+            PATH=os.pathsep.join((str(Path(sys.executable).parent), os.defpath)),
+            UV_PYTHON_DOWNLOADS="never",
+            UV_CACHE_DIR=str(root / "cache"),
+        )
+        version = subprocess.check_output(
+            [*launch, "import sys; print(*sys.version_info[:2])"],
+            cwd=root, env=env, text=True, timeout=45,
+        )
+        self.assertGreaterEqual(tuple(map(int, version.split())), (3, 11))
+        self.assertEqual(pin.read_text(encoding="utf-8"), "3.1\n")
+
+    @unittest.skipUnless(os.environ.get("BEAVERLOOP_UV_SMOKE") == "1", "opt-in package build")
+    def test_source_distribution_supports_contribution_and_offline_replay(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        subprocess.run(
+            [sys.executable, "-m", "hatchling", "build", "-t", "sdist", "-d", str(root)],
+            cwd=SOURCE,
+            check=True,
+            timeout=60,
+        )
+        (archive,) = root.glob("beaverloop-*.tar.gz")
+        extracted = root / archive.name.removesuffix(".tar.gz")
+        with tarfile.open(archive) as source:
+            for member in source:
+                destination = (root / member.name).resolve()
+                self.assertTrue(destination.is_relative_to(extracted), member.name)
+                if member.isdir():
+                    destination.mkdir(parents=True, exist_ok=True)
+                    continue
+                self.assertTrue(member.isfile(), member.name)
+                contents = source.extractfile(member)
+                self.assertIsNotNone(contents, member.name)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with contents, destination.open("wb") as output:
+                    shutil.copyfileobj(contents, output)
+        self.assertFalse((extracted / ".git").exists())
+        for page, targets in {
+            "README.md": ("CONTRIBUTING.md", "PRD.md"),
+            "README.zh-CN.md": ("CONTRIBUTING.zh-CN.md", "PRD.zh-CN.md"),
+            "CONTRIBUTING.md": ("CONTRIBUTING.zh-CN.md", "maintenance/README.md"),
+            "CONTRIBUTING.zh-CN.md": ("CONTRIBUTING.md", "maintenance/README.md"),
+            "PRD.md": ("PRD.zh-CN.md",),
+            "PRD.zh-CN.md": ("PRD.md",),
+        }.items():
+            with self.subTest(page=page):
+                document = (extracted / page).read_text(encoding="utf-8")
+                for target in targets:
+                    self.assertIn(f"]({target})", document)
+                    self.assertTrue((extracted / target).is_file(), f"Missing archive link: {target}")
+        for path in (
+            "maintenance/README.md",
+            ".github/workflows/checks.yml",
+            ".github/workflows/maintenance.yml",
+            ".github/workflows/contribution-review.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue((extracted / path).is_file(), f"Missing from source archive: {path}")
+        output = subprocess.check_output(
+            [sys.executable, "-I", "examples/report/replay.py"],
+            cwd=extracted,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        self.assertIn("Baseline | retry: expected one report file, found 2", output)
+        self.assertIn("Round 1 | retry: expected one report file, found 2", output)
+        self.assertIn("Round 2 | normal: OK", output)
+        self.assertIn("Round 2 | retry: OK", output)
+        subprocess.run(
+            [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_cleanup_workflow.py"],
+            cwd=extracted,
+            check=True,
+            timeout=60,
+        )
+        subprocess.run(
+            [
+                sys.executable, "-m", "unittest", "discover", "-s", "tests",
+                "-p", "test_maintenance_audit.py", "-k", "test_agent_instruction_entry_points",
+            ],
+            cwd=extracted,
+            check=True,
+            timeout=60,
+        )
 
     @unittest.skipUnless(os.environ.get("BEAVERLOOP_UV_SMOKE") == "1", "opt-in uv installation")
     def test_uv_quickstart_runs_the_installed_tool_with_missing_or_shadowed_command(self):
