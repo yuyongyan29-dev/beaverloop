@@ -168,8 +168,6 @@ def _inherit_signals(engine: Engine, old: State, child: Engine, new: State) -> N
         if _stale_inspection_event(event, path, old):
             continue
         _event(child, event)
-    if recovered := _recover_legacy_daily_feedback(engine, old):
-        _event(child, recovered)
     if not new.get("inspection_only"):
         sha = new["base"]
         _event(child, {
@@ -286,20 +284,44 @@ def _feedback_was_checked(state: State, event_id: str) -> bool:
     )
 
 
-def _recover_legacy_daily_feedback(engine: Engine, state: State) -> Event | None:
-    if state.get("inspection_only") or not state.get("predecessor"):
-        return None
-    if not state["processed"]:
-        return None
+def _eligible_for_legacy_feedback_recovery(state: State) -> bool:
+    return (
+        not state.get("inspection_only")
+        and not state.get("legacy_feedback_restored")
+        and not state.get("successor")
+        and bool(state.get("predecessor"))
+        and bool(state["processed"])
+    )
+
+
+def pending_legacy_daily_feedback(engine: Engine, state: State) -> list[Event]:
+    if not _eligible_for_legacy_feedback_recovery(state):
+        return []
     # The legacy handoff inserted the daily marker before the successor could process a signal.
     event_id = state["processed"][0]
     event = _legacy_daily_feedback(engine, state, event_id)
     if event is None or _feedback_was_checked(state, event_id):
-        return None
+        return []
     previous = _predecessor(engine, state)
     if previous is not None and _legacy_daily_origin(*previous, event_id, require_runnable=False):
-        return {**event, "automatic": False}
-    return None
+        return [{**event, "automatic": False}]
+    return []
+
+
+def restore_legacy_daily_feedback(engine: Engine, state: State) -> None:
+    events = pending_legacy_daily_feedback(engine, state)
+    if not events:
+        return
+    event, = events
+    event_id = event["id"]
+    day = event_id.removeprefix("scheduled-")
+    recorded = daily_check_recorded(engine, state, day)
+    state["processed"].remove(event_id)
+    marker = f"_{event_id}"
+    if recorded and marker not in state["processed"]:
+        state["processed"].append(marker)
+    state["legacy_feedback_restored"] = True
+    engine.save(state)
 
 
 def daily_check_recorded(engine: Engine, state: State, day: str, *, pending: bool = False) -> bool:

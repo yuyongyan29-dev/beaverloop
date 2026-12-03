@@ -210,6 +210,7 @@ class State(TypedDict):
     failure_notes: dict[str, str]
     budget_day: str
     schedule_origin_day: NotRequired[str]
+    legacy_feedback_restored: NotRequired[bool]
     calls_today: int
     feedback: list[str]
     review_feedback: NotRequired[list[ReviewFeedback]]
@@ -752,12 +753,15 @@ class Engine:
         return mapping
 
     def events(self, state: State) -> list[Event]:
+        from .updates import pending_legacy_daily_feedback
+
         processed = set(_processed_signals(state))
         pending = [
             cast(Event, read_json(path))
             for path in self.inbox.glob("*.json")
             if path.stem not in processed
         ]
+        pending.extend(pending_legacy_daily_feedback(self, state))
         for row in state.get("rounds", []):
             event_id = f"_related-{row['number']}"
             if event_id in processed or row["status"] not in {"pending", "reviewed"}:
@@ -904,6 +908,8 @@ class Engine:
         return True
 
     def step(self, propose: Proposer) -> bool:
+        from .updates import restore_legacy_daily_feedback
+
         state = self.load()
         self.recover(state)
         if state.get("successor"):
@@ -912,6 +918,7 @@ class Engine:
             return False
         if state.get("pause_reason"):
             return False
+        restore_legacy_daily_feedback(self, state)
         self._prepare_pytest_runtime(state)
         if state.get("verifying") and self._resume_verification(state):
             return True

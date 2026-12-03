@@ -29,6 +29,7 @@ from self_improve.updates import (
     daily_check_recorded,
     observe_revision,
     refresh_trial,
+    restore_legacy_daily_feedback,
 )
 
 
@@ -1432,6 +1433,10 @@ class RevisionTests(unittest.TestCase):
         }
         write_json(bridge.inbox / f"{event_id}.json", legacy_feedback)
         self.assertTrue(daily_check_recorded(bridge, ready, day))
+        self.assertIn({**legacy_feedback, "automatic": False}, bridge.events(ready))
+        self.assertIn(event_id, bridge.load()["processed"])
+        archived = {**ready, "successor": str(self.root / "other-trial")}
+        self.assertNotIn(event_id, {item["id"] for item in bridge.events(archived)})
 
         successor = Engine(self.root / "recovered-feedback")
         successor.inbox.mkdir(parents=True)
@@ -1470,6 +1475,23 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(
             json.loads((unchecked_origin.inbox / f"{event_id}.json").read_text()), recovered
         )
+        restore_legacy_daily_feedback(bridge, bridge.load())
+        state = bridge.load()
+        self.assertFalse(daily_check_recorded(bridge, state, day))
+        self.assertNotIn(event_id, state["processed"])
+        self.assertIn(legacy_feedback, bridge.events(state))
+        state["processed"].append(event_id)
+        bridge.save(state)
+        self.assertNotIn(event_id, {item["id"] for item in bridge.events(bridge.load())})
+
+        prior.pop("inspection_only")
+        self.engine.save(prior)
+        bridge.save(ready)
+        restore_legacy_daily_feedback(bridge, bridge.load())
+        state = bridge.load()
+        self.assertTrue(daily_check_recorded(bridge, state, day))
+        self.assertIn(f"_{event_id}", state["processed"])
+        self.assertNotIn(event_id, state["processed"])
 
     def test_daily_check_stays_due_and_is_not_repeated_after_version_changes(self):
         started, day = "2026-04-01T23:55:00+00:00", "2026-04-02T00:01:00+00:00"
