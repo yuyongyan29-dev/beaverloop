@@ -192,7 +192,7 @@ def _owned_fork(state: State, repo: str) -> str:
         data.get("fork") is True
         and data.get("full_name", "").casefold() == repo.casefold()
         and data["owner"]["login"].casefold() == account.casefold()
-        and repo.split("/")[0].casefold() == account.casefold()
+        and repo.split("/", maxsplit=1)[0].casefold() == account.casefold()
         and data.get("permissions", {}).get("push") is True
     ):
         raise LoopError(
@@ -219,7 +219,7 @@ def _verified_fork(state: State, repo: str) -> str:
 
 
 def _matching_pr(repo: str, base: str, head: str) -> int | None:
-    owner = repo.split("/")[0]
+    owner = repo.split("/", maxsplit=1)[0]
     query = urlencode({"state": "all", "head": f"{owner}:{_BRANCH}", "base": base, "per_page": 100})
     for pr in _api(f"repos/{repo}/pulls?{query}"):
         if not all(
