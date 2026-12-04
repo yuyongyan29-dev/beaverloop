@@ -45,7 +45,11 @@ Run only the inventory to diagnose a committed project or entry file. It finds c
 
 - Start from the project with `beaverloop start --goal "Describe the outcome"`. Add a committed filename when edits must stay in that file. Set `--focus` to `frontend`, `backend`, `database` or `architecture` to prioritize an area, or `--focus structure` for verified Python complexity reductions. Use `--host pi` or `--host omp` when requested.
 - Resume an existing trial with the original `--state` and use `status --summary` to locate its active checkout, goal, scope, saved results and stop reason. Run `configure --goal`, `configure --focus`, or `configure --host` for an intentional change, keeping the original scope and checks.
-- Start a separate trial only for a different authorized scope. For custom scope and frozen checks, use `init --config` before `start`. For a waiting trial, follow [the first behavior check](first-check.md) and attach it to the original signal. Repeat `start` or `run` to recheck a saved scope. To continue a runner-managed trial through Codex, review and enable BeaverLoop session hooks in Codex Hooks settings.
+- For a different authorized scope, use `init --config` before `start`. To continue a runner-managed trial through Codex, review and enable BeaverLoop session hooks in Codex Hooks settings.
+
+For a waiting trial, write a small offline check at the real entry point. Use known before and after results on test data. Keep the driver outside editable paths or freeze it in the check's `stdin`. With `"stdout": "PASS\n"` and `"inconclusive_exit": 77`, use exit 0 with `PASS` on success, exit 1 with a stable `FAIL ` line for a mismatch, and exit 77 with a setup explanation on standard error when unconfirmed.
+
+Match the check's `on` to the original queued signal. Use `configure --add-check` for a selected-file trial or `configure --initial-config` with an explicit `allow` list for a whole-project trial. Confirm the recorded result in `status`.
 
 ## Review and stop
 

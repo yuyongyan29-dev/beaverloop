@@ -5,8 +5,121 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from maintenance import submit
 
 AUDIT = Path(__file__).resolve().parents[1] / "maintenance" / "audit.py"
+
+
+class SubmissionTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.trusted = root / "trusted"
+        self.topic = root / "topic"
+        self.remote = root / "remote.git"
+        submit.git(root, "init", "-q", "-b", "main", str(self.trusted))
+        self.commit(self.trusted, "base")
+        self.base = submit.git(self.trusted, "rev-parse", "HEAD")
+        submit.git(root, "clone", "-q", str(self.trusted), str(self.topic))
+        submit.git(root, "clone", "-q", "--bare", str(self.trusted), str(self.remote))
+        submit.git(self.topic, "switch", "-q", "-c", "candidate")
+        self.commit(self.topic, "candidate")
+        self.head = submit.git(self.topic, "rev-parse", "HEAD")
+
+    def commit(self, repo, name):
+        submit.git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                   "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", name)
+
+    def test_changed_main_or_topic_holds_before_push(self):
+        with (
+            patch.object(submit, "git_ref", return_value=self.head),
+            self.assertRaisesRegex(submit.Hold, "Upstream main moved"),
+        ):
+            submit.verify_candidate(self.trusted, self.topic, self.base, self.head)
+        with patch.object(submit, "git_ref", return_value=self.base):
+            submit.verify_candidate(self.trusted, self.topic, self.base, self.head)
+            self.commit(self.topic, "new candidate")
+            with self.assertRaisesRegex(submit.Hold, "exactly the reviewed commit"):
+                submit.verify_candidate(self.trusted, self.topic, self.base, self.head)
+
+    def test_submission_requires_a_named_topic_other_than_main(self):
+        for target in (("--detach", self.head), ("-C", "main", self.head)):
+            submit.git(self.topic, "switch", "-q", *target)
+            with (
+                self.subTest(target=target),
+                self.assertRaisesRegex(submit.Hold, "named topic branch"),
+            ):
+                submit.verify_candidate(self.trusted, self.topic, self.base, self.head)
+
+    def test_create_only_push_rejects_even_an_existing_identical_ref(self):
+        submit.git(self.topic, "config", "push.followTags", "true")
+        submit.git(self.topic, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                   "tag", "-a", "local-only", "-m", "Do not publish with the branch")
+        with patch.object(submit, "REMOTE", self.remote.as_uri()):
+            submit.create_branch(self.topic, self.head, "codex/fresh")
+            with self.assertRaisesRegex(submit.Hold, "fresh branch"):
+                submit.create_branch(self.topic, self.head, "codex/fresh")
+        self.assertEqual(submit.git(self.remote, "rev-parse", "refs/heads/codex/fresh"), self.head)
+        self.assertEqual(submit.git(self.remote, "tag", "--list"), "")
+
+    def test_create_only_push_rejects_a_rewritten_destination(self):
+        redirected = self.remote.with_name("redirected.git")
+        submit.git(self.topic, "clone", "-q", "--bare", str(self.trusted), str(redirected))
+        submit.git(self.topic, "config", f"url.{redirected.as_uri()}.pushInsteadOf",
+                   self.remote.as_uri())
+        with (
+            patch.object(submit, "REMOTE", self.remote.as_uri()),
+            self.assertRaisesRegex(submit.Hold, "rewrites the push destination"),
+        ):
+            submit.create_branch(self.topic, self.head, "codex/fresh")
+        for remote in (self.remote, redirected):
+            self.assertEqual(submit.git(remote, "branch", "--list", "codex/fresh"), "")
+
+    def test_create_only_push_rejects_a_remote_named_like_the_url(self):
+        redirected = self.remote.with_name("redirected.git")
+        submit.git(self.topic, "clone", "-q", "--bare", str(self.trusted), str(redirected))
+        url = self.remote.as_uri()
+        submit.git(self.topic, "config", f"remote.{url}.url", url)
+        submit.git(self.topic, "config", f"remote.{url}.pushurl", redirected.as_uri())
+        with (
+            patch.object(submit, "REMOTE", url),
+            self.assertRaisesRegex(submit.Hold, "configured as a remote name"),
+        ):
+            submit.create_branch(self.topic, self.head, "codex/fresh")
+        for remote in (self.remote, redirected):
+            self.assertEqual(submit.git(remote, "branch", "--list", "codex/fresh"), "")
+
+    def test_readback_requires_exact_pr_and_closes_mismatch(self):
+        url = f"https://github.com/{submit.REPO}/pull/18"
+        branch = f"codex/reviewed-{self.head[:12]}-nonce"
+        base = {"repo": {"full_name": submit.REPO}, "ref": "main", "sha": self.base}
+        head = {"repo": {"full_name": submit.REPO}, "ref": branch, "sha": self.head}
+        pr = {"number": 18, "html_url": url, "state": "open", "draft": False,
+              "base": base, "head": head}
+        for mismatch in ("", "base", "head", "source"):
+            with (
+                self.subTest(mismatch=mismatch),
+                patch.object(submit, "verify_candidate"),
+                patch.object(submit, "create_branch") as push,
+                patch.object(submit.secrets, "token_hex", return_value="nonce"),
+                patch.object(submit, "git_ref", return_value=self.base),
+                patch.object(submit, "pull", return_value=pr),
+                patch.object(submit, "run", return_value=url) as gh,
+            ):
+                base["sha"] = self.head if mismatch == "base" else self.base
+                head["sha"] = self.base if mismatch == "head" else self.head
+                head["repo"] = {"full_name": "someone/else" if mismatch == "source" else submit.REPO}
+                args = (self.trusted, self.topic, self.base, self.head, "Test", Path("body"))
+                if mismatch:
+                    with self.assertRaisesRegex(submit.Hold, "Closed .* after a readback mismatch"):
+                        submit.submit(*args)
+                    gh.assert_called_with("gh", "pr", "close", "18", "--repo", submit.HOSTED_REPO,
+                                          cwd=self.trusted)
+                else:
+                    self.assertEqual(submit.submit(*args), url)
+                    gh.assert_called_once()
+                push.assert_called_once_with(self.topic, self.head, branch)
 
 
 class MaintenanceAuditTests(unittest.TestCase):

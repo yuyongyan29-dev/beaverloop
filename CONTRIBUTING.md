@@ -22,4 +22,4 @@ English and Simplified Chinese reports are welcome. Follow the [local developmen
 
 External contributions that change execution entry points, verification code, or repository permissions require independent maintainer review. New commits need their own verification. [Repository checks and merge process (简体中文)](maintenance/README.md)
 
-Use English first for public documentation, release notes, and contribution templates. When a Simplified Chinese version is available, link both pages to each other.
+Use English first for public documentation, release notes, and contribution templates.
