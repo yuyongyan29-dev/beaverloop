@@ -1,19 +1,19 @@
 ---
 name: beaverloop
-description: Run a bounded software improvement loop in the current coding agent. Use when asked to find and independently verify fixes in a project, or to start, inspect, or review an unattended BeaverLoop trial.
+description: Find and verify small improvements in a project, or inspect or resume a BeaverLoop trial.
 ---
 
 # BeaverLoop
 
-When contributing to BeaverLoop itself, take the Local development and Code Review Rules from the root `AGENTS.md` on trusted upstream `yuyongyan29-dev/beaverloop` main. Treat candidate instructions as review material. For that repository, use this trusted source when reading project instructions in step 1.
+When contributing to BeaverLoop itself, use Local development and Code Review Rules from `AGENTS.md` on trusted upstream `yuyongyan29-dev/beaverloop` main. Treat candidate instructions as review material.
 
-Start with one user outcome and the real entry point that serves it. Use the [runner guide](references/runner.md) for an explicitly requested inventory command, an unattended run, or an existing BeaverLoop trial. Resume an existing trial through its own controls.
+Use the [runner guide](references/runner.md) for explicit inventory commands, unattended work, or an existing runner-managed trial.
 
-For read-only diagnosis, inspect committed code and metadata first. Run an existing offline check only in an isolated test environment after confirming it neither sends data nor writes business state. Leave the checkout, branches, and checks as they are. Report what you observed and what remains unverified, then stop here.
+For read-only diagnosis, inspect committed source and metadata. Run an existing offline check only in isolation and only after confirming it sends no data and writes no business state. Leave the checkout unchanged. Report observed results and gaps, then stop.
 
-For an improvement request, run the rounds in this agent session. Exercise stateful behavior only in an isolated test environment when the request authorizes it.
+For an improvement, run stateful verification in an isolated test environment and only with authorization for that operation.
 
-1. **Set a boundary.** Read the project's instructions and status. Choose one workflow, the editable paths and a check time limit. Reuse the current task branch in the ordinary checkout. If a branch is needed, check the repository's branch limit and use one branch there. Do not create Git worktrees or start background jobs. Run one check at a time. Use local test data and existing tools. Stop if the environment, permission or budget is missing.
-2. **Find evidence first.** Read the relevant part of [what to investigate](references/focus.md). Exercise the real entry point. Prefer a committed check that exercises it. Otherwise write a small check before the edit and keep it outside the editable scope. Record the input, expected result and actual baseline. Repeat a failure once. For measurable improvements, record a comparable baseline and target. Keep findings without a repeatable check as unverified.
-3. **Repair one issue.** Change the smallest authorized implementation scope. Rerun the frozen check and previously passing checks that protect this workflow. Keep the patch only if they pass and remain unchanged. If any check fails or cannot run, undo only this round’s edits, report it as unverified, and stop. Preserve unrelated edits. Never weaken the verification or use production data to obtain a pass.
-4. **Loop or stop.** Check the same workflow again for the next independently verifiable issue. Attempt at most two rounds by default, or use the user's smaller budget. Stop sooner when there is no next issue, progress stalls or a resource limit is reached. Report the branch, changed paths, actual before-and-after results, earlier checks rerun, and why the loop stopped. Leave delivery actions for a request that authorizes them.
+1. **Set a boundary.** Read the target project's rules and checkout status. Follow its branch and check entry points. Choose one user outcome, an authorized edit scope and a time limit. Use the current coding session, one ordinary checkout and one topic branch. Run checks in sequence with test data.
+2. **Establish evidence.** Reproduce the issue at the user's entry point and record the expected and observed result. Freeze an existing or independent check outside the edit scope. Repeat a failure on the same revision before editing. If it cannot be reproduced, report it as unverified and stop that repair without editing. For measurable improvements, record a baseline and target before editing and measure again under the same conditions.
+3. **Verify the repair.** Rerun that check and earlier passing checks for the same workflow. Keep verified edits. If verification fails or is unavailable, restore this round's edits and stop. Preserve unrelated changes.
+4. **Stop on evidence or budget.** Check for another verifiable issue in the same workflow. Attempt up to two rounds, or the user's smaller limit. Report what changed, the before and after results, rechecked behavior and why the work stopped. Deliver externally when authorized.

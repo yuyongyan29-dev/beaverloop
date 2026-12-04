@@ -730,6 +730,7 @@ class RevisionTests(unittest.TestCase):
         invalid = (
             ({**check, "edit_paths": ["value"]}, "No check can edit an approved path"),
             ({**check, "edit_paths": ["../selected.py"]}, "Invalid project path"),
+            ({**check, "edit_paths": ["selected.py", "../selected.py"]}, "Invalid project path"),
             ({**check, "argv": ["python3", "selected.py"]}, "No check can edit an approved path"),
         )
         for body, reason in invalid:
@@ -737,9 +738,9 @@ class RevisionTests(unittest.TestCase):
                 config.write_text(json.dumps(body))
                 with contextlib.redirect_stderr(io.StringIO()) as error:
                     self.assertEqual(main(command), 1)
-                self.assertIn(reason, error.getvalue())
                 self.assertEqual(trial.state_path.read_bytes(), original)
                 self.assertEqual(list(trial.events(trial.load())), signals)
+                self.assertIn(reason, error.getvalue())
 
         config.write_text(json.dumps({**check, "edit_paths": ["selected.py", "value"]}))
         with contextlib.redirect_stdout(io.StringIO()):

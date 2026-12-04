@@ -11,9 +11,14 @@ import tempfile
 import tomllib
 import unittest
 from contextlib import nullcontext
+from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
+from unicodedata import category
 from unittest.mock import patch
+from urllib.parse import SplitResult, unquote, urlsplit
+
+from markdown_it import MarkdownIt
 
 from self_improve.inspection import default_state
 from self_improve.project import git
@@ -25,7 +30,176 @@ RUNNER_GUIDE = "skills/beaverloop/references/runner.md"
 QUICKSTART_LAUNCHER = ("uv", "run", "--no-project", "--python", ">=3.11", "python", "-I", "-c")
 
 
+MARKDOWN = MarkdownIt("gfm-like")
+
+
+class GuideHtml(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links: list[str] = []
+        self.anchors: set[str] = set()
+        self.href: str | None = None
+        self.link_has_content = False
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if anchor := attributes.get("id"):
+            self.anchors.add(anchor)
+        if tag == "a":
+            if name := attributes.get("name"):
+                self.anchors.add(name)
+            self.href = attributes.get("href")
+            self.link_has_content = False
+        elif tag == "img":
+            self.link_has_content = True
+
+    def handle_data(self, data):
+        if self.href and data.strip():
+            self.link_has_content = True
+
+    def handle_endtag(self, tag):
+        if tag != "a":
+            return
+        if self.href and self.link_has_content:
+            self.links.append(self.href)
+        self.href = None
+
+
+def guide_html(text: str) -> GuideHtml:
+    parser = GuideHtml()
+    parser.feed(MARKDOWN.render(text))
+    parser.close()
+    return parser
+
+
+def guide_links(text: str) -> list[str]:
+    return guide_html(text).links
+
+
+def normalized_heading(heading: str) -> str:
+    return "".join(char for char in heading.strip().lower().replace(" ", "-")
+                   if category(char)[0] in "LMN" or char in "-_")
+
+
+def numbered_anchors(headings: list[str]) -> set[str]:
+    used: set[str] = set()
+    for heading in headings:
+        slug = normalized_heading(heading)
+        anchor = slug
+        suffix = 0
+        while anchor in used:
+            suffix += 1
+            anchor = f"{slug}-{suffix}"
+        used.add(anchor)
+    return used
+
+
+def guide_anchors(text: str) -> set[str]:
+    tokens = MARKDOWN.parse(text)
+    headings = [
+        "".join(child.content for child in (tokens[index + 1].children or ())
+                if child.type in ("text", "code_inline", "image"))
+        for index, token in enumerate(tokens) if token.type == "heading_open"
+    ]
+    return numbered_anchors(headings) | guide_html(text).anchors
+
+
+def local_guide_target(guide: Path, url: SplitResult) -> Path | None:
+    path = unquote(url.path)
+    if url.scheme or url.netloc:
+        canonical = "/yuyongyan29-dev/beaverloop/blob/main/"
+        if url.scheme == "https" and url.netloc == "github.com" and path.startswith(canonical):
+            return (SOURCE / path.removeprefix(canonical)).resolve()
+        return None
+    if not path:
+        return guide
+    if path.startswith("/"):
+        return (SOURCE / path.lstrip("/")).resolve()
+    return (guide.parent / path).resolve()
+
+
+def guide_targets(guide: Path, text: str) -> list[Path | None]:
+    return [local_guide_target(guide, urlsplit(link)) for link in guide_links(text)]
+
+
+def guide_paths(root: Path):
+    if (root / ".git").exists():
+        names = git(root, "ls-files", "-z", "--", "*.md").split("\0")
+        yield from (root / name for name in names if name)
+    else:
+        yield from root.rglob("*.md")
+
+
 class ReleaseInstallationTests(unittest.TestCase):
+    def test_guide_discovery_includes_new_directories(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        guide = root / "new-directory" / "guide.zh-CN.md"
+        guide.parent.mkdir()
+        guide.write_text("# 说明\n", encoding="utf-8")
+        self.assertEqual(list(guide_paths(root)), [guide])
+        git(root, "init", "-q")
+        git(root, "add", "--", str(guide.relative_to(root)))
+        self.assertEqual(list(guide_paths(root)), [guide])
+
+    def test_guide_links_exclude_comments_code_and_images(self):
+        content = (
+            "<!--\n[hidden translation](guide.zh-CN.md)\n-->\n"
+            "`[literal translation](guide.zh-CN.md)`\n"
+            "``[literal](another.md)\ncontinued``\n"
+            "![translation image](guide.zh-CN.md)\n\n"
+            "~~~md\n[link example](guide.zh-CN.md)\n~~~\n\n"
+            "[`visible`](other.md)\n\n[also visible][reference]\n\n"
+            "[reference]: example.md\n\n"
+            "[](guide.zh-CN.md)\n\n"
+            "[![Chinese](badge.svg)](readable.zh-CN.md)\n"
+        )
+        self.assertEqual(guide_links(content), ["other.md", "example.md", "readable.zh-CN.md"])
+
+    def test_guide_navigation_checks_the_resolved_counterpart(self):
+        guide = SOURCE / "README.md"
+        expected = SOURCE / "README.zh-CN.md"
+        self.assertIn(expected, guide_targets(guide, "[中文](./README.zh-CN.md)"))
+        self.assertNotIn(expected, guide_targets(guide, "[中文](examples/README.zh-CN.md)"))
+        nested = SOURCE / "examples" / "README.md"
+        self.assertIn(expected, guide_targets(nested, "[中文](/README.zh-CN.md)"))
+        url = "https://github.com/yuyongyan29-dev/beaverloop/blob/main/README.zh-CN.md"
+        self.assertIn(expected, guide_targets(nested, f"[中文]({url})"))
+        self.assertIn(expected, guide_targets(nested, f"Read the Chinese guide at {url}."))
+        self.assertNotIn(expected, guide_targets(nested, f"`{url}`\n\n<!-- {url} -->"))
+        unrelated = url.replace("/beaverloop/", "/other/")
+        self.assertNotIn(expected, guide_targets(nested, f"[中文]({unrelated})"))
+
+    def test_guide_anchors_include_duplicate_headings_and_explicit_anchors(self):
+        text = (
+            '## *Examples*\n\n## Examples\n\n## API कक्षा\n\n'
+            '<a name="named"></a>\n<a id="identified"></a>\n'
+        )
+        self.assertEqual(guide_anchors(text), {"examples", "examples-1", "api-कक्षा", "named", "identified"})
+
+    def test_translated_guides_link_to_their_english_counterparts(self):
+        for translated in (guide for guide in guide_paths(SOURCE) if guide.name.endswith(".zh-CN.md")):
+            original = translated.with_name(translated.name.replace(".zh-CN.md", ".md"))
+            with self.subTest(translation=translated.relative_to(SOURCE)):
+                self.assertTrue(original.is_file(), "Missing English entry point")
+                self.assertIn(original, guide_targets(translated, translated.read_text(encoding="utf-8")))
+                self.assertIn(translated, guide_targets(original, original.read_text(encoding="utf-8")))
+
+    def assert_guide_link(self, guide, link):
+        url = urlsplit(link)
+        target = local_guide_target(guide, url)
+        if target is None:
+            return
+        self.assertTrue(target.is_relative_to(SOURCE) and target.exists(), "Missing target")
+        if url.fragment and target.suffix == ".md":
+            anchors = guide_anchors(target.read_text(encoding="utf-8"))
+            self.assertIn(unquote(url.fragment), anchors, "Missing heading")
+
+    def test_agent_and_public_entry_points_link_to_packaged_guidance(self):
+        for guide in guide_paths(SOURCE):
+            for link in guide_links(guide.read_text(encoding="utf-8")):
+                with self.subTest(guide=guide.relative_to(SOURCE), link=link):
+                    self.assert_guide_link(guide, link)
+
     def test_codex_default_prompt_uses_the_agent_loop(self):
         manifest = SOURCE / ".codex-plugin/plugin.json"
         plugin = json.loads(manifest.read_text(encoding="utf-8"))
@@ -43,7 +217,7 @@ class ReleaseInstallationTests(unittest.TestCase):
         self.assertEqual(command[prefix_length + 1:], ["inspect", ".", "--json"])
         return command
 
-    def test_default_skill_links_to_the_optional_runner_and_focus_prompts(self):
+    def test_default_skill_links_to_the_optional_runner(self):
         package = tomllib.loads((SOURCE / "pyproject.toml").read_text(encoding="utf-8"))
         plugin = json.loads((SOURCE / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(plugin["version"], package["project"]["version"])
@@ -63,7 +237,6 @@ class ReleaseInstallationTests(unittest.TestCase):
                 self.assertIn(f"](../../{RUNNER_GUIDE}#select-a-runner)", demo.read_text(encoding="utf-8"))
         skill = (SOURCE / "skills/beaverloop/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("](references/runner.md)", skill)
-        self.assertIn("](references/focus.md)", skill)
         self.assertNotIn(" ".join(QUICKSTART_LAUNCHER), skill)
         self.assertNotIn(" ".join(UV_COMMAND) + " start", skill)
 
@@ -190,10 +363,9 @@ class ReleaseInstallationTests(unittest.TestCase):
                     self.assertTrue((extracted / target).is_file(), f"Missing archive link: {target}")
         for path in (
             "maintenance/README.md",
+            "maintenance/submit.py",
             "skills/beaverloop/SKILL.md",
             RUNNER_GUIDE,
-            "skills/beaverloop/references/focus.md",
-            "skills/beaverloop/references/first-check.md",
             ".github/workflows/checks.yml",
             ".github/workflows/maintenance.yml",
             ".github/workflows/contribution-review.yml",

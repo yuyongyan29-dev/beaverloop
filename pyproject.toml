@@ -11,6 +11,9 @@ requires-python = ">=3.11"
 license = "MIT"
 dependencies = ["pytest>=9,<10"]
 
+[project.optional-dependencies]
+checks = ["markdown-it-py[linkify]>=4,<5"]
+
 [project.scripts]
 beaverloop = "self_improve.cli:main"
 
