@@ -18,6 +18,9 @@ permissions:
 jobs:
   macos:
     runs-on: macos-15
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,32 +29,62 @@ jobs:
       - run: python -m pip install ".[checks]" mypy ruff uv hatchling
       - run: python -m mypy src
       - run: python -m ruff check
-      # Keep this receipt name for the required macOS check and historical verification.
-      - name: Run python -m unittest discover -s tests -v
+      - run: python -m unittest discover -s tests -v
+      # Keep macos as the required GitHub context for both macOS jobs.
+      - name: Require the real iOS Simulator result from this run
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          simulator_log="$RUNNER_TEMP/ios-simulator.log"
-          # The two suites need independent BeaverLoop execution locks.
-          basic_home=$(mktemp -d "$RUNNER_TEMP/macos-basic-home.XXXXXX")
-          (time BEAVERLOOP_IOS_SMOKE=1 python -m unittest discover -s tests -p test_devices.py -k test_actual_isolated_simulator_reads_the_reviewed_fragment -v) > "$simulator_log" 2>&1 &
-          simulator_pid=$!
+          attempt="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          started=$(gh api "$attempt" | jq -er --argjson attempt "$GITHUB_RUN_ATTEMPT" '
+            select(.run_attempt == $attempt) | .run_started_at | fromdateiso8601
+          ')
+          deadline=$((SECONDS + 900))
+          while (( SECONDS < deadline )); do
+            simulator=$(gh api "$attempt/jobs" | jq -er \
+              --argjson started "$started" --argjson attempt "$GITHUB_RUN_ATTEMPT" '
+              [.jobs[] | select(.name == "ios-simulator")] |
+              if length == 0 then "waiting"
+              elif length != 1 then "ambiguous job"
+              else .[0] |
+                if .run_attempt != $attempt then "different attempt"
+                elif .status != "completed" then "running"
+                elif (.runner_id // 0) <= 0 then "missing runner"
+                elif (.started_at | fromdateiso8601) < $started or
+                     (.completed_at | fromdateiso8601) < (.started_at | fromdateiso8601)
+                  then "invalid job timestamps"
+                else .conclusion
+                end
+              end
+            ')
+            case "$simulator" in
+              success) exit 0 ;;
+              waiting|running) sleep 5 ;;
+              *)
+                echo "::error::Real iOS Simulator check did not pass: $simulator"
+                exit 1
+                ;;
+            esac
+          done
+          echo "::error::No successful real iOS Simulator result for this run attempt"
+          exit 1
 
-          basic_status=0
-          time HOME="$basic_home" BEAVERLOOP_IOS_SMOKE=0 python -m unittest discover -s tests -v || basic_status=$?
-          if [[ "$basic_status" != 0 ]]; then
-            echo "::error::macOS base tests failed"
-          fi
-
-          simulator_status=0
-          wait "$simulator_pid" || simulator_status=$?
-          echo "::group::Real iOS Simulator test"
-          cat "$simulator_log"
-          echo "::endgroup::"
-          if [[ "$simulator_status" != 0 ]] || ! grep -Eq '^test_actual_isolated_simulator_reads_the_reviewed_fragment .* \.\.\. ok$' "$simulator_log"; then
-            echo "::error::The real iOS Simulator test did not pass"
-            exit 1
-          fi
-          exit "$basic_status"
+  ios-simulator:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install ".[checks]"
+      - name: Run the real iOS Simulator test
+        shell: bash
+        env:
+          BEAVERLOOP_IOS_SMOKE: "1"
+        run: |
+          python -m unittest discover -s tests -p test_devices.py -k test_actual_isolated_simulator_reads_the_reviewed_fragment -v 2>&1 | tee "$RUNNER_TEMP/ios-simulator.log"
+          grep -Eq '^test_actual_isolated_simulator_reads_the_reviewed_fragment .* \.\.\. ok$' "$RUNNER_TEMP/ios-simulator.log"
 
   inspection:
     strategy:
