@@ -10,7 +10,7 @@
 python3 examples/agent_town/run_demo.py
 ```
 
-在 macOS 上用已登录的 Codex、Pi 或 OMP，加上 `--improve` 即可让 BeaverLoop 在独立工作树里试改。看到「后台已启动」后即可关闭终端。保留终端会看到逐轮结果，后台随后等待新事件。结果保存在打印出的状态目录，可用 `beaverloop --state <状态目录> status --summary` 查看待审修改，用 `beaverloop --state <状态目录> stop` 暂停。两个助手都已安装时，可加 `--host pi` 选择 Pi。已有上游仓库且包含固定提交时，两种模式都可以加 `--source /path/to/agent-town` 离线读取源码。
+在 macOS 上用已登录的 Codex、Pi 或 OMP，加上 `--improve` 即可让 BeaverLoop 在隔离检出中试改。看到「后台已启动」后即可关闭终端。保留终端会看到逐轮结果，后台随后等待新事件。结果保存在打印出的状态目录，可用 `beaverloop --state <状态目录> status --summary` 查看待审修改，用 `beaverloop --state <状态目录> stop` 暂停。两个助手都已安装时，可加 `--host pi` 选择 Pi。已有上游仓库且包含固定提交时，两种模式都可以加 `--source /path/to/agent-town` 离线读取源码。
 
 ```sh
 python3 examples/agent_town/run_demo.py --improve

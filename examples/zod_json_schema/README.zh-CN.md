@@ -14,7 +14,7 @@
 
 ## 准备独立源码副本
 
-从 BeaverLoop 仓库根目录运行，需要 Git、Python 3.11 及 Node.js 24.16.0。取源码时需要联网。试跑材料只包含固定提交的 Zod 源码和许可证，辅以一份用于加载 TypeScript 的模块声明。源码在临时 Git 仓库中，BeaverLoop 会从这里创建独立工作树。 [Node.js TypeScript 支持](https://nodejs.org/download/release/v24.16.0/docs/api/typescript.html)
+从 BeaverLoop 仓库根目录运行，需要 Git、Python 3.11 及 Node.js 24.16.0。取源码时需要联网。试跑材料只包含固定提交的 Zod 源码和许可证，辅以一份用于加载 TypeScript 的模块声明。源码在临时 Git 仓库中，BeaverLoop 会从这里创建隔离检出。 [Node.js TypeScript 支持](https://nodejs.org/download/release/v24.16.0/docs/api/typescript.html)
 
 ```bash
 example="$PWD/examples/zod_json_schema"
@@ -38,7 +38,7 @@ probe() {
 
 ## 重放两轮结果
 
-从仓库根目录执行。控制器用已保存的补丁重放，无需模型账户。脚本另外提交一份只修字符串匹配的反例，确认它会被首轮的空元组检查拦住，并验证原工作树仍保留首轮修复。通过的两轮会导出为本地提交，导出后再次调用 Zod 公开接口。脚本结束时移除本次临时副本。
+从仓库根目录执行。控制器用已保存的补丁重放，无需模型账户。脚本另外提交一份只修字符串匹配的反例，确认它会被首轮的空元组检查拦住，并验证原检出仍保留首轮修复。通过的两轮会导出为本地提交，导出后再次调用 Zod 公开接口。脚本结束时移除本次临时副本。
 
 ```bash
 uv run --no-project --with . python examples/zod_json_schema/replay.py "$trial/source"
@@ -48,7 +48,7 @@ uv run --no-project --with . python examples/zod_json_schema/replay.py "$trial/s
 
 ## 从原版重新试跑
 
-在 macOS 上使用已登录的 Codex CLI 和 uv。以下步骤从准备好的临时项目提案，改动留在本机独立工作树。第二轮信号取自第一轮候选的实际输出。
+在 macOS 上使用已登录的 Codex CLI 和 uv。以下步骤从准备好的临时项目提案，改动留在本机隔离检出。第二轮信号取自第一轮候选的实际输出。
 
 ```bash
 loop() { uv run --no-project --with . beaverloop "$@"; }

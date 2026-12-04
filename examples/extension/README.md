@@ -8,7 +8,7 @@ Install the full Playwright Chromium build or Chrome for Testing. The command lo
 python3 -m self_improve.extension
 ```
 
-Run the following from a BeaverLoop checkout with the fixture committed to verify the popup in the trial worktree. The `extension-popup` check reads live text during the loop and can run with `beaverloop --state ~/trial-extension run`. You can also run the standalone check against an existing trial. Exit 0 means the browser read the expected text at the extension address. That address expires when the temporary browser closes.
+Run the following from a BeaverLoop checkout with the fixture committed to verify the popup in the trial checkout. The `extension-popup` check reads live text during the loop and can run with `beaverloop --state ~/trial-extension run`. You can also run the standalone check against an existing trial. Exit 0 means the browser read the expected text at the extension address. That address expires when the temporary browser closes.
 
 ```bash
 beaverloop --state ~/trial-extension init . --config examples/extension/config.json

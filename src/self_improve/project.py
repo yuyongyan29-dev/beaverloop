@@ -14,6 +14,8 @@ from itertools import dropwhile
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, TypedDict
 
+from .local_budget import LocalBudget, budgeted_run, storage_budget
+
 
 class LoopError(RuntimeError):
     pass
@@ -56,29 +58,23 @@ def _git_env() -> dict[str, str]:
     return env
 
 
-def git(repo: Path, *args: str) -> str:
-    return git_bytes(repo, *args).decode("utf-8")
+def git(repo: Path, *args: str, budget: LocalBudget | None = None) -> str:
+    return git_bytes(repo, *args, budget=budget).decode("utf-8")
 
 
-def git_bytes(repo: Path, *args: str, input_data: bytes | None = None) -> bytes:
-    result = subprocess.run(
-        [
-            "git",
-            "--no-replace-objects",
-            "-C",
-            str(repo),
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.fsmonitor=false",
-            *args,
-        ],
-        env=_git_env(),
-        input=input_data,
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
+def git_bytes(
+    repo: Path, *args: str, input_data: bytes | None = None, budget: LocalBudget | None = None
+) -> bytes:
+    command = [
+        "git", "--no-replace-objects", "-C", str(repo),
+        "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args,
+    ]
+    if budget is None:
+        result = subprocess.run(
+            command, env=_git_env(), input=input_data, capture_output=True, timeout=60, check=False
+        )
+    else:
+        result = budgeted_run(command, budget, env=_git_env(), input_data=input_data, timeout=60)
     if result.returncode:
         raise LoopError(result.stderr.decode(errors="replace").strip())
     return result.stdout
@@ -354,8 +350,9 @@ def _blob_size(stream: BinaryIO, oid: str) -> int:
     return int(header[2])
 
 
-def _copy_blob(stream: BinaryIO, target: Path, oid: str) -> None:
+def _copy_blob(stream: BinaryIO, target: Path, oid: str, *, budget: LocalBudget) -> None:
     remaining = _blob_size(stream, oid)
+    budget.check(remaining)
     with target.open("xb") as out:
         while remaining:
             block = stream.read(min(1024 * 1024, remaining))
@@ -395,22 +392,23 @@ def committed_snapshot(repo: Path, base: str) -> Iterator[Path]:
             links[name] = oid
         else:
             entries.append((name, mode, oid))
-    with (
-        tempfile.TemporaryDirectory(prefix="self-improve-baseline-") as folder,
-        tempfile.TemporaryFile() as objects,
-        tempfile.TemporaryFile() as blobs,
-    ):
+    with tempfile.TemporaryDirectory(prefix="self-improve-baseline-") as folder:
         root = Path(folder).resolve()
+        budget = storage_budget(root)
+        _materialize_committed_snapshot(repo, root, entries, links, budget)
+        yield root
+
+
+def _materialize_committed_snapshot(
+    repo: Path, root: Path, entries: list[tuple[str, str, str]],
+    links: dict[str, str], budget: LocalBudget,
+) -> None:
+    with tempfile.TemporaryFile(dir=root) as objects, tempfile.TemporaryFile(dir=root) as blobs:
         objects.writelines((oid + "\n").encode() for _, _, oid in entries)
         objects.seek(0)
-        proc = subprocess.run(
-            ["git", "-C", str(repo), "cat-file", "--batch"],
-            stdin=objects,
-            stdout=blobs,
-            stderr=subprocess.PIPE,
-            env=_git_env(),
-            timeout=60,
-            check=False,
+        proc = budgeted_run(
+            ["git", "-C", str(repo), "cat-file", "--batch"], budget,
+            stdin=objects, stdout=blobs, env=_git_env(), timeout=60,
         )
         if proc.returncode:
             raise LoopError("Git could not read the committed verification inputs.")
@@ -418,10 +416,9 @@ def committed_snapshot(repo: Path, base: str) -> Iterator[Path]:
         for name, mode, oid in entries:
             target = safe_path(root, name)
             target.parent.mkdir(parents=True, exist_ok=True)
-            _copy_blob(blobs, target, oid)
+            _copy_blob(blobs, target, oid, budget=budget)
             target.chmod(int(mode, 8) & 0o777)
         _copy_snapshot_links(repo, root, links)
-        yield root
 
 
 def _committed_links(root: Path, names: set[str]) -> dict[str, str]:
@@ -470,6 +467,7 @@ def _copy_snapshot_links(root: Path, target: Path, links: dict[str, str]) -> Non
 def snapshot(root: Path, names: set[str]) -> Iterator[Path]:
     with tempfile.TemporaryDirectory(prefix="self-improve-snapshot-") as temporary:
         target = Path(temporary).resolve()
+        budget = storage_budget(target)
         links = _committed_links(root, names)
         for name in sorted(names - links.keys()):
             source = safe_path(root, name)
@@ -479,7 +477,9 @@ def snapshot(root: Path, names: set[str]) -> Iterator[Path]:
                 raise LoopError(f"Only ordinary tracked files are supported: {name}")
             destination = safe_path(target, name)
             destination.parent.mkdir(parents=True, exist_ok=True)
+            metadata = source.stat()
+            budget.check(metadata.st_size)
             shutil.copyfile(source, destination)
-            os.chmod(destination, source.stat().st_mode & 0o777)
+            os.chmod(destination, metadata.st_mode & 0o777)
         _copy_snapshot_links(root, target, links)
         yield target

@@ -14,6 +14,7 @@ from self_improve.agent import CommandProposer, Proposal, apply_edits, validated
 from self_improve.cli import main
 from self_improve.delivery import export_reviewed
 from self_improve.engine import Engine, contract_digest, proposal_changes, validate_settings
+from self_improve.local_budget import LocalAdmissionError, LocalBudgetError
 from self_improve.project import LoopError, git, replay_changes, safe_path, snapshot
 from self_improve.sandbox import ProbeResult, SandboxError, run_probe
 from self_improve.updates import observe_revision
@@ -86,6 +87,70 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
         self.assertEqual(git(self.repo, "remote"), "")
         self.assertEqual(git(self.engine.worktree, "rev-parse", "HEAD"), self.base)
+
+    def test_busy_model_does_not_consume_a_call_or_the_queued_signal(self) -> None:
+        with (
+            patch("self_improve.engine.monotonic", return_value=2),
+            patch.object(self, "proposer", side_effect=LocalAdmissionError("occupied")),
+        ):
+            self.assertFalse(self.engine.step(self.proposer))
+        state = self.engine.load()
+        self.assertEqual(state["calls_today"], 0)
+        self.assertFalse(state["failures"])
+        self.assertNotIn("startup", state["processed"])
+        with patch("self_improve.engine.monotonic", return_value=13):
+            self.drain()
+        self.assertEqual(self.engine.status()["agent_calls_today"], 1)
+        self.assertEqual(len(self.engine.load()["rounds"]), 1)
+
+    def test_busy_check_with_optional_exit_does_not_consume_the_signal(self) -> None:
+        state = self.engine.load()
+        state["settings"]["checks"][0]["inconclusive_exit"] = 77
+        state["contract_sha256"] = contract_digest(state["settings"])
+        self.engine.save(state)
+        with patch.object(self.engine, "check", side_effect=LocalAdmissionError("occupied")):
+            self.assertFalse(self.engine.step(self.proposer))
+        self.assertNotIn("startup", self.engine.load()["processed"])
+        self.assertIn("Waiting for local resources", self.engine.load()["activity"])
+
+    def test_resource_abort_on_optional_check_pauses_without_consuming_signal(self) -> None:
+        state = self.engine.load()
+        state["settings"]["checks"][0]["inconclusive_exit"] = 77
+        state["contract_sha256"] = contract_digest(state["settings"])
+        self.engine.save(state)
+        with patch.object(self.engine, "check", side_effect=LocalBudgetError("disk limit")):
+            self.assertFalse(self.engine.step(self.proposer))
+        state = self.engine.load()
+        self.assertNotIn("startup", state["processed"])
+        self.assertIn("disk limit", state["pause_reason"])
+
+    def test_initial_pytest_recovery_retries_after_resource_contention(self) -> None:
+        state = self.engine.load()
+        with (
+            patch("self_improve.engine.recover_initial_pytest", side_effect=[LocalAdmissionError("occupied"), False]) as recover,
+            patch("self_improve.engine.reverify_pytest", return_value=(set(), False)),
+        ):
+            with self.assertRaisesRegex(LocalAdmissionError, "occupied"):
+                self.engine._prepare_pytest_runtime(state)
+            self.engine._prepare_pytest_runtime(state)
+            self.engine._prepare_pytest_runtime(state)
+        self.assertEqual(recover.call_count, 2)
+
+    def test_initial_entry_discovery_retries_after_resource_contention(self) -> None:
+        state = self.engine.load()
+        discovered = state["settings"].copy()
+        state["selected_entry"] = "report.py"
+        state["auto_discovery"] = True
+        state["settings"]["checks"] = []
+        with (
+            patch("self_improve.engine._initial_settings", return_value=(discovered, "")),
+            patch.object(self.engine, "_freeze_first_checks", side_effect=[LocalAdmissionError("occupied"), None]) as freeze,
+        ):
+            with self.assertRaisesRegex(LocalAdmissionError, "occupied"):
+                self.engine._retry_entry_discovery(state)
+            self.engine._retry_entry_discovery(state)
+            self.engine._retry_entry_discovery(state)
+        self.assertEqual(freeze.call_count, 2)
 
     def test_loopback_is_a_frozen_command_requirement(self) -> None:
         raw = json.loads(self.config.read_text())

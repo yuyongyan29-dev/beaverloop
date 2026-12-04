@@ -1,6 +1,6 @@
 {
   "name": "beaverloop",
-  "version": "0.3.11",
+  "version": "0.3.12",
   "description": "Run a bounded software improvement loop in your coding agent.",
   "license": "MIT",
   "hooks": "./hooks/hooks.json",

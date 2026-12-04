@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "beaverloop"
-version = "0.3.11"
-description = "Keep improving a project in an isolated local Git worktree."
+version = "0.3.12"
+description = "Keep improving a project in an isolated local Git checkout."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
