@@ -5,6 +5,10 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   BEAVERLOOP_UV_SMOKE: "1"
 
@@ -22,9 +26,32 @@ jobs:
       - run: python -m pip install ".[checks]" mypy ruff uv hatchling
       - run: python -m mypy src
       - run: python -m ruff check
-      - run: python -m unittest discover -s tests -v
-        env:
-          BEAVERLOOP_IOS_SMOKE: "1"
+      # Keep this receipt name for the required macOS check and historical verification.
+      - name: Run python -m unittest discover -s tests -v
+        shell: bash
+        run: |
+          simulator_log="$RUNNER_TEMP/ios-simulator.log"
+          # The two suites need independent BeaverLoop execution locks.
+          basic_home=$(mktemp -d "$RUNNER_TEMP/macos-basic-home.XXXXXX")
+          (time BEAVERLOOP_IOS_SMOKE=1 python -m unittest discover -s tests -p test_devices.py -k test_actual_isolated_simulator_reads_the_reviewed_fragment -v) > "$simulator_log" 2>&1 &
+          simulator_pid=$!
+
+          basic_status=0
+          time HOME="$basic_home" BEAVERLOOP_IOS_SMOKE=0 python -m unittest discover -s tests -v || basic_status=$?
+          if [[ "$basic_status" != 0 ]]; then
+            echo "::error::macOS base tests failed"
+          fi
+
+          simulator_status=0
+          wait "$simulator_pid" || simulator_status=$?
+          echo "::group::Real iOS Simulator test"
+          cat "$simulator_log"
+          echo "::endgroup::"
+          if [[ "$simulator_status" != 0 ]] || ! grep -Eq '^test_actual_isolated_simulator_reads_the_reviewed_fragment .* \.\.\. ok$' "$simulator_log"; then
+            echo "::error::The real iOS Simulator test did not pass"
+            exit 1
+          fi
+          exit "$basic_status"
 
   inspection:
     strategy:
