@@ -13,7 +13,10 @@ permissions:
 
 jobs:
   review:
-    if: github.ref == 'refs/heads/main' && github.event.workflow_run.event == 'pull_request'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'cancelled'
     name: Maintenance review
     runs-on: ubuntu-latest
     timeout-minutes: 10
