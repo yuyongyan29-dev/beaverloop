@@ -75,14 +75,25 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends bubblewrap
           python -I maintenance/linux_trials.py
-      - name: Install Chromium and WebKit for offline review
-        if: runner.os == 'Linux'
-        run: |
-          python -m pip install playwright==1.65.2
-          python -m playwright install --with-deps --only-shell chromium webkit
       - name: Verify offline review in Chromium and WebKit
         if: runner.os == 'Linux'
-        run: python -m unittest discover -s tests/browser -v
+        shell: bash
+        env:
+          PLAYWRIGHT_VERSION: '1.65.2'
+          PLAYWRIGHT_IMAGE_DIGEST: sha256:38dd67fc654b56b3cba611e4c8eb71cd33750e1cd29eea2a5dc00b484817a75f
+        run: |
+          wheels="$RUNNER_TEMP/browser-wheels"
+          python -m pip wheel --no-deps --wheel-dir "$wheels" .
+          docker run --rm --init --shm-size=1g \
+            --mount "type=bind,src=$wheels,dst=/wheels,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/tests/browser,dst=/tests,readonly" \
+            --env PLAYWRIGHT_VERSION \
+            "mcr.microsoft.com/playwright/python:v$PLAYWRIGHT_VERSION-noble@$PLAYWRIGHT_IMAGE_DIGEST" \
+            bash -ec '
+              set -- /wheels/beaverloop-*.whl
+              python -m pip install "$1[checks]" "playwright==$PLAYWRIGHT_VERSION"
+              python -m unittest discover -s /tests -v
+            '
       - name: Check new structural debt using the trusted base
         if: github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest'
         shell: bash
